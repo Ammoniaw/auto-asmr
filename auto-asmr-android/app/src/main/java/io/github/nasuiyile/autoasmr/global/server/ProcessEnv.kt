@@ -31,7 +31,10 @@ internal object ProcessEnv {
     @Volatile var systemContext: Context? = null
         private set
 
-    val packageName: String get() = if (Process.myUid() == 0) "root" else "com.android.shell"
+    /** 调试：用 run-as 以某个 App 的身份跑探针时，包名要换成那个 App 的（在 [apply] 之前设）。 */
+    @Volatile var packageOverride: String? = null
+
+    val packageName: String get() = packageOverride ?: if (Process.myUid() == 0) "root" else "com.android.shell"
 
     private val shell: ShellContext by lazy { ShellContext(systemContext) }
 

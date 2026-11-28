@@ -9,6 +9,8 @@
 //! - 左右双人（`duo_ms`、`mix_follow`、`mix_balance`）是配置文件里和桌面版共用的设置（不在 `params` 里；延迟是桌面版
 //!   「文件转换」页的那个，实时页的 `rt_duo_ms` 不用——网页里是录好的声音，和文件试听一样），
 //!   界面按同样的字段名读写；打开时在这里算好两个声音的合成配置（[`Global::duo`]），处理器按版本号换上。
+//! - 主播模式（拦截麦克风，见 `crate::Processor` 的 `mic`）用的是桌面版实时页那一份：延迟是 `rt_duo_ms`，引擎配置带着
+//!   背景音（雨声和人声一起送出去，同桌面版主播模式），合成配置在 [`Global::mic_duo`]。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,12 +33,19 @@ pub struct Global {
     pub cfg_voice: Arc<EngineConfig>,
     /// 左右双人打开时两个声音的合成配置（由 `cfg_voice` 生成，位置固定在左耳、右耳）；关着时为 None。
     pub duo: Option<Arc<MixSetup>>,
+    /// 主播模式（麦克风）的左右双人：延迟是桌面版实时页的 `rt_duo_ms`，由带背景音的 `cfg` 生成；关着时为 None。
+    pub mic_duo: Option<Arc<MixSetup>>,
     pub error: String,
 }
 
 /// 左右双人的合成配置（关着时 None）。`prev` 里没变的引擎配置原样复用。
 fn duo_for(s: &Saved, base: &Arc<EngineConfig>, prev: Option<&MixSetup>) -> Option<Arc<MixSetup>> {
     (s.duo_ms > 0.0).then(|| Arc::new(mix::duo_setup(base, &DUO_VOICES, s.duo_ms, s.mix_follow, s.mix_balance / 100.0, prev)))
+}
+
+/// 主播模式（麦克风）的左右双人（关着时 None）：同 [`duo_for`]，延迟取 `rt_duo_ms`，排布、自动平衡和文件 / 网页的共用。
+fn mic_duo_for(s: &Saved, base: &Arc<EngineConfig>, prev: Option<&MixSetup>) -> Option<Arc<MixSetup>> {
+    (s.rt_duo_ms > 0.0).then(|| Arc::new(mix::duo_setup(base, &DUO_VOICES, s.rt_duo_ms, s.mix_follow, s.mix_balance / 100.0, prev)))
 }
 
 /// 网页声音用的参数：背景音关掉，其余一样。
@@ -57,7 +66,8 @@ pub fn with_global<R>(f: impl FnOnce(&mut Global) -> R) -> R {
         let cfg = Arc::new(EngineConfig::new(saved.params.clone(), None));
         let cfg_voice = Arc::new(EngineConfig::new(voice_params(&saved.params), Some(&cfg)));
         let duo = duo_for(&saved, &cfg_voice, None);
-        Global { cfg, cfg_voice, duo, saved, error: String::new() }
+        let mic_duo = mic_duo_for(&saved, &cfg, None);
+        Global { cfg, cfg_voice, duo, mic_duo, saved, error: String::new() }
     });
     f(g)
 }
@@ -77,6 +87,7 @@ fn commit(g: &mut Global) {
     g.cfg = Arc::new(EngineConfig::new(g.saved.params.clone(), Some(&g.cfg)));
     g.cfg_voice = Arc::new(EngineConfig::new(voice_params(&g.saved.params), Some(&g.cfg_voice)));
     g.duo = duo_for(&g.saved, &g.cfg_voice, g.duo.as_deref());
+    g.mic_duo = mic_duo_for(&g.saved, &g.cfg, g.mic_duo.as_deref());
     DRY.store(g.saved.dry, Ordering::Relaxed);
     CFG_VER.fetch_add(1, Ordering::Release);
 }
@@ -95,17 +106,20 @@ pub fn update_params(f: impl FnOnce(&mut Params) -> Result<(), String>) -> Resul
 }
 
 /// 按钮（风格、恢复默认、背景音预设，见 [`action`]）。风格按钮和恢复默认走库里的 [`Saved::press_style`]（同桌面版）：
-/// 关掉左右双人（各风格的默认状态都是一个声音），文件转换的目标响度换成这个风格的，「听歌」把排布切回各自固定。
+/// 关掉左右双人（各风格的默认状态都是一个声音；主播模式的那一份也关，同桌面版实时页），文件转换的目标响度换成这个风格的，
+/// 「听歌」把排布切回各自固定。
 pub fn run_action(name: &str) -> Result<(), String> {
     let style = name == "reset" || Params::STYLES.contains(&name);
     with_global(|g| {
         let mut s = g.saved.clone();
         if style {
-            s.press_style(name);
+            if s.press_style(name) {
+                s.rt_duo_ms = 0.0;
+            }
         } else {
             action(&mut s.params, name)?;
         }
-        if s.params != g.saved.params || (s.duo_ms, s.mix_follow, s.file_lufs) != (g.saved.duo_ms, g.saved.mix_follow, g.saved.file_lufs) {
+        if s.params != g.saved.params || (s.duo_ms, s.rt_duo_ms, s.mix_follow, s.file_lufs) != (g.saved.duo_ms, g.saved.rt_duo_ms, g.saved.mix_follow, g.saved.file_lufs) {
             g.saved = s;
             commit(g);
         }
@@ -119,7 +133,7 @@ pub fn update_doc(key: &str, v: Value) -> Result<(), String> {
     with_global(|g| {
         let mut s = g.saved.clone();
         set_doc_field(&mut s, key, v)?;
-        let duo_changed = (s.duo_ms, s.mix_follow, s.mix_balance) != (g.saved.duo_ms, g.saved.mix_follow, g.saved.mix_balance);
+        let duo_changed = (s.duo_ms, s.rt_duo_ms, s.mix_follow, s.mix_balance) != (g.saved.duo_ms, g.saved.rt_duo_ms, g.saved.mix_follow, g.saved.mix_balance);
         g.saved = s;
         if duo_changed {
             commit(g);
@@ -200,9 +214,10 @@ pub fn export_config() -> Result<String, String> {
 /// 界面上的换算量：读写都走库里 `Params` 的同名方法（和桌面版界面一样）。
 pub const VIRTUAL: [&str; 4] = ["ear_cm", "manual_cm", "moves_per_min", "denoise_slider"];
 
-/// 配置文件里 `params` 之外、界面也按字段读写的设置（和桌面版共用）：左右双人（排布、自动平衡也是多音频合成的），
-/// 以及文件转换页的设置（多音频合成、自动对齐、目标响度、取哪个声道、位深、同时转换几个）。
-pub const DOC_KEYS: [&str; 9] = ["duo_ms", "mix_follow", "mix_balance", "mix", "mix_align", "file_lufs", "file_channel", "bits", "jobs"];
+/// 配置文件里 `params` 之外、界面也按字段读写的设置（和桌面版共用）：左右双人（排布、自动平衡也是多音频合成的；
+/// `rt_duo_ms` 是主播模式的延迟，同桌面版实时页），以及文件转换页的设置（多音频合成、自动对齐、目标响度、取哪个声道、
+/// 位深、同时转换几个）。
+pub const DOC_KEYS: [&str; 10] = ["duo_ms", "rt_duo_ms", "mix_follow", "mix_balance", "mix", "mix_align", "file_lufs", "file_channel", "bits", "jobs"];
 
 /// 改 [`DOC_KEYS`] 里的一项。范围和桌面版界面一样：延迟 0–300 ms（0 = 关），自动平衡 0–100 %，声道 0 自动 / 1 左 /
 /// 2 右 / 3 混合，位深 16 / 24，同时转换 0 = 自动（逻辑核数）。
@@ -210,6 +225,7 @@ pub fn set_doc_field(s: &mut Saved, key: &str, v: Value) -> Result<(), String> {
     let as_bool = |v: &Value| v.as_bool().ok_or_else(|| format!("{key} 要 true / false"));
     match key {
         "duo_ms" => s.set_duo_ms(as_f32(&v)?), // 从 0 打开时排布切到一起移动（同桌面版）
+        "rt_duo_ms" => s.set_rt_duo_ms(as_f32(&v)?), // 主播模式的延迟，同上
         "mix_follow" => s.mix_follow = as_bool(&v)?,
         "mix_balance" => s.mix_balance = as_f32(&v)?.clamp(0.0, 100.0),
         "mix" => s.mix = as_bool(&v)?,
@@ -228,6 +244,7 @@ pub fn saved_json(s: &Saved) -> Value {
     let mut v = params_json(&s.params, s.dry);
     if let Some(m) = v.as_object_mut() {
         m.insert("duo_ms".into(), json!(s.duo_ms));
+        m.insert("rt_duo_ms".into(), json!(s.rt_duo_ms));
         m.insert("mix_follow".into(), json!(s.mix_follow));
         m.insert("mix_balance".into(), json!(s.mix_balance));
         m.insert("mix".into(), json!(s.mix));

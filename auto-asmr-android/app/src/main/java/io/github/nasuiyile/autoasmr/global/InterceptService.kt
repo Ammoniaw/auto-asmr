@@ -17,7 +17,7 @@ import io.github.nasuiyile.autoasmr.R
 import io.github.nasuiyile.autoasmr.Settings
 
 /**
- * 前台服务：连着服务进程时一直开着。通知栏显示状态，可以暂停 / 继续拦截、启用 / 关闭效果、退出
+ * 前台服务：连着服务进程时一直开着（全局模式和主播模式是同一个服务进程，共用这条通知）。通知栏显示状态，可以暂停 / 继续拦截、启用 / 关闭效果、退出
  * （App 第一次打开时问一次通知权限；没给时服务照常运行，只是通知栏里不显示，在系统设置里打开通知后回到 App 就会出来）。
  * 这期间网页模式的常驻通知不再重复显示（网页在出声时它的播放通知照样有）。
  * root 方式下服务进程跟着 App 进程走，前台服务让 App 进程不容易被系统回收。
@@ -73,7 +73,7 @@ class InterceptService : Service() {
             return
         }
         val dry = Settings.params.optBoolean("dry")
-        val key = "${c.phase}|${c.poll.running}|$dry|${c.how}"
+        val key = "${c.phase}|${c.poll.running}|$dry|${c.how}|${c.mic.running}|${c.mic.monState}"
         if (key == last) return
         last = key
         getSystemService(NotificationManager::class.java).notify(ID, build())
@@ -85,16 +85,21 @@ class InterceptService : Service() {
         val text = when {
             c.phase == Controller.Phase.STARTING -> "正在连接服务进程…"
             !c.connected -> "服务进程没连上"
-            !c.poll.running -> "已暂停拦截（通过 ${c.how?.label}）"
-            dry -> "拦截中 · 原声，效果已关闭（通过 ${c.how?.label}）"
-            else -> "拦截中 · ASMR 效果（通过 ${c.how?.label}）"
+            else -> {
+                // 两种模式各说一句：拦截其他 App 的声音（全局）、拦截麦克风（主播）
+                val play = if (c.poll.running) "拦截中" else if (c.mic.running) null else "已暂停拦截"
+                val mic = if (c.mic.running) "主播模式（麦克风）" + (if (c.mic.monState == "on") " · 返听" else "") else null
+                listOfNotNull(play, mic).joinToString(" · ") + (if (dry) " · 原声，效果已关闭" else " · ASMR 效果") + "（通过 ${c.how?.label}）"
+            }
         }
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).putExtra("page", "global").addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+        // 只开着主播模式时点通知回到主播页
+        val page = if (c.mic.running && !c.poll.running) "mic" else "global"
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).putExtra("page", page).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         fun act(action: String, code: Int) = PendingIntent.getService(this, code, Intent(this, InterceptService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE)
         val icon = Icon.createWithResource(this, R.drawable.ic_stat_asmr)
         val b = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_asmr)
-            .setContentTitle("auto-asmr 全局模式")
+            .setContentTitle(if (c.mic.running && !c.poll.running) "auto-asmr 主播模式" else "auto-asmr 全局模式")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)

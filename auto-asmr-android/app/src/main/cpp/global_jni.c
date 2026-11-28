@@ -30,6 +30,11 @@ JNIEXPORT jlong JNICALL JNI_FN(procNew)(JNIEnv *env, jclass cls, jint sampleRate
     return (jlong)(intptr_t)asmr_proc_new(sampleRate, channels);
 }
 
+JNIEXPORT jlong JNICALL JNI_FN(procNewMic)(JNIEnv *env, jclass cls, jint sampleRate) {
+    (void)env, (void)cls;
+    return (jlong)(intptr_t)asmr_proc_new_mic(sampleRate);
+}
+
 JNIEXPORT void JNICALL JNI_FN(procFree)(JNIEnv *env, jclass cls, jlong p) {
     (void)env, (void)cls;
     asmr_proc_free((AsmrProcessor *)(intptr_t)p);
@@ -128,6 +133,11 @@ JNIEXPORT jlong JNICALL JNI_FN(paceNew)(JNIEnv *env, jclass cls) {
     return (jlong)(intptr_t)asmr_pace_new();
 }
 
+JNIEXPORT jlong JNICALL JNI_FN(paceNewWith)(JNIEnv *env, jclass cls, jfloat extraMs, jfloat dropMs) {
+    (void)env, (void)cls;
+    return (jlong)(intptr_t)asmr_pace_new_with(extraMs, dropMs);
+}
+
 JNIEXPORT void JNICALL JNI_FN(paceFree)(JNIEnv *env, jclass cls, jlong p) {
     (void)env, (void)cls;
     asmr_pace_free((AsmrPacer *)(intptr_t)p);
@@ -136,6 +146,11 @@ JNIEXPORT void JNICALL JNI_FN(paceFree)(JNIEnv *env, jclass cls, jlong p) {
 JNIEXPORT jint JNICALL JNI_FN(paceBegin)(JNIEnv *env, jclass cls, jlong p, jint first) {
     (void)env, (void)cls;
     return asmr_pace_begin((AsmrPacer *)(intptr_t)p, first);
+}
+
+JNIEXPORT void JNICALL JNI_FN(paceResync)(JNIEnv *env, jclass cls, jlong p, jint frames) {
+    (void)env, (void)cls;
+    asmr_pace_resync((AsmrPacer *)(intptr_t)p, frames);
 }
 
 JNIEXPORT jint JNICALL JNI_FN(paceStartFill)(JNIEnv *env, jclass cls, jlong p) {

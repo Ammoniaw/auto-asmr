@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    只在 debug 包里：录音权限。App 本身不录音（主播模式的麦克风由 shell / root 身份的服务进程录）；
+    它是给测试用的——MicProbe 用 run-as 以本 App 的身份跑，模拟"一个普通 App 在录麦克风"（见 doc/android-mic.md）。
+    发布的包里没有这个权限。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+</manifest>

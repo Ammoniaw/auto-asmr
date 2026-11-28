@@ -194,9 +194,10 @@ object Settings {
     /**
      * 雨声单独一条输出流：背景音音量 > 0、而且不是原声时打开（和电脑版一样，监听原声时没有效果也没有雨声）。
      * 全局模式在拦截时雨声由服务进程放，这里关掉，免得响两份。从通知栏退出后也关掉。
+     * 主播模式在返听时也关掉：麦克风那一路的引擎里带着雨声（和人声一起送出去、一起返听）。
      */
     private fun syncRain(p: JSONObject) {
-        val want = p.optDouble("bg_level", 0.0) > 0 && !p.optBoolean("dry") && !Playback.pausedByUser && !Controller.intercepting && !Playback.exited
+        val want = p.optDouble("bg_level", 0.0) > 0 && !p.optBoolean("dry") && !Playback.pausedByUser && !Controller.intercepting && !Controller.micMonitoring && !Playback.exited
         if (want != rainSent) {
             rainSent = want
             NativeHook.setRain(want)

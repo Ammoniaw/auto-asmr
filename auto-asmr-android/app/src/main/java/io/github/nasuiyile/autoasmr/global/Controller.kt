@@ -23,8 +23,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * 全局模式（处理任意 App 的声音）在 App 这一侧的总控：起服务进程、连上它、推参数、定时读状态。
- * 网页模式（内嵌浏览器）不经过这里；两种模式共用 [Settings] 里的参数。
+ * 全局模式（处理任意 App 的声音）和主播模式（拦截麦克风，同一个服务进程）在 App 这一侧的总控：起服务进程、连上它、
+ * 推参数、定时读状态。网页模式（内嵌浏览器）不经过这里；几种模式共用 [Settings] 里的参数。
  *
  * - **Shizuku**（推荐）：服务进程是 Shizuku 的 UserService（server/EngineService.kt），用 daemon 模式绑定：
  *   App 进程被系统杀掉后它**继续处理声音**；App 再启动时（[init] 里收到 Shizuku 的 binder 后）用 peek 连回去，不会新开一个。
@@ -62,6 +62,34 @@ object Controller {
         val fatal: String? = null,
     )
 
+    /**
+     * 主播模式的状态（`poll` 回复里的 `mic`，见 server/MicRouter.kt）。[monState]：返听 off / on / speaker（开着但没插耳机，
+     * 不出声）；[victims]：正在录音、被换成处理后声音的 App；延迟各段量不到时 -1；[tele] 同 [Poll.tele] 的排列。
+     */
+    data class Mic(
+        val running: Boolean = false,
+        val monitor: Boolean = false,
+        val monState: String = "off",
+        val keep: Boolean = false,
+        val noise: Float = -60f,
+        val capturing: Boolean = false,
+        val how: String = "",
+        val victims: List<String> = emptyList(),
+        val inPeak: Float = 0f,
+        val outPeak: Float = 0f,
+        val lagCap: Float = -1f,
+        val lagBuf: Float = -1f,
+        val lagPipe: Float = -1f,
+        val monBuf: Float = -1f,
+        val monDev: Float = -1f,
+        val engine: Float = 0f,
+        val startMs: Float = -1f,
+        val underruns: Int = 0,
+        val drops: Int = 0,
+        val note: String = "",
+        val tele: FloatArray = FloatArray(0),
+    )
+
     var phase by mutableStateOf(Phase.IDLE)
         private set
     var how by mutableStateOf<How?>(null)
@@ -70,6 +98,8 @@ object Controller {
     var hello by mutableStateOf<String?>(null)
         private set
     var poll by mutableStateOf(Poll())
+        private set
+    var mic by mutableStateOf(Mic())
         private set
     /** Shizuku 此刻的状态（界面上显示），binder / 授权变化时更新。 */
     var shizuku by mutableStateOf("没运行")
@@ -83,6 +113,8 @@ object Controller {
 
     val connected: Boolean get() = phase == Phase.CONNECTED
     val intercepting: Boolean get() = connected && poll.running
+    /** 主播模式在返听：麦克风那一路的引擎里带着雨声，别处就不再放一份。 */
+    val micMonitoring: Boolean get() = connected && mic.running && mic.monState == "on"
 
     private lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
@@ -170,9 +202,21 @@ object Controller {
         }
     }
 
-    /** 用 Shizuku 起服务进程（常驻）。没授权时先弹 Shizuku 的授权框。 */
-    fun startShizuku() {
+    /**
+     * 从主播页启动服务进程：连上后打开主播模式。全局模式的拦截保持上次的状态，从没用过的话不开
+     * （只想当主播的人，不该一启动就把所有 App 的声音都处理了）。
+     */
+    private fun wantMic() {
+        val p = prefs()
+        val e = p.edit().putBoolean("mic_on", true)
+        if (!p.contains("paused")) e.putBoolean("paused", true)
+        e.apply()
+    }
+
+    /** 用 Shizuku 起服务进程（常驻）。没授权时先弹 Shizuku 的授权框。[forMic]：从主播页启动（见 [wantMic]）。 */
+    fun startShizuku(forMic: Boolean = false) {
         if (phase != Phase.IDLE) return
+        if (forMic) wantMic()
         if (!Shizuku.pingBinder()) {
             message = "Shizuku 没在运行：先打开 Shizuku 启动它（无线调试或 root）"
             return
@@ -210,8 +254,9 @@ object Controller {
     }
 
     /** 用 su 起服务进程（跟着 App 进程走）。 */
-    fun startRoot() {
+    fun startRoot(forMic: Boolean = false) {
         if (phase != Phase.IDLE) return
+        if (forMic) wantMic()
         setPhase(Phase.STARTING, How.ROOT)
         addLog("# 用 root 启动服务进程")
         exec.execute {
@@ -253,6 +298,11 @@ object Controller {
                 val r = l.call("start")
                 if (r != "ok") addLog("# 开始拦截失败：$r")
             }
+            // 主播模式同理：上次开着就打开；连回已在跑的进程时保持它原来的状态
+            if (prefs().getBoolean("mic_on", false) && l.call("mic status") != "running") {
+                val r = l.call("mic start " + micArgs())
+                if (r != "ok") addLog("# 主播模式开始失败：$r")
+            }
             InterceptService.start(app)
             if (!polling) {
                 polling = true
@@ -272,6 +322,7 @@ object Controller {
                 how = null
                 hello = null
                 poll = Poll()
+                mic = Mic()
                 changed()
                 Settings.resyncRain() // 全局模式停了：雨声改回 App 自己放（网页模式的规则）
             }
@@ -333,6 +384,64 @@ object Controller {
         }
     }
 
+    // ---- 主播模式（拦截麦克风）
+
+    /** 调试（adb）：没插耳机也返听（模拟器没有耳机）。不存。 */
+    @Volatile private var monitorForce = false
+
+    /** 主播模式的设置（`mic start` / `mic set` 的参数），取存着的选择。 */
+    private fun micArgs(): String {
+        val p = prefs()
+        val mon = if (!p.getBoolean("mic_monitor", false)) "0" else if (monitorForce) "force" else "1"
+        return "monitor=$mon keep=${if (p.getBoolean("mic_keep", false)) 1 else 0} noise=${p.getFloat("mic_noise", -60f)}"
+    }
+
+    /** 打开 / 关闭主播模式（记住选择：下次起服务进程时照这个来）。 */
+    fun setMic(on: Boolean) {
+        prefs().edit().putBoolean("mic_on", on).apply()
+        exec.execute {
+            val l = link ?: return@execute
+            val r = l.call(if (on) "mic start " + micArgs() else "mic stop")
+            if (r != "ok") {
+                addLog("# 主播模式${if (on) "开始" else "停止"}失败：$r")
+                main.post { message = "主播模式${if (on) "开始" else "停止"}失败，详情见日志" }
+            }
+            pollOnce()
+        }
+    }
+
+    /** 返听（[force]：调试用，没插耳机也返听）、麦克风常开、底噪电平（dBFS，≥ 0 = 不垫）：存下来，运行中的话马上生效。 */
+    fun setMicMonitor(on: Boolean, force: Boolean = false) {
+        monitorForce = on && force
+        prefs().edit().putBoolean("mic_monitor", on).apply()
+        pushMicOptions()
+    }
+
+    fun setMicKeep(on: Boolean) {
+        prefs().edit().putBoolean("mic_keep", on).apply()
+        pushMicOptions()
+    }
+
+    fun setMicNoise(db: Float) {
+        prefs().edit().putFloat("mic_noise", db).apply()
+        pushMicOptions()
+    }
+
+    /** 存着的主播模式设置（服务进程没连上时界面上显示它）。 */
+    fun micPrefs(): Mic {
+        val p = prefs()
+        return Mic(monitor = p.getBoolean("mic_monitor", false), keep = p.getBoolean("mic_keep", false), noise = p.getFloat("mic_noise", -60f))
+    }
+
+    private fun pushMicOptions() {
+        exec.execute {
+            val l = link ?: return@execute
+            val r = l.call("mic set " + micArgs())
+            if (r != "ok") addLog("# 主播模式的设置没推过去：$r")
+            pollOnce()
+        }
+    }
+
     /** 让服务进程停止拦截并退出。 */
     fun exit() {
         exec.execute {
@@ -376,6 +485,36 @@ object Controller {
             bypass = o.optString("bypass"),
             fatal = o.optString("fatal").ifEmpty { null },
         )
+        val mo = o.optJSONObject("mic")
+        val mt = o.optJSONArray("mic_tele")
+        val m = if (mo == null) {
+            Mic()
+        } else {
+            val vs = mo.optJSONArray("victims")
+            Mic(
+                running = mo.optBoolean("running"),
+                monitor = mo.optBoolean("monitor"),
+                monState = mo.optString("mon_state", "off"),
+                keep = mo.optBoolean("keep"),
+                noise = mo.optDouble("noise", -60.0).toFloat(),
+                capturing = mo.optBoolean("capturing"),
+                how = mo.optString("how"),
+                victims = if (vs != null) List(vs.length()) { victimLabel(vs.optJSONObject(it)) } else emptyList(),
+                inPeak = mo.optDouble("in", 0.0).toFloat(),
+                outPeak = mo.optDouble("out", 0.0).toFloat(),
+                lagCap = mo.optDouble("lag_cap", -1.0).toFloat(),
+                lagBuf = mo.optDouble("lag_buf", -1.0).toFloat(),
+                lagPipe = mo.optDouble("lag_pipe", -1.0).toFloat(),
+                monBuf = mo.optDouble("mon_buf", -1.0).toFloat(),
+                monDev = mo.optDouble("mon_dev", -1.0).toFloat(),
+                engine = mo.optDouble("engine", 0.0).toFloat(),
+                startMs = mo.optDouble("start_ms", -1.0).toFloat(),
+                underruns = mo.optInt("underruns"),
+                drops = mo.optInt("drops"),
+                note = mo.optString("note"),
+                tele = if (mt != null) FloatArray(mt.length()) { mt.optDouble(it).toFloat() } else FloatArray(0),
+            )
+        }
         val seq = o.optLong("log")
         if (seq != lastLogSeq) {
             val since = if (seq < lastLogSeq) 0L else lastLogSeq // 服务进程换了一个：从头取
@@ -384,11 +523,26 @@ object Controller {
         }
         main.post {
             val was = poll.running
+            val wasMon = micMonitoring
             poll = p
+            mic = m
             changed()
-            // 拦截开 / 关时决定雨声由谁放：拦截中由服务进程放，App 自己的雨声关掉，免得响两份
-            if (was != p.running) Settings.resyncRain()
+            // 拦截开 / 关时决定雨声由谁放：拦截中由服务进程放，App 自己的雨声关掉，免得响两份；主播模式返听时雨声在返听里
+            if (was != p.running || wasMon != micMonitoring) Settings.resyncRain()
         }
+    }
+
+    /** 一个正在录音的 App 在界面上怎么写：包名，后面是录音的种类（通话、摄像……）和异常情况。 */
+    private fun victimLabel(v: JSONObject?): String {
+        if (v == null) return ""
+        val kind = when (v.optInt("src")) {
+            7 -> "（通话）"
+            5 -> "（摄像）"
+            6 -> "（语音识别）"
+            else -> ""
+        }
+        val bad = if (!v.optBoolean("routed", true)) "，没换掉" else if (v.optBoolean("silenced")) "，被系统静音" else ""
+        return v.optString("pkg") + kind + bad
     }
 
     fun addLog(line: String) {

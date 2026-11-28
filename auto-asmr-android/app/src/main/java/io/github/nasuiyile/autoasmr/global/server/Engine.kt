@@ -12,6 +12,8 @@ object Engine {
     @JvmStatic external fun provideData(ku100: ByteArray, pinna: ByteArray): Int
     @JvmStatic external fun initEngine(): Int
     @JvmStatic external fun procNew(sampleRate: Int, channels: Int): Long
+    /** 主播模式的处理器：输入是麦克风（单声道，放在左右两个声道里），输出双耳；左右双人取 rt_duo_ms，带着背景音。 */
+    @JvmStatic external fun procNewMic(sampleRate: Int): Long
     @JvmStatic external fun procFree(p: Long)
     @JvmStatic external fun procProcess(p: Long, data: FloatArray, frames: Int): Int
     @JvmStatic external fun procLatencyMs(p: Long): Float
@@ -32,10 +34,14 @@ object Engine {
     @JvmStatic external fun lastError(): String?
     /** 输出节拍（rust/src/pace.rs，每路一个）：按输出流里的积压量微调速度，卡顿后追回实时。 */
     @JvmStatic external fun paceNew(): Long
+    /** 同上，另给一开始多留的量和"积压多出多少就丢"的门槛（毫秒）：主播模式送进麦克风通道的那一路用。 */
+    @JvmStatic external fun paceNewWith(extraMs: Float, dropMs: Float): Long
     @JvmStatic external fun paceFree(p: Long)
     /** 输出流（重新）开始放：第一块是 [first] 帧时前面要先垫多少帧静音。 */
     @JvmStatic external fun paceBegin(p: Long, first: Int): Int
     @JvmStatic external fun paceStartFill(p: Long): Int
+    /** 接下来的 [frames] 帧里把积压对齐到目标（多出 8 ms 就丢旧的）：主播模式在别的 App 刚开始录音时用。 */
+    @JvmStatic external fun paceResync(p: Long, frames: Int)
     /**
      * 送进 [data] 里的 [frames] 帧（处理好的交错立体声）：[fill] 是写之前输出流里还没放出去的帧数，[underruns] 是输出流累计的
      * 断流次数。要写进输出流的帧写到 [out]（至少比输入多 64 帧；再多 4800 帧，断流后才垫得下静音），返回帧数；0 = 这一块丢掉。

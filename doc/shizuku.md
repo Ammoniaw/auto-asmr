@@ -1,6 +1,6 @@
 # 安卓版的全局模式（Shizuku / root，原型）
 
-[安卓版](android-dev.md)（auto-asmr）有两种模式：没有 Shizuku 时用**网页模式**，在内嵌浏览器里听网页；有 [Shizuku](https://shizuku.rikka.app/)（或者 root）时可以用**全局模式**，把**任意 App** 播放的声音截下来，交给同一份 Rust 引擎处理，再从耳机放出来。原声不会再进耳机，听到的只有处理后的声音。两种模式在同一个 App 里，共用一份配置（参数、左右双人、原声开关）；同一个 App 里还有和电脑版一样的[文件转换](android-dev.md#文件转换)页。
+[安卓版](android-dev.md)（auto-asmr）有两种模式：没有 Shizuku 时用**网页模式**，在内嵌浏览器里听网页；有 [Shizuku](https://shizuku.rikka.app/)（或者 root）时可以用**全局模式**，把**任意 App** 播放的声音截下来，交给同一份 Rust 引擎处理，再从耳机放出来。原声不会再进耳机，听到的只有处理后的声音。两种模式在同一个 App 里，共用一份配置（参数、左右双人、原声开关）；同一个 App 里还有和电脑版一样的[文件转换](android-dev.md#文件转换)页，以及用同一个服务进程拦截**麦克风**的[主播模式](android-mic.md)（别的 App 录到的是处理后的声音）。
 
 全局模式原先是一个单独的 App（global-asmr，目录 `auto-asmr-shizuku/`），已经合并进安卓版：代码在 `auto-asmr-android/app/src/main/java/io/github/nasuiyile/autoasmr/global/`，随安卓版一起构建、发布。
 
@@ -61,7 +61,7 @@ root 方式没有第 1 条，第 2 条也只剩前台服务本身：服务进程
 ## 使用
 
 1. 装好 Shizuku 并启动它（无线调试或 adb），或者手机已 root。
-2. 打开 auto-asmr。屏幕最下面的导航栏可以在「网页 / 全局 / 文件转换」之间切换。第一次打开时，Shizuku 在运行就直接进**全局模式**，否则进**网页模式**；之后记住上次用的页面。
+2. 打开 auto-asmr。屏幕最下面的导航栏可以在「网页 / 全局 / 主播 / 文件转换」之间切换。第一次打开时，Shizuku 在运行就直接进**全局模式**，否则进**网页模式**；之后记住上次用的页面。
 3. 在全局页点「用 Shizuku 启动」（第一次会弹 Shizuku 授权）或「用 root 启动」。服务进程加载完引擎后自动开始拦截（上次暂停过的话保持暂停）。
 4. 去别的 App 放声音，戴耳机听。
 
@@ -136,7 +136,7 @@ root 方式没有第 1 条，第 2 条也只剩前台服务本身：服务进程
 - **左右双人**：全局模式里也有：其他 App 的声音变成一左一右两个人（第 2 个晚滑条上的毫秒数），位置图上是两个点。做法和网页模式相同（共用库的 `LiveMix`），因为服务进程拿到的是整份配置。
 - **听歌**：全局模式里也有：截到的声音是立体声，「听歌」风格（或「立体声宽度」大于 0）时左右声道各当一个声源，位置图上是左声道、右声道两个点。做法和网页模式相同（共用库的 `Solo`）。通话那一路在对方声音是单声道时，左右声道一样，听起来是正前方的一个声源。
 - **不会处理两遍**：App 自己的 UID 不在拦截范围里。全局模式开着时在内嵌浏览器里放网页，网页的声音照常由网页模式的 hook 处理，不会再被服务进程截一次。
-- **雨声只响一份**：拦截中由服务进程放雨声，App 自己的雨声关掉；暂停拦截或退出服务后，按网页模式的规则改回 App 自己放（交接时淡入淡出）。
+- **雨声只响一份**：拦截中由服务进程放雨声，App 自己的雨声关掉（主播模式在返听时雨声在返听里，两边都不再单独放）；暂停拦截或退出服务后，按网页模式的规则改回 App 自己放（交接时淡入淡出）。
 - **位置图**：网页没在出声、全局模式在处理其他 App 的声音时，网页页面的状态和位置图显示全局模式的。
 - **文件转换页的试听**：全局模式不截本 App 自己的声音，所以文件试听不会被处理两遍。
 - **通知**：全局模式连着服务进程时是全局模式的通知；网页在出声时另有网页模式的播放通知，两种模式同时用时两条都有。全局模式没在用时，App 开着就有网页模式的常驻通知（见[安卓版](android-dev.md)的「通知栏」）。
@@ -159,6 +159,7 @@ CLASSPATH=<apk> app_process /system/bin io.github.nasuiyile.autoasmr.global.serv
   - `poll`：JSON，是否在拦截、原声、雨声，`tele`（和网页模式 `NativeHook.telemetry()` 同一排列的 16 个数，含左右双人的两个位置），峰值、延迟各段、断流、日志序号
   - `logs <序号>`：这个序号之后的日志
   - 调试用：`params <base64 的 RON>`（只换 params 那一段）、`dry 0|1`、`style 0..3`、`action <名字>`、`status`、`exit`
+  - 主播模式（拦截麦克风）：`mic start` / `mic set` / `mic stop` / `mic status`，以及 `poll` 里的 `mic`、`mic_tele`，见[主播模式 · 控制协议](android-mic.md#控制协议)
 - 标准输出另外还有：`hello …`、`log …`、`warn …`、`error …`、`state …`、拦截中每秒一行 `stat …`、`onset …`、`bye`。
 
 `stat` 各项（两路合起来：峰值取大的，断流、丢弃、读错误加起来，延迟各段和输出节拍看正在出声的那路）：`in` / `out` 输入 / 输出峰值；`gated` 为真时表示连续 2 秒全是静音，输出流暂停；`lag_in` 是录音端读到的数据离被录下过了多久（毫秒；系统给得出录音时间戳时含 remote submix 管道里的那一段）；`buf` 是输出流里攒着还没被取走的量（毫秒，半秒里的平均）；`dev` 是被取走之后到真正放出来还要多久（毫秒，设备本身）；`engine` 是引擎本身的延迟；`cpu` 是处理占单核的百分比；`underruns` 是输出断流次数；`target` 是输出节拍的目标（写之前输出流里至少剩多少毫秒）；`trim` 是此刻的速度偏差（ppm，正 = 在追）；`drops` 是丢掉旧声音追上实时的次数。`poll` 里对应的是 `lag_in`、`lag_buf`、`lag_dev`、`underruns`、`drops`。各段的含义见[延迟](#延迟)。
@@ -383,10 +384,10 @@ auto-asmr-android/
   app/src/main/cpp/
     global_jni.c          JNI：把 asmr_core.h 的函数转给 global/server/Engine.kt，编成 libasmrglobal.so
   app/src/main/java/io/github/nasuiyile/autoasmr/
-    MainActivity.kt       三个页面（网页 / 全局 / 文件转换）的切换、共用的导入导出和提示；adb 测试参数
+    MainActivity.kt       四个页面（网页 / 全局 / 主播 / 文件转换）的切换、共用的导入导出和提示；adb 测试参数
     Settings.kt           参数（两种模式共用），连着服务进程时把整份配置推过去；雨声由谁放
     global/
-      GlobalScreen.kt     全局页：服务进程、效果面板、日志
+      GlobalScreen.kt     全局页：服务进程（卡片和主播页共用）、效果面板、日志
       Controller.kt       起服务进程（Shizuku UserService / su）、连上、推配置、定时读状态
       Links.kt            到服务进程的连接：binder（Shizuku）、管道（root）
       InterceptService.kt 全局模式的前台服务：通知栏控制、被杀后拉起再连回去
@@ -402,6 +403,7 @@ auto-asmr-android/
                           各 App 的播放器和它们的音量系数、服务进程的 Context
         Engine.kt         Rust 引擎的 JNI 声明，加载 .so 和 APK 里的数据文件
         LatencyProbe.kt   测延迟用的短音播放器（也能模拟语音通话、指定输出设备）
+        MicRouter.kt、MicProbe.kt   主播模式（拦截麦克风）和它的测试探针，见 android-mic.md
   rust/src/pace.rs        输出节拍：按输出流里的积压微调速度、断流后多留、卡住后追上实时（见「延迟」）
   tools/global_server.sh  用 adb 直接跑服务进程（调试）
 ```

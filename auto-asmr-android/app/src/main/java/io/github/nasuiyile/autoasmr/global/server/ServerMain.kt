@@ -14,12 +14,13 @@ import kotlin.system.exitProcess
  *
  * ```
  * CLASSPATH=<apk> app_process /system/bin io.github.nasuiyile.autoasmr.global.server.ServerMain \
- *     --apk <apk> [--lib <libasmrglobal.so>] [--client-uid <App 的 UID>] [--start] [--seconds N] [--onset]
+ *     --apk <apk> [--lib <libasmrglobal.so>] [--client-uid <App 的 UID>] [--start] [--mic "<设置>"] [--seconds N] [--onset]
  * ```
  *
  * - 标准输入一行一条命令。App 发的带编号：`#12 poll`，回复写成一行 `=12 <回复>`（回复里的换行写成 `\n`、反斜杠写成 `\\`）；
  *   不带编号（手敲调试）时直接把回复写出来。
- * - 标准输出另外还有：`hello …`、`log …`、`warn …`、`error …`、`state …`、拦截中每秒一行 `stat …`、`--onset` 时的 `onset …`。
+ * - 标准输出另外还有：`hello …`、`log …`、`warn …`、`error …`、`state …`、拦截中每秒一行 `stat …`、`--onset` 时的 `onset …`；
+ *   主播模式（`--mic`，或命令 `mic start`）运行中每秒一行 `micstat …`，测试信号（`test=1`）的每个短音一行 `click …`。
  * - 标准输入关掉（App 退出、被杀）时停止拦截并退出，各 App 的声音恢复原样。
  */
 object ServerMain {
@@ -51,6 +52,8 @@ object ServerMain {
         if (apk == null) quit(2, "fatal 不知道 APK 路径（--apk）", writer)
         EngineCore.init(apk!!, opt("--lib"), opt("--client-uid")?.toIntOrNull(), ::write, reportOnsets = "--onset" in opts)
         if ("--start" in opts) EngineCore.call("start")
+        // 主播模式：--mic 后面跟设置（一个参数，例如 --mic "monitor=1 keep=1"；不要设置时写 --mic ""）
+        if ("--mic" in opts) EngineCore.call("mic start " + (opt("--mic") ?: ""))
 
         if (seconds != null) {
             // 调试：不看标准输入，跑 N 秒后退出

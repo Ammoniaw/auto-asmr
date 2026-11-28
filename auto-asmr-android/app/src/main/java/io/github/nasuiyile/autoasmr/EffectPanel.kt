@@ -74,10 +74,15 @@ fun EffectPanel(
     showDry: Boolean = true,
     /** 换掉位置图（文件转换页的多音频合成 / 左右双人：几个声音的位置图）。 */
     map: (@Composable () -> Unit)? = null,
+    /** 主播页：「左右双人」用实时页的那一份延迟（`rt_duo_ms`，同电脑版实时页），说明换成麦克风的。 */
+    mic: Boolean = false,
 ) {
     val spec = Settings.spec
     val p = Settings.params
-    val groups = if (spec != null) SpecUi.items(spec.optJSONArray("groups")) else emptyList()
+    val groups = remember(spec, mic) {
+        val all = if (spec != null) SpecUi.items(spec.optJSONArray("groups")) else emptyList()
+        if (mic) all.map { if (it.optString("id") == "duo") micDuoGroup(it) else it } else all
+    }
     // 输出增益从「输出」组里拿出来，放到降噪下面（同电脑版左下角）
     val outGain = groups.firstNotNullOfOrNull { g -> SpecUi.items(g.optJSONArray("items")).firstOrNull { it.optString("key") == OUT_GAIN } }
     val manual = p.optString("mode") == "Manual"
@@ -211,6 +216,32 @@ fun EffectPanel(
         item { ProjectLinks(Modifier.padding(top = 6.dp)) }
         item { Spacer(Modifier.height(32.dp)) }
     }
+}
+
+/**
+ * 主播页的「左右双人」：和参数表里的那一组一样，只是延迟读写 `rt_duo_ms`（电脑版实时页的那一份，和文件 / 网页的分开记），
+ * 说明换成麦克风的（文字同电脑版实时页）。
+ */
+private fun micDuoGroup(g: JSONObject): JSONObject {
+    val o = JSONObject(g.toString().replace("\"duo_ms\"", "\"rt_duo_ms\""))
+    val items = o.optJSONArray("items") ?: return o
+    for (i in 0 until items.length()) {
+        val it = items.optJSONObject(i) ?: continue
+        when {
+            it.optString("key") == "rt_duo_ms" && it.optString("type") == "slider" -> it.put(
+                "tip",
+                "把你的声音当成两个人：同一个麦克风的声音一个在左耳、一个在右耳（各自忽远忽近），第 2 个整体晚这么多毫秒，听得出是两个人一前一后地说。" +
+                    "30 ms 以下两边容易融成一个声音，50–120 ms 像两个人，150 ms 以上像回声。只有第 2 个声音晚，第 1 个和平时一样及时。" +
+                    "打开时排布默认是「一起移动」。和电脑版「实时（主播）」页的左右双人是同一个设置（文件 / 网页的左右双人另外记）。0 = 关闭",
+            )
+            it.optString("key") == "mix_balance" -> it.put(
+                "tip",
+                "让两个声音每一段时间听起来都差不多一样响（各自忽远忽近时，常常一个退开了另一个正贴着耳朵）。按两个声音此刻听起来多响往平均拉，" +
+                    "最多 ±15 dB，0.25 秒平滑；停顿里不往上拉。响度边听边算。100% = 一样响，50% = 差距减半，0 = 关闭",
+            )
+        }
+    }
+    return o
 }
 
 /** 输出增益的参数名：效果面板里放在降噪下面，不在「输出」组里重复。 */

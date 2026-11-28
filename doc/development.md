@@ -22,14 +22,23 @@ cargo build --release
 
 ## GitHub 自动构建与发布
 
-推送任意名称的 tag 都会触发 `.github/workflows/release.yml`，并行跑四个构建任务：用 Rust 1.95.0 测试和构建 Windows x64、Linux x64 发布版（验证程序启动）；用 Rust 最新稳定版测试和构建安卓 APK、浏览器插件（这两部分是在最新稳定版上开发的）。全部成功后自动创建或更新该 tag 对应的 GitHub Release。附件包含 `auto-asmr.exe`、`auto-asmr-windows-x64.zip`、`auto-asmr-linux-x64.tar.gz`、`auto-asmr-android.apk`、`auto-asmr-chromium.zip` 和统一的 `SHA256SUMS.txt`；压缩包内含说明文档，Actions 页面也可下载构建产物。APK 的签名密钥放在仓库的 Secrets 里，做法见[安卓版 · 发布](android-dev.md#发布)；没配时 APK 用临时密钥签名，不能覆盖安装之前的版本。插件任务跑插件的 Rust 测试，tag 是数字版本（`v1.2.3`）时把版本号写进 `manifest.json`，用 `build.sh --zip` 打包，再检查包里有 wasm 和 manifest 引用到的页面、图标；浏览器里的测试和端到端测试要真浏览器，没放进 CI。
+推送任意名称的 tag 都会触发 `.github/workflows/release.yml`，并行跑四个构建任务：用 Rust 1.95.0 构建 Windows x64、Linux x64 发布版（验证程序启动）；用 Rust 最新稳定版构建安卓 APK、浏览器插件（这两部分是在最新稳定版上开发的）。全部成功后自动创建或更新该 tag 对应的 GitHub Release。附件包含 `auto-asmr.exe`、`auto-asmr-windows-x64.zip`、`auto-asmr-linux-x64.tar.gz`、`auto-asmr-android.apk`、`auto-asmr-chromium.zip` 和统一的 `SHA256SUMS.txt`；压缩包内含说明文档，Actions 页面也可下载构建产物。APK 的签名密钥放在仓库的 Secrets 里，做法见[安卓版 · 发布](android-dev.md#发布)；没配时 APK 用临时密钥签名，不能覆盖安装之前的版本。插件任务在 tag 是数字版本（`v1.2.3`）时把版本号写进 `manifest.json`，用 `build.sh --zip` 打包，再检查包里有 wasm 和 manifest 引用到的页面、图标；浏览器里的测试和端到端测试要真浏览器，没放进 CI。
 
 Linux 版在 Ubuntu 22.04 上构建（GNU/glibc），解压后运行 `./auto-asmr`，需要桌面图形环境以及 ALSA 等运行库；打包保留程序的可执行权限。
 
 ```bash
-git tag v0.1.0
+git tag -a v0.1.0 -m "Release v0.1.0"
 git push origin v0.1.0
 ```
+
+**默认不跑测试**（四个任务的 `cargo test` 都跳过，省 2–3 分钟；Windows、Linux 版仍会验证程序能启动）。要在发布前跑测试，在 tag 的说明里写上 `[test]`，四个任务就会先跑各自的 Rust 测试，过了才构建：
+
+```bash
+git tag -a v0.1.0 -m "Release v0.1.0 [test]"
+git push origin v0.1.0
+```
+
+不带说明的轻量 tag（`git tag v0.1.0`）看的是它指向的提交的说明。
 
 工作流文件需要先提交并推送，且包含在该 tag 指向的提交中。本地创建 tag 后，需要推送到 GitHub 才会触发构建。
 

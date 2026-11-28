@@ -5,9 +5,12 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRecordingConfiguration
+import android.media.AudioTrack
 import android.os.Looper
 import android.os.Process
 import java.lang.reflect.InvocationTargetException
@@ -131,6 +134,115 @@ internal object HiddenAudio {
      */
     fun setPlayerVolume(proxy: Any, vol: Float) {
         call { proxy.javaClass.getMethod("setVolume", Float::class.javaPrimitiveType).invoke(proxy, vol) }
+    }
+
+    // ---- 录音这一侧（主播模式，见 [MicRouter]）
+
+    /**
+     * "虚拟"的录音源：remote submix（8）、回声参考（1997）、FM 收音（1998）。几个 App 同时录音时系统只让一部分录到声音
+     * （AOSP `AudioPolicyService::updateUidStates_l`），这几种源不参与排队：既不会被静音，也不会把别人挤掉。
+     * 公开接口不让用，要经 AudioAttributes 的 setInternalCapturePreset。
+     */
+    const val SOURCE_REMOTE_SUBMIX = 8
+    const val SOURCE_ECHO_REFERENCE = 1997
+    const val SOURCE_FM_TUNER = 1998
+    val VIRTUAL_SOURCES = setOf(SOURCE_REMOTE_SUBMIX, SOURCE_ECHO_REFERENCE, SOURCE_FM_TUNER)
+
+    /** 给录音的 Builder 设一个公开接口不让用的录音源（见 [VIRTUAL_SOURCES]）。 */
+    fun setInternalSource(b: AudioRecord.Builder, source: Int) {
+        val ab = AudioAttributes.Builder()
+        call { AudioAttributes.Builder::class.java.getMethod("setInternalCapturePreset", Int::class.javaPrimitiveType).invoke(ab, source) }
+        call { AudioRecord.Builder::class.java.getMethod("setAudioAttributes", AudioAttributes::class.java).invoke(b, ab.build()) }
+    }
+
+    /** 系统里的音频设备（[AudioManager.GET_DEVICES_INPUTS] / OUTPUTS）；服务进程里没有 App 的 Context，用静态的那个接口。 */
+    @Suppress("UNCHECKED_CAST")
+    fun devices(flags: Int): Array<AudioDeviceInfo> =
+        call { AudioManager::class.java.getMethod("getDevicesStatic", Int::class.javaPrimitiveType).invoke(null, flags) } as Array<AudioDeviceInfo>
+
+    /**
+     * 录音这一侧的规则：录音源是 [presets] 之一的录音（别的 App 录麦克风）。这种混音是"往里送"的：
+     * 匹配到的录音不再接真麦克风，读到的是我们写进注入输出流的声音。
+     */
+    fun buildRecordRule(presets: IntArray): Any {
+        val b = clsRuleBuilder.getConstructor().newInstance()
+        val add = clsRuleBuilder.getMethod("addMixRule", Int::class.javaPrimitiveType, Any::class.java)
+        val preset = ruleConst("RULE_MATCH_ATTRIBUTE_CAPTURE_PRESET") ?: error("没有 RULE_MATCH_ATTRIBUTE_CAPTURE_PRESET")
+        val setPreset = AudioAttributes.Builder::class.java.getMethod("setCapturePreset", Int::class.javaPrimitiveType)
+        for (p in presets) {
+            val ab = AudioAttributes.Builder()
+            call { setPreset.invoke(ab, p) }
+            call { add.invoke(b, preset, ab.build()) }
+        }
+        return call { clsRuleBuilder.getMethod("build").invoke(b) }!!
+    }
+
+    /** 录音混音的注入输出流（系统建的：格式同混音，缓冲是最小的那么大）；写进去的声音就是被拦的 App 录到的。 */
+    fun injectTrackDefault(policy: Any, mix: Any): AudioTrack? =
+        call { clsPolicy.getMethod("createAudioTrackSource", clsMix).invoke(policy, mix) } as AudioTrack?
+
+    /**
+     * 自己建注入输出流：用途是"虚拟源"、标签里带混音的地址（系统的 createAudioTrackSource 就是这么建的），
+     * 这样格式（浮点）和容量可以自己定，才好把里面攒着的声音控制得很少。建不起来时抛异常，调用方退回 [injectTrackDefault]。
+     */
+    fun injectTrack(mix: Any, format: AudioFormat, bufferBytes: Int): AudioTrack {
+        val addr = call { clsMix.getMethod("getRegistration").invoke(mix) } as String
+        val ab = AudioAttributes.Builder().setUsage(USAGE_VIRTUAL_SOURCE)
+        call { AudioAttributes.Builder::class.java.getMethod("addTag", String::class.java).invoke(ab, "addr=$addr") }
+        val t = AudioTrack.Builder()
+            .setAudioAttributes(ab.build())
+            .setAudioFormat(format)
+            .setBufferSizeInBytes(bufferBytes)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        if (t.state != AudioTrack.STATE_INITIALIZED) {
+            t.release()
+            error("注入输出流初始化失败")
+        }
+        return t
+    }
+
+    /** 混音在系统里登记的地址（remote submix 设备的地址）。 */
+    fun mixAddress(mix: Any): String? = runCatching { call { clsMix.getMethod("getRegistration").invoke(mix) } as String }.getOrNull()
+
+    /** AudioAttributes.USAGE_VIRTUAL_SOURCE（公开 SDK 里没有）。 */
+    private const val USAGE_VIRTUAL_SOURCE = 15
+
+    /** 一个正在进行的录音（系统的 AudioRecordingConfiguration）。[deviceType] 是它实际录的设备。 */
+    class Recording(val uid: Int, val source: Int, val silenced: Boolean, val deviceType: Int?, val deviceAddress: String?)
+
+    private class Arc {
+        val uid: Method? = runCatching { AudioRecordingConfiguration::class.java.getMethod("getClientUid") }.getOrNull()
+        val am = newAudioManager()
+    }
+    private val arc by lazy { Arc() }
+
+    /** 各 App 此刻的录音。shell / root 身份读得到 UID；读不到时 UID 是 -1。 */
+    fun recordings(): List<Recording> {
+        val a = arc
+        return a.am.activeRecordingConfigurations.map { c ->
+            val d = runCatching { c.audioDevice }.getOrNull()
+            Recording(
+                uid = runCatching { a.uid?.invoke(c) as Int }.getOrDefault(-1),
+                source = c.clientAudioSource,
+                silenced = runCatching { c.isClientSilenced }.getOrDefault(false),
+                deviceType = d?.type,
+                deviceAddress = d?.address,
+            )
+        }
+    }
+
+    /** 有 App 开始 / 停止录音时调 [onChange]（在 [looper] 的线程上）。返回的对象交给 [unwatchRecordings] 注销。 */
+    fun watchRecordings(looper: Looper, onChange: () -> Unit): Any? = runCatching {
+        val cb = object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) = onChange()
+        }
+        arc.am.registerAudioRecordingCallback(cb, android.os.Handler(looper))
+        cb
+    }.getOrNull()
+
+    fun unwatchRecordings(cb: Any?) {
+        (cb as? AudioManager.AudioRecordingCallback)?.let { runCatching { arc.am.unregisterAudioRecordingCallback(it) } }
     }
 
     /** UID 对应的包名（几个 App 共用一个 UID 时是系统给的名字）；查不到时为空。 */

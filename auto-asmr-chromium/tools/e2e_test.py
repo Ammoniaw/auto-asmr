@@ -362,6 +362,8 @@ def run(cdp, ext_id, page, audible):
     sw = cdp.wait_target(lambda t: t["type"] == "service_worker" and t["url"].startswith(origin), "插件的 service worker")
     check("插件已加载（service worker 在运行）", True, sw["url"])
     bg = cdp.attach(sw["targetId"])
+    watching = cdp.eval(bg, "chrome.tabs.onUpdated.hasListener(onTabUpdated) || chrome.tabs.onRemoved.hasListener(onTabRemoved)")
+    check("没在处理时不监听标签页事件（不被别的标签页唤醒）", watching is False, f"监听 {watching}")
 
     def prepare_offscreen():
         """先建好 offscreen 页面（start() 会复用它）；不出声时把它的 AudioContext 换成"无输出设备"，照常按实时速度处理。"""
@@ -409,6 +411,8 @@ def run(cdp, ext_id, page, audible):
     check("没有出错", not me.get("error"), me.get("error", ""))
     badge = cdp.eval(bg, f"chrome.action.getBadgeText({{ tabId: {tab_id} }})")
     check("图标角标显示 ON", badge == "ON", repr(badge))
+    watching = cdp.eval(bg, "chrome.tabs.onUpdated.hasListener(onTabUpdated) && chrome.tabs.onRemoved.hasListener(onTabRemoved)")
+    check("处理中监听标签页事件（换页面补角标、关标签页）", watching is True, f"监听 {watching}")
 
     # 输出端实测：穿梭时左右电平差来回变；切到「原声」后恒为原片的左右差（右声道是左声道的 0.9 倍 → 0.9 dB）
     cdp.eval(bg, "chrome.storage.local.set({ config: '(params: (hold_s: 1.0, move_s: 1.0))' })")
@@ -477,7 +481,8 @@ def run(cdp, ext_id, page, audible):
     time.sleep(1.5)
     n_off = cdp.eval(bg, "chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] }).then(c => c.length)")
     badge = cdp.eval(bg, f"chrome.action.getBadgeText({{ tabId: {tab_id} }})")
-    check("stop() 后关掉 offscreen 页面、清掉角标", n_off == 0 and badge == "", f"offscreen {n_off} 个，角标 {badge!r}")
+    watching = cdp.eval(bg, "chrome.tabs.onUpdated.hasListener(onTabUpdated) || chrome.tabs.onRemoved.hasListener(onTabRemoved)")
+    check("stop() 后关掉 offscreen 页面、清掉角标、不再监听标签页事件", n_off == 0 and badge == "" and watching is False, f"offscreen {n_off} 个，角标 {badge!r}，监听 {watching}")
 
     # 再开始，然后直接关掉标签页：自动停止
     prepare_offscreen()

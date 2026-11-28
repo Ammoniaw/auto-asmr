@@ -41,6 +41,9 @@ void asmr_manual_from_pose(float az, float el, float r, float *out3);
 
 // 每个流一个处理器：在打开流的线程里建，关流之后释放
 AsmrProcessor *asmr_proc_new(int sample_rate, int channels);
+// 主播模式（拦截麦克风）的处理器：输入是麦克风（单声道，放在左右两个声道里），总是一个声源，动作按桌面版主播模式，
+// 左右双人取实时页的 rt_duo_ms，带着背景音。处理、释放用同一组函数
+AsmrProcessor *asmr_proc_new_mic(int sample_rate);
 void asmr_proc_free(AsmrProcessor *p);
 // 音频回调里调用：原地处理交错立体声 float；返回 -1 表示出过错，之后一律直通
 int asmr_proc_process(AsmrProcessor *p, float *data, int frames);
@@ -53,10 +56,14 @@ void asmr_tele_read(const AsmrTele *t, float *out);
 // 全局模式的输出节拍（每路一个）：按输出流里的积压量微调速度，卡顿后追回实时，见 rust/src/pace.rs
 typedef struct Pacer AsmrPacer;
 AsmrPacer *asmr_pace_new(void);
+// 同上，另给一开始多留的量和"积压多出多少就丢"的门槛（毫秒）：主播模式送进麦克风通道的那一路用
+AsmrPacer *asmr_pace_new_with(float extra_ms, float drop_ms);
 void asmr_pace_free(AsmrPacer *p);
 // 输出流（重新）开始放：第一块是 first 帧时前面要先垫多少帧静音
 int asmr_pace_begin(AsmrPacer *p, int first);
 int asmr_pace_start_fill(const AsmrPacer *p);
+// 接下来的 frames 帧里把积压对齐到目标（多出 8 ms 就丢旧的）：主播模式在别的 App 刚开始录音时用
+void asmr_pace_resync(AsmrPacer *p, int frames);
 // 送进 frames 帧处理好的交错立体声（不超过 4096 帧）；fill = 写之前输出流里还没放出去的帧数，underruns = 输出流累计断流次数。
 // 要写进输出流的帧写到 out（可写 out_cap 帧，至少 frames + 64；再多 4800 帧，断流后才垫得下静音），返回帧数；0 = 这一块丢掉
 int asmr_pace_push(AsmrPacer *p, const float *data, int frames, int fill, int underruns, float *out, int out_cap);

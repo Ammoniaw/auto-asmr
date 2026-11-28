@@ -80,6 +80,7 @@ import io.github.nasuiyile.autoasmr.files.FilesScreen
 import io.github.nasuiyile.autoasmr.global.Controller
 import io.github.nasuiyile.autoasmr.global.GlobalScreen
 import io.github.nasuiyile.autoasmr.global.InterceptService
+import io.github.nasuiyile.autoasmr.global.MicScreen
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -96,11 +97,12 @@ import kotlinx.coroutines.delay
 import java.io.File
 
 /**
- * 主界面，两个页面：
+ * 主界面，四个页面：
  * - **网页**：浏览器（地址栏、标签页）+ 底栏（ASMR 开关、处理状态、标签页、效果面板、菜单）。没有 Shizuku 时用它听效果。
  * - **全局**（global/GlobalScreen.kt）：有 Shizuku 或 root 时处理任意 App 的声音。
+ * - **主播**（global/MicScreen.kt）：有 Shizuku 或 root 时拦截所有 App 的麦克风录音，换成处理后的声音，可以返听（同电脑版的实时页）。
  * - **文件转换**（files/FilesScreen.kt）：和电脑版的文件转换页一样，把音频文件转成双耳效果，可以试听。
- * 三个页面共用一份参数（[Settings]），用底部导航栏切换（[Root]；网页全屏看视频、打字时收起）。
+ * 四个页面共用一份参数（[Settings]），用底部导航栏切换（[Root]；网页全屏看视频、打字时收起）。
  * 第一次打开时，有 Shizuku 就进全局页，否则进网页；之后记住用户上次选的页面。
  *
  * 也可以用 adb 驱动（tools/hook_test.sh）：
@@ -109,7 +111,9 @@ import java.io.File
  * --es action <按钮>（style_ear / style_ku100 / style_earclean / style_breath / style_music / reset / bg_rain_night / bg_off）；
  * --es params '<RON>'；--ei rec <秒>（录下处理前后的声音）；--es ua desktop|mobile；--es mute 1|0；
  * --es import <文件名> / --es export <文件名>（在 /sdcard/Android/data/<包名>/files/ 里，导入 / 导出配置）。
- * 页面：--es page web|global|files。文件转换：--es files_add <文件名,…>（外部文件目录里的）；--es files_op '<JSON 命令>'。全局模式：--es launch shizuku|root；--es intercept 1|0；--es dry 1|0；--es exit 1。
+ * 页面：--es page web|global|mic|files。文件转换：--es files_add <文件名,…>（外部文件目录里的）；--es files_op '<JSON 命令>'。全局模式：--es launch shizuku|root；--es intercept 1|0；--es dry 1|0；--es exit 1。
+ * 主播模式：--es mic 1|0（开 / 关）；--es monitor 1|0|force（返听；force = 没插耳机也返听，模拟器上用）；--es keep 1|0（麦克风常开）；
+ * --es launch 和 --es page mic 一起给时按"从主播页启动"算。
  */
 class MainActivity : ComponentActivity() {
     private lateinit var browser: Browser
@@ -198,6 +202,7 @@ class MainActivity : ComponentActivity() {
             "global" -> setPage(this, Page.GLOBAL)
             "web" -> setPage(this, Page.WEB)
             "files" -> setPage(this, Page.FILES)
+            "mic" -> setPage(this, Page.MIC)
         }
         // 文件转换页的测试入口（adb）：files_add = 外部文件目录里的文件名（逗号分隔），files_op = 一条命令（JSON）
         intent.getStringExtra("files_add")?.let { names ->
@@ -208,10 +213,14 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra("files_op")?.let { io.github.nasuiyile.autoasmr.files.FileSession.cmdJson(it) }
         // 带网址打开的（adb、别的入口）：要看网页，切到网页页面
         if (intent.getStringExtra("url") != null) setPage(this, Page.WEB)
+        val forMic = intent.getStringExtra("page") == "mic"
         when (intent.getStringExtra("launch")) {
-            "shizuku" -> Controller.startShizuku()
-            "root" -> Controller.startRoot()
+            "shizuku" -> Controller.startShizuku(forMic)
+            "root" -> Controller.startRoot(forMic)
         }
+        intent.getStringExtra("monitor")?.let { Controller.setMicMonitor(it != "0", force = it == "force") }
+        intent.getStringExtra("keep")?.let { Controller.setMicKeep(it == "1") }
+        intent.getStringExtra("mic")?.let { Controller.setMic(it == "1") }
         intent.getStringExtra("intercept")?.let { Controller.setIntercept(it == "1") }
         intent.getStringExtra("dry")?.let { Settings.setDry(it == "1") }
         if (intent.getStringExtra("exit") == "1") Controller.exit()
@@ -250,7 +259,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-enum class Page { WEB, GLOBAL, FILES }
+enum class Page { WEB, GLOBAL, MIC, FILES }
 
 /** 当前页面；用户选过就记在 ui 偏好里（键 page），没选过时按有没有 Shizuku 决定（见 [Root]）。 */
 var currentPage by mutableStateOf(Page.WEB)
@@ -262,7 +271,8 @@ fun setPage(ctx: android.content.Context, p: Page) {
 }
 
 /**
- * 底部导航栏：网页模式（内嵌浏览器，谁都能用）/ 全局模式（Shizuku 或 root，处理任意 App 的声音）/ 文件转换（同电脑版）。
+ * 底部导航栏：网页模式（内嵌浏览器，谁都能用）/ 全局模式（Shizuku 或 root，处理任意 App 的声音）/
+ * 主播模式（Shizuku 或 root，拦截麦克风）/ 文件转换（同电脑版）。
  * 比 Material 默认的导航栏（80 dp）矮：52 dp，图标 20 dp、文字用小号，选中的那项图标后面垫一块浅色胶囊。
  */
 @Composable
@@ -277,6 +287,7 @@ private fun NavBar() {
             for ((p, label, icon) in listOf(
                 Triple(Page.WEB, "网页", AppIcons.Web),
                 Triple(Page.GLOBAL, "全局", AppIcons.Headset),
+                Triple(Page.MIC, "主播", AppIcons.Mic),
                 Triple(Page.FILES, "文件转换", AppIcons.Library),
             )) {
                 val sel = currentPage == p
@@ -304,7 +315,7 @@ private fun NavBar() {
     }
 }
 
-/** 三个页面共用的部分：配置文件的导入导出、提示、别的 App 传来的 .ron；按 [currentPage] 显示网页或全局页面。 */
+/** 几个页面共用的部分：配置文件的导入导出、提示、别的 App 传来的 .ron；按 [currentPage] 显示对应的页面。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Root(b: Browser, record: (Int) -> Unit) {
@@ -360,6 +371,10 @@ private fun Root(b: Browser, record: (Int) -> Unit) {
                 Page.GLOBAL -> {
                     BackHandler { (ctx as? ComponentActivity)?.moveTaskToBack(true) }
                     GlobalScreen(onImport = onImport, onExport = onExport)
+                }
+                Page.MIC -> {
+                    BackHandler { (ctx as? ComponentActivity)?.moveTaskToBack(true) }
+                    MicScreen(onImport = onImport, onExport = onExport)
                 }
                 Page.FILES -> {
                     BackHandler { (ctx as? ComponentActivity)?.moveTaskToBack(true) }

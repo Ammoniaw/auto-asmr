@@ -92,6 +92,7 @@ async function setActive(tabId, on) {
   if (on) s.add(tabId);
   else s.delete(tabId);
   await chrome.storage.session.set({ active: [...s] });
+  watchTabs(s.size > 0);
   await chrome.action.setBadgeText({ tabId, text: on ? 'ON' : '' }).catch(() => {});
 }
 
@@ -99,17 +100,34 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.action.setBadgeBackgroundColor({ color: '#2f6fdd' });
 });
 
+// 下面两个标签页事件只在有标签页正在处理时才监听：没在处理时不监听，别的标签页打开、刷新、关闭都不会唤醒后台，
+// 插件完全不占资源。（Chrome 会记住注册过的事件，有监听就会为每个事件把后台叫醒。）
+
 // 换页面时 Chrome 可能清掉这个标签页的角标，处理还在继续就补上
-chrome.tabs.onUpdated.addListener(async (tabId, info) => {
+async function onTabUpdated(tabId, info) {
   if (info.status === 'loading' && (await activeTabs()).has(tabId)) {
     chrome.action.setBadgeText({ tabId, text: 'ON' }).catch(() => {});
   }
-});
+}
 
-chrome.tabs.onRemoved.addListener(async (tabId) => {
+async function onTabRemoved(tabId) {
   const s = await activeTabs();
   if (s.delete(tabId)) await chrome.storage.session.set({ active: [...s] });
-});
+  watchTabs(s.size > 0);
+}
+
+function watchTabs(on) {
+  if (on && !chrome.tabs.onUpdated.hasListener(onTabUpdated)) {
+    chrome.tabs.onUpdated.addListener(onTabUpdated);
+    chrome.tabs.onRemoved.addListener(onTabRemoved);
+  } else if (!on && chrome.tabs.onUpdated.hasListener(onTabUpdated)) {
+    chrome.tabs.onUpdated.removeListener(onTabUpdated);
+    chrome.tabs.onRemoved.removeListener(onTabRemoved);
+  }
+}
+
+// 后台被 Chrome 回收后再启动（处理还在继续时）：按记下的标签页恢复监听
+activeTabs().then((s) => watchTabs(s.size > 0));
 
 // ------------------------------------------------------------------ 消息
 
@@ -131,11 +149,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case 'stopped':
         await setActive(msg.tabId, false);
         return { ok: true };
+      case 'alive':
+        // 处理中 offscreen 页面每 20 秒发一次，让后台不被回收，上面的标签页监听一直有效
+        return { ok: true };
       case 'idle':
         return serial(async () => {
           // 再确认一次（这期间可能又开始了一个）
           const st = await status();
-          if (!Object.keys(st.tabs || {}).length && !st.pending && (await hasOffscreen())) await chrome.offscreen.closeDocument();
+          if (!Object.keys(st.tabs || {}).length && !st.pending && (await hasOffscreen())) {
+            await chrome.offscreen.closeDocument();
+            await chrome.storage.session.set({ active: [] });
+            watchTabs(false);
+          }
           return { ok: true };
         });
       default:

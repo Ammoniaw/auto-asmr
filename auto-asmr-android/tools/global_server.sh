@@ -3,6 +3,7 @@
 # 先装好 App（./gradlew installDebug），然后：
 #   tools/global_server.sh --start            # 交互：从键盘输命令（stop / start / dry 1 / style 2 / exit …）
 #   tools/global_server.sh --start --seconds 30   # 跑 30 秒自动退出
+#   tools/global_server.sh --mic '"keep=1"'       # 主播模式（拦截麦克风）；设置见 doc/android-mic.md，不要设置时写 --mic '""'
 # 以 root 身份跑（模拟器 / 已 root 的手机）：AS_ROOT=1 tools/global_server.sh --start
 set -e
 PKG=io.github.nasuiyile.autoasmr

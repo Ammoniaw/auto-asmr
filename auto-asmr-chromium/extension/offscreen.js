@@ -11,6 +11,7 @@ let wasmModule = null;
 let ready = null;
 let configBytes = new Uint8Array(0);
 let gen = 0;
+let keepAlive = 0; // 处理中让后台保持运行的定时器；没在处理时没有
 
 const dec = new TextDecoder();
 
@@ -89,6 +90,7 @@ async function open(tabId, streamId, config) {
   }
   for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => stop(tabId));
   tabs.set(tabId, t);
+  keepAlive ||= setInterval(() => notify({ type: 'alive' }), 20000);
   if (ctx.state !== 'running') await ctx.resume();
   notify({ type: 'started', tabId });
   return { ok: true };
@@ -103,7 +105,11 @@ function stop(tabId) {
   t.node.disconnect();
   t.node.port.postMessage({ type: 'free' });
   notify({ type: 'stopped', tabId });
-  if (!tabs.size) notify({ type: 'idle' });
+  if (!tabs.size) {
+    clearInterval(keepAlive);
+    keepAlive = 0;
+    notify({ type: 'idle' });
+  }
 }
 
 function onWorklet(tabId, t, m) {

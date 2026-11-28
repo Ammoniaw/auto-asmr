@@ -57,6 +57,8 @@ const RECENT: u64 = 30 * FS_USIZE as u64;
 const BAD_MARGIN: f32 = 0.002 * FS;
 const PROBE_HOLD: u64 = 30 * 60 * FS_USIZE as u64;
 const PROBE_HOLD_MAX: u64 = 4 * 60 * 60 * FS_USIZE as u64;
+/// [`Pacer::resync`] 之后的那一小段里，积压比目标多出这么多（8 ms）就丢。
+const TIGHT_DROP: f32 = 0.008 * FS;
 /// 丢掉旧的之后淡入多少帧（5 ms）。
 const FADE: usize = FS_USIZE / 200;
 /// 输出流开始放的头这么久（1 秒的输入）里断流不算数：下游的缓冲还空着，会一口气取走好几块。
@@ -65,6 +67,10 @@ const GRACE: u64 = FS_USIZE as u64;
 const COOLDOWN: u64 = FS_USIZE as u64;
 
 pub struct Pacer {
+    /// 一开始多留的量（样本），也是往回减的下限；平时积压多出多少就丢（样本）。全局模式用 [`EXTRA_START`]、[`DROP`]，
+    /// 主播模式送进麦克风通道的那一路另给（见 [`Pacer::with`]）。
+    extra_start: f32,
+    drop: f32,
     rs: [Resampler; 2],
     l: Vec<f32>,
     r: Vec<f32>,
@@ -92,6 +98,8 @@ pub struct Pacer {
     fade: usize,
     /// 断流后的恢复期还剩多少帧。
     recover: usize,
+    /// [`Pacer::resync`] 之后还剩多少帧按 [`TIGHT_DROP`] 丢。
+    tight: usize,
 }
 
 impl Default for Pacer {
@@ -102,16 +110,26 @@ impl Default for Pacer {
 
 impl Pacer {
     pub fn new() -> Self {
+        Self::with(EXTRA_START / FS * 1000.0, DROP / FS * 1000.0)
+    }
+
+    /// `extra_ms`：一开始多留多少毫秒（往回减时也不比它少）；`drop_ms`：平时积压比目标多出这么多毫秒就丢掉旧的。
+    /// 下游的缓冲大、取得一阵一阵的（主播模式的麦克风通道：一次取走 21 ms）时一开始就多留一些，不用靠断流一点点加上去；
+    /// 积压的读数里包着下游管道时，多出来的量靠快 0.5% 追不动，丢的门槛要低一些。
+    pub fn with(extra_ms: f32, drop_ms: f32) -> Self {
         let fs = FS as f64;
         let cap = MAX_FRAMES + OUT_PAD;
+        let extra_start = (extra_ms.clamp(0.0, 200.0) * 0.001 * FS).min(EXTRA_MAX);
         Pacer {
+            extra_start,
+            drop: drop_ms.clamp(10.0, 1000.0) * 0.001 * FS,
             rs: [Resampler::new(fs, fs), Resampler::new(fs, fs)],
             l: Vec::with_capacity(MAX_FRAMES),
             r: Vec::with_capacity(MAX_FRAMES),
             ol: Vec::with_capacity(cap),
             or: Vec::with_capacity(cap),
             trim: 1.0,
-            extra: EXTRA_START,
+            extra: extra_start,
             low: f32::MAX,
             low_frames: 0,
             burst: 1024.0,
@@ -127,7 +145,15 @@ impl Pacer {
             drops: 0,
             fade: 0,
             recover: 0,
+            tight: 0,
         }
+    }
+
+    /// 接下来的 `frames` 帧里把积压对齐到目标：多出 [`TIGHT_DROP`] 就丢掉旧的（之后淡入），不留着靠快 0.5% 慢慢追。
+    /// 主播模式在别的 App 刚开始录音时用：系统那头刚从输出流里取走一大截去灌它的管道，取了多少事先不知道，
+    /// 剩下多出来的这时候丢掉最不碍事（录音才刚开始）。
+    pub fn resync(&mut self, frames: usize) {
+        self.tight = frames;
     }
 
     /// 写之前输出流里至少要剩多少（样本）。
@@ -194,7 +220,14 @@ impl Pacer {
         }
 
         // 积压太多：丢掉旧的（这一块不写），直到输出流里的量回到"目标 + 一阵"
-        let limit = if self.recover > 0 { RECOVER_DROP } else { DROP };
+        let limit = if self.tight > 0 {
+            TIGHT_DROP
+        } else if self.recover > 0 {
+            RECOVER_DROP.min(self.drop)
+        } else {
+            self.drop
+        };
+        self.tight = self.tight.saturating_sub(n);
         if !self.dropping && fill > target + self.burst + limit {
             self.dropping = true;
             self.drops += 1;
@@ -303,7 +336,7 @@ impl Pacer {
         if self.since_underrun >= HOLD && self.since_decay >= DECAY_EVERY {
             // 不比一开始留得少；留得不够的量附近停住，隔很久没断才往下试
             let floor = if self.bad >= 0.0 && self.since_underrun < self.probe_hold { self.bad + BAD_MARGIN } else { 0.0 };
-            let floor = floor.max(EXTRA_START);
+            let floor = floor.max(self.extra_start);
             if self.extra > floor {
                 self.extra = (self.extra - DECAY).max(floor);
                 self.since_decay = 0;
@@ -643,5 +676,62 @@ mod tests {
         let zc = tail.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32;
         let hz = zc / (tail.len() as f32 / 48_000.0);
         assert!((hz - 1005.0).abs() < 3.0, "快 0.5% 时 1 kHz 应变成约 1005 Hz：{hz}");
+    }
+
+    /// 主播模式送进麦克风通道的那一路（[`Pacer::with`]）：一开始就多留 20 ms，往回减也不比它少；
+    /// 积压比目标多出 50 ms 就丢（默认的要 150 ms）。
+    #[test]
+    fn custom_headroom_and_drop_threshold() {
+        let mut p = Pacer::with(20.0, 50.0);
+        assert!((p.stats()[0] - 23.0).abs() < 0.01, "目标 {} ms", p.stats()[0]);
+        let mut d = Pacer::new();
+        assert!((d.stats()[0] - 8.0).abs() < 0.01);
+        let block = vec![0.1f32; 480 * 2];
+        let mut out = vec![0f32; (480 + OUT_PAD + PAD_MAX) * 2];
+        p.begin(480);
+        d.begin(480);
+        // 过了开始放之后的恢复期，积压比目标多 80 ms：这一路丢，默认的不丢
+        for _ in 0..(RECOVER / 480 + 2) {
+            assert!(p.push(&block, p.target() as i32 + 480, 0, &mut out) > 0);
+            assert!(d.push(&block, d.target() as i32 + 480, 0, &mut out) > 0);
+        }
+        let over = (0.08 * FS) as i32 + 1024;
+        assert_eq!(p.push(&block, p.target() as i32 + over, 0, &mut out), 0, "多出 80 ms 应当丢");
+        assert!(d.push(&block, d.target() as i32 + over, 0, &mut out) > 0, "默认的门槛是 150 ms");
+        assert_eq!((p.stats()[2], d.stats()[2]), (1.0, 0.0));
+        // 很久不断流：多留的不比一开始少
+        let mut p = Pacer::with(20.0, 50.0);
+        p.begin(480);
+        for _ in 0..(3 * 60 * FS_USIZE / 480) {
+            let t = p.target() as i32;
+            p.push(&block, t, 0, &mut out);
+        }
+        assert!((p.stats()[0] - 23.0).abs() < 0.01, "目标 {} ms", p.stats()[0]);
+    }
+
+    /// [`Pacer::resync`]：接下来的一小段里积压多出 8 ms 以上就丢到"目标 + 一阵"，过了这一段回到平时的门槛。
+    #[test]
+    fn resync_drops_a_small_excess_once() {
+        let mut p = Pacer::with(20.0, 50.0);
+        let block = vec![0.1f32; 480 * 2];
+        let mut out = vec![0f32; (480 + OUT_PAD + PAD_MAX) * 2];
+        p.begin(480);
+        for _ in 0..(RECOVER / 480 + 2) {
+            p.push(&block, p.target() as i32 + 480, 0, &mut out);
+        }
+        // 多出 30 ms：平时不丢
+        let over = p.target() as i32 + 1024 + 1440;
+        assert!(p.push(&block, over, 0, &mut out) > 0);
+        p.resync(4800);
+        assert_eq!(p.push(&block, over, 0, &mut out), 0, "对齐时多出 30 ms 应当丢");
+        // 降到"目标 + 一阵"以内就接着送
+        assert!(p.push(&block, p.target() as i32 + 600, 0, &mut out) > 0);
+        assert_eq!(p.stats()[2], 1.0);
+        // 这一段过去之后，多出 30 ms 又不丢了
+        for _ in 0..12 {
+            p.push(&block, p.target() as i32 + 480, 0, &mut out);
+        }
+        assert!(p.push(&block, over, 0, &mut out) > 0);
+        assert_eq!(p.stats()[2], 1.0);
     }
 }

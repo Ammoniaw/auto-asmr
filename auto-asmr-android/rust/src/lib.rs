@@ -12,6 +12,9 @@
 //!   重新建一份（只在用户改这两项的那一下），延迟、位置、强度这些改动直接换配置。
 //! - **监听原声**（配置里的 `dry`）：不进引擎，只乘输出增益、过峰值限制器（库里的 [`DryOut`]，在流本身的采样率上做），
 //!   所以原声时音量滑条照样起作用。
+//! - **主播模式**（[`Processor::new_mic`]，全局模式的服务进程拦截麦克风时用）：输入是麦克风（单声道，放在左右两个声道里），
+//!   总是一个声源；动作按桌面版主播模式（停顿超过 1 秒恢复正常速度）；左右双人的延迟取实时页的 `rt_duo_ms`；
+//!   引擎配置带着背景音（雨声和人声一起送给录音的 App）。
 //! - **出错不崩溃**：导出函数都 `catch_unwind`，Rust 里出错只会让这个流改成直通。
 
 use std::ffi::{c_char, c_int, CStr};
@@ -368,15 +371,27 @@ pub struct Processor {
     /// 监听原声时的输出级（输出增益 + 峰值限制器，流本身的采样率），以及上一次是不是原声（刚切到原声时清掉旧状态）。
     dry_out: DryOut,
     was_dry: bool,
+    /// 主播模式：输入是麦克风（左右声道一样），见文件开头的说明。
+    mic: bool,
 }
 
 impl Processor {
     fn new(rate: usize) -> Self {
-        let cfg = current_cfg();
+        Self::build(rate, false)
+    }
+
+    /// 主播模式的处理器（麦克风）。
+    fn new_mic(rate: usize) -> Self {
+        Self::build(rate, true)
+    }
+
+    fn build(rate: usize, mic: bool) -> Self {
+        // 麦克风：带背景音的完整配置（雨声和人声一起送出去）；网页声音：不带（雨声是单独的一条输出流）
+        let cfg = if mic { settings::full_cfg() } else { current_cfg() };
         let mut solo = Solo::new(cfg, PostMode::Realtime, 0.0);
-        // 网页内容是连续的录音：动作严格跟着说话走（同桌面版试听），不用主播模式的"停顿 1 秒恢复"
-        solo.set_live(false);
-        let duo = with_global(|g| g.duo.clone()).map(|s| LiveMix::new(&s, false));
+        // 网页内容是连续的录音：动作严格跟着说话走（同桌面版试听）；麦克风按主播模式，停顿超过 1 秒恢复正常速度
+        solo.set_live(mic);
+        let duo = with_global(|g| if mic { g.mic_duo.clone() } else { g.duo.clone() }).map(|s| LiveMix::new(&s, mic));
         let n48 = if rate == FS_USIZE { CHUNK } else { CHUNK * FS_USIZE / rate + 64 };
         let rs = (rate != FS_USIZE).then(|| {
             let fs = FS_USIZE as f64;
@@ -404,6 +419,7 @@ impl Processor {
             tele: Arc::new(Tele::default()),
             dry_out: DryOut::new(rate as f32),
             was_dry: false,
+            mic,
         }
     }
 
@@ -411,7 +427,7 @@ impl Processor {
     fn sync_duo(&mut self, setup: Option<&Arc<MixSetup>>) {
         match (setup, &mut self.duo) {
             (Some(s), Some(d)) if d.mixer().is_follow() == (s.follow && s.cfgs.len() > 1) => d.set_setup(s),
-            (Some(s), _) => self.duo = Some(LiveMix::new(s, false)),
+            (Some(s), _) => self.duo = Some(LiveMix::new(s, self.mic)),
             (None, _) => self.duo = None,
         }
     }
@@ -427,8 +443,9 @@ impl Processor {
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
             Err(TryLockError::WouldBlock) => return,
         };
-        // 网页声音用不带背景音的配置（雨声是单独的一条输出流）
-        let next = guard.as_ref().map(|g| (g.cfg_voice.clone(), g.duo.clone()));
+        // 网页声音用不带背景音的配置（雨声是单独的一条输出流）；麦克风用带背景音的，左右双人取实时页的那一份
+        let mic = self.mic;
+        let next = guard.as_ref().map(|g| if mic { (g.cfg.clone(), g.mic_duo.clone()) } else { (g.cfg_voice.clone(), g.duo.clone()) });
         drop(guard);
         if let Some((cfg, duo)) = next {
             self.solo.set_config(cfg);
@@ -452,7 +469,8 @@ impl Processor {
             return;
         }
         self.was_dry = false;
-        let Processor { solo, duo, rs, inl, inr, mono, l, r, tele, .. } = self;
+        let Processor { solo, duo, rs, inl, inr, mono, l, r, tele, mic, .. } = self;
+        let mic = *mic;
         // 左右双人打开时把左右合成单声道交给两个声音；否则交给 Solo（它按「立体声宽度」决定合成单声道还是左右各一个声源）
         let mut run = |xl: &[f32], xr: &[f32], l: &mut [f32], r: &mut [f32]| match duo {
             Some(d) => {
@@ -462,6 +480,8 @@ impl Processor {
                 }
                 d.process(&mono[..k], &mut l[..k], &mut r[..k])
             }
+            // 麦克风是单声道（左右声道一样）：总是一个声源，「立体声宽度」不起作用（同桌面版实时页）
+            None if mic => solo.process_mono(xl, l, r),
             None => solo.process(xl, xr, l, r),
         };
         let n = data.len() / 2;
@@ -546,6 +566,16 @@ pub extern "C" fn asmr_proc_new(sample_rate: c_int, channels: c_int) -> *mut Pro
         return std::ptr::null_mut();
     }
     catch_unwind(|| Box::into_raw(Box::new(Processor::new(sample_rate as usize)))).unwrap_or(std::ptr::null_mut())
+}
+
+/// 主播模式的处理器：输入是麦克风（单声道，调用方放在左右两个声道里），输出是双耳的立体声。其余同 [`asmr_proc_new`]，
+/// 用同一组 `asmr_proc_*` 函数处理和释放。
+#[no_mangle]
+pub extern "C" fn asmr_proc_new_mic(sample_rate: c_int) -> *mut Processor {
+    if !(8_000..=192_000).contains(&sample_rate) || !auto_asmr::dsp::data::provided() {
+        return std::ptr::null_mut();
+    }
+    catch_unwind(|| Box::into_raw(Box::new(Processor::new_mic(sample_rate as usize)))).unwrap_or(std::ptr::null_mut())
 }
 
 /// # Safety
@@ -688,12 +718,29 @@ pub extern "C" fn asmr_pace_new() -> *mut pace::Pacer {
     catch_unwind(|| Box::into_raw(Box::new(pace::Pacer::new()))).unwrap_or(std::ptr::null_mut())
 }
 
+/// 同 [`asmr_pace_new`]，另给一开始多留的量和丢掉旧声音的门槛（毫秒，见 [`pace::Pacer::with`]）。
+#[no_mangle]
+pub extern "C" fn asmr_pace_new_with(extra_ms: f32, drop_ms: f32) -> *mut pace::Pacer {
+    catch_unwind(|| Box::into_raw(Box::new(pace::Pacer::with(extra_ms, drop_ms)))).unwrap_or(std::ptr::null_mut())
+}
+
 /// # Safety
 /// `p` 来自 `asmr_pace_new`，之后不再使用。
 #[no_mangle]
 pub unsafe extern "C" fn asmr_pace_free(p: *mut pace::Pacer) {
     if !p.is_null() {
         drop(Box::from_raw(p));
+    }
+}
+
+/// 接下来的 `frames` 帧里把积压对齐到目标（多出 8 ms 就丢旧的），见 [`pace::Pacer::resync`]。
+///
+/// # Safety
+/// `p` 来自 `asmr_pace_new`；同一个 `p` 不能被两个线程同时用。
+#[no_mangle]
+pub unsafe extern "C" fn asmr_pace_resync(p: *mut pace::Pacer, frames: c_int) {
+    if !p.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| (*p).resync(frames.max(0) as usize)));
     }
 }
 
@@ -1103,5 +1150,91 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    /// 主播模式的处理器（麦克风）：单声道的输入变成双耳（两耳不一样）；「立体声宽度」大于 0 时仍是一个声源；
+    /// 左右双人只认实时页的 `rt_duo_ms`（文件 / 网页的 `duo_ms` 不管它，反过来也一样），风格按钮把它关掉；
+    /// 配置里有背景音时没人说话也有雨声（和人声一起送出去），网页声音的处理器这时是静音。
+    #[test]
+    fn mic_processor_is_one_live_source_with_its_own_duo_and_rain() {
+        let _g = settings::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        settings::provide_repo_data();
+        settings::load_config("()").unwrap();
+        let run = |p: &mut Processor, secs: f32| {
+            let mut x = tone(48_000, secs);
+            for c in x.chunks_mut(2 * 441) {
+                p.process(c);
+            }
+            x
+        };
+        let energy = |x: &[f32]| {
+            let (mut el, mut er) = (0f64, 0f64);
+            for f in x[x.len() / 2..].chunks_exact(2) {
+                el += (f[0] as f64).powi(2);
+                er += (f[1] as f64).powi(2);
+            }
+            (el, er)
+        };
+        let mut mic = Processor::new_mic(48_000);
+        let (el, er) = energy(&run(&mut mic, 4.0));
+        assert!(el + er > 1e-3, "没有声音");
+        assert!((10.0 * (el / er).log10()).abs() > 1.0, "两耳一样响：{el} {er}");
+        assert_eq!(tele_of(&mic)[6], 0.0);
+
+        // 听歌（立体声宽度 > 0）：网页声音是左右两个声源，麦克风还是一个
+        assert_eq!(asmr_set_style(4), 0);
+        let mut web = Processor::new(48_000);
+        run(&mut web, 1.0);
+        run(&mut mic, 1.0);
+        assert_eq!((tele_of(&web)[6], tele_of(&mic)[6]), (2.0, 0.0), "听歌时网页是立体声对、麦克风是一个声源");
+        assert_eq!(asmr_set_style(0), 0);
+
+        // 文件 / 网页的左右双人不影响麦克风
+        assert_eq!(set_field("duo_ms", "80"), 0);
+        run(&mut web, 0.5);
+        run(&mut mic, 0.5);
+        assert_eq!((tele_of(&web)[6], tele_of(&mic)[6]), (1.0, 0.0));
+        assert_eq!(set_field("duo_ms", "0"), 0);
+        // 实时页的左右双人只影响麦克风；从 0 打开时排布切到一起移动（同桌面版）
+        assert_eq!(set_field("rt_duo_ms", "90"), 0);
+        let json = settings::current_params_json();
+        assert_eq!((json["rt_duo_ms"].as_f64(), json["duo_ms"].as_f64(), json["mix_follow"].as_bool()), (Some(90.0), Some(0.0), Some(true)));
+        run(&mut web, 0.5);
+        let (el, er) = energy(&run(&mut mic, 3.0));
+        assert_eq!((tele_of(&web)[6], tele_of(&mic)[6]), (0.0, 1.0));
+        assert!((10.0 * (el / er).log10()).abs() < 6.0, "左右双人时两边应差不多响：{el} {er}");
+        // 新建的处理器直接是两个声音
+        let mut mic2 = Processor::new_mic(48_000);
+        run(&mut mic2, 0.5);
+        assert_eq!(tele_of(&mic2)[6], 1.0);
+        // 风格按钮把它关掉
+        assert_eq!(asmr_set_style(1), 0);
+        assert_eq!(settings::current_params_json()["rt_duo_ms"].as_f64(), Some(0.0));
+        run(&mut mic, 0.5);
+        assert_eq!(tele_of(&mic)[6], 0.0);
+
+        // 背景音：麦克风那一路带着雨声，网页那一路没有
+        update_params(|q| {
+            *q = Params { bg_level: 80.0, ..Params::default() };
+            Ok(())
+        })
+        .unwrap();
+        let silent = |p: &mut Processor| {
+            let mut buf = vec![0f32; 2 * 48_000 * 3];
+            for c in buf.chunks_mut(2 * 960) {
+                p.process(c);
+            }
+            buf[buf.len() / 2..].iter().fold(0f32, |m, v| m.max(v.abs()))
+        };
+        let (pm, pw) = (silent(&mut mic), silent(&mut web));
+        assert!(pm > 1e-3, "麦克风没有声音时应当有雨声：{pm}");
+        assert!(pw < 1e-4, "网页没有声音时不该有雨声：{pw}");
+        // 原声：不进引擎，输入原样出来（只晚限制器的那一点）
+        asmr_set_dry(1);
+        let x = run(&mut mic, 1.0);
+        let (el, er) = energy(&x);
+        assert!((el / er - 1.0).abs() < 1e-6, "原声时左右应当一样：{el} {er}");
+        asmr_set_dry(0);
+        settings::load_config("()").unwrap();
     }
 }

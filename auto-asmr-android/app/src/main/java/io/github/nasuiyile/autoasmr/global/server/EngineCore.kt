@@ -25,6 +25,8 @@ import java.util.Locale
  * - `poll` → JSON：是否在拦截、原声、雨声、位置等状态（和安卓版 telemetry() 同一排列）、统计、日志序号
  * - `logs <序号>` → 这个序号之后的日志，一行一条
  * - `status` → `running` / `stopped`
+ * - 主播模式（拦截麦克风，见 [MicRouter]）：`mic start [monitor=0|1] [keep=0|1] [noise=<dB>|off]`、`mic set <同上>`（运行中改）、
+ *   `mic stop` → `ok` 或 `error …`；`mic status` → `running` / `stopped`。状态在 `poll` 的 `mic`、`mic_tele` 里
  */
 internal object EngineCore {
     private const val TAG = "AsmrShizuku"
@@ -32,6 +34,7 @@ internal object EngineCore {
 
     private lateinit var router: AudioRouter
     private lateinit var rain: RainPlayer
+    private lateinit var mic: MicRouter
     private var excludeUids = intArrayOf()
     @Volatile private var fatal: String? = null
     @Volatile private var hello = ""
@@ -48,11 +51,14 @@ internal object EngineCore {
     @Volatile private var peakOut = 0f
     @Volatile private var bgLevel = 0.0
     @Volatile private var dry = false
+    @Volatile private var micCpuPct = 0f
+    @Volatile private var micPeakIn = 0f
+    @Volatile private var micPeakOut = 0f
 
     /** 发一条消息：logcat；日志缓冲（`logs` 命令取）；ServerMain 模式下还写标准输出。 */
     fun emit(line: String) {
         Log.i(TAG, line)
-        if (!line.startsWith("stat ") && !line.startsWith("onset ")) {
+        if (!line.startsWith("stat ") && !line.startsWith("micstat ") && !line.startsWith("onset ") && !line.startsWith("click ")) {
             synchronized(logs) {
                 logs.addLast(line)
                 while (logs.size > MAX_LOG) logs.removeFirst()
@@ -86,6 +92,7 @@ internal object EngineCore {
         }.toIntArray()
         router = AudioRouter(::emit).apply { this.reportOnsets = reportOnsets }
         rain = RainPlayer(::emit)
+        mic = MicRouter(::emit)
         Thread(::statsLoop, "asmr-stats").apply { isDaemon = true; start() }
         emit("ready")
     }
@@ -152,7 +159,38 @@ internal object EngineCore {
             if (Engine.action(arg) == 0) readParams().let { "ok" } else "error ${Engine.lastError()}"
         }
         "status" -> if (router.isRunning) "running" else "stopped"
+        "mic" -> micCommand(arg.substringBefore(' ').trim(), arg.substringAfter(' ', "").trim())
         else -> "error 不认识的命令：$cmd"
+    }
+
+    /** 主播模式的命令：`start` / `set` 后面跟设置（见 [MicRouter.configure]）。 */
+    private fun micCommand(sub: String, args: String): String = when (sub) {
+        "start", "set" -> {
+            val bad = mic.configure(args)
+            when {
+                bad != null -> "error 不认识的设置：$bad"
+                sub == "set" -> syncRain().let { "ok" }
+                else -> {
+                    val err = mic.start()
+                    syncRain()
+                    if (err != null) {
+                        emit("error 主播模式开始失败：$err")
+                        "error $err"
+                    } else {
+                        emit("state mic running")
+                        "ok"
+                    }
+                }
+            }
+        }
+        "stop" -> {
+            mic.stop()
+            syncRain()
+            emit("state mic stopped")
+            "ok"
+        }
+        "status" -> if (mic.isRunning) "running" else "stopped"
+        else -> "error 不认识的命令：mic $sub"
     }
 
     private fun decode(b64: String): String? =
@@ -171,15 +209,19 @@ internal object EngineCore {
         if (applyDry) setDry(p.optBoolean("dry", false)) else syncRain()
     }
 
-    /** 雨声：在拦截、不是原声、背景音音量 > 0 时开（和安卓版一样，监听原声时没有效果也没有雨声）。 */
+    /**
+     * 雨声：在拦截、不是原声、背景音音量 > 0 时开（和安卓版一样，监听原声时没有效果也没有雨声）。
+     * 主播模式在返听时不开：麦克风那一路的引擎里已经带着雨声（和人声一起送出去、一起返听），再放一份就响两份。
+     */
     private fun syncRain() {
-        rain.set(router.isRunning && !dry && bgLevel > 0)
+        rain.set(router.isRunning && !dry && bgLevel > 0 && !mic.monitoring)
     }
 
     /** 停掉一切（退出前调用）。 */
     @Synchronized
     fun shutdown() {
         if (!::router.isInitialized) return
+        mic.stop()
         router.stop()
         rain.set(false)
     }
@@ -220,6 +262,23 @@ internal object EngineCore {
         o.put("underruns", r.underruns)
         o.put("drops", r.drops)
         o.put("stat", statLine)
+        // 主播模式：状态，和它的处理器的位置等（同 tele 的排列）
+        val ms = mic.status()
+        ms.put("in", micPeakIn.toDouble())
+        ms.put("out", micPeakOut.toDouble())
+        o.put("mic", ms)
+        val mt = FloatArray(16)
+        val t2 = if (mic.active) mic.tele() else null
+        if (t2 != null) {
+            mt[0] = 1f
+            for (i in 0 until 4) mt[1 + i] = t2[i]
+            mt[5] = micCpuPct
+            mt[6] = mic.engineLatencyMs
+            mt[8] = MicRouter.SR.toFloat()
+            mt[10] = t2[5]
+            for (i in 0 until 5) mt[11 + i] = t2[6 + i]
+        }
+        o.put("mic_tele", JSONArray().apply { mt.forEach { put(it.toDouble()) } })
         return o.toString()
     }
 
@@ -240,8 +299,28 @@ internal object EngineCore {
     private fun statsLoop() {
         var lastFrames = 0L
         var lastProcNs = 0L
+        var lastMicNs = 0L
+        var micMonitoring = false
         while (true) {
             Thread.sleep(1000)
+            // 主播模式：每秒的统计；返听开始 / 停下（插拔耳机）时重新决定雨声由谁放
+            val m = mic
+            if (m.isRunning) {
+                val ns = m.procNs
+                micCpuPct = ((ns - lastMicNs) / 1e7).toFloat()
+                lastMicNs = ns
+                micPeakIn = m.peakIn
+                micPeakOut = m.peakOut
+                m.peakIn = 0f
+                m.peakOut = 0f
+                if (stdout != null) emit("micstat " + m.statLine(micCpuPct, micPeakIn, micPeakOut))
+            } else {
+                lastMicNs = 0; micCpuPct = 0f; micPeakIn = 0f; micPeakOut = 0f
+            }
+            if (m.monitoring != micMonitoring) {
+                micMonitoring = m.monitoring
+                synchronized(this) { syncRain() }
+            }
             val r = router
             if (!r.isRunning) {
                 lastFrames = 0; lastProcNs = 0

@@ -64,7 +64,7 @@ fun GlobalScreen(onImport: () -> Unit, onExport: () -> Unit) {
         modifier = Modifier.safeDrawingPadding(),
         header = {
             item { PageHeader("全局模式", help = globalHelp()) }
-            item { ServiceCard() }
+            item { ServiceCard { InterceptRow() } }
         },
         footer = { item { LogCard() } },
     )
@@ -148,9 +148,13 @@ private fun SmallNote(text: String, modifier: Modifier = Modifier) {
     )
 }
 
+/**
+ * 服务进程的卡片（全局页、主播页共用，是同一个服务进程）：Shizuku 和服务进程的状态、启动按钮、「退出服务」；
+ * 连上之后下面是各页自己的开关（[connected]）。[forMic]：从主播页启动（连上后打开主播模式，见 [Controller.startShizuku]）。
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ServiceCard() {
+internal fun ServiceCard(forMic: Boolean = false, connected: @Composable () -> Unit) {
     val c = Controller
     val p = c.poll
     val ok = Color(0xFF3FA66B)
@@ -184,40 +188,46 @@ private fun ServiceCard() {
         }
         when (c.phase) {
             Controller.Phase.IDLE -> Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { c.startShizuku() }, modifier = Modifier.weight(1f)) { Text("用 Shizuku 启动") }
-                OutlinedButton(onClick = { c.startRoot() }, modifier = Modifier.weight(1f)) { Text("用 root 启动") }
+                Button(onClick = { c.startShizuku(forMic) }, modifier = Modifier.weight(1f)) { Text("用 Shizuku 启动") }
+                OutlinedButton(onClick = { c.startRoot(forMic) }, modifier = Modifier.weight(1f)) { Text("用 root 启动") }
             }
             Controller.Phase.STARTING -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 10.dp))
-            Controller.Phase.CONNECTED -> {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 6.dp).clip(MaterialTheme.shapes.small)
-                        .background(if (p.running) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest)
-                        .clickable { c.setIntercept(!p.running) }.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("拦截其他 App 的声音", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            if (p.running) {
-                                String.format(Locale.ROOT, "峰值 %.2f → %.2f · 断流 %d", p.inPeak, p.outPeak, p.underruns) + latencyParts(p) +
-                                    (if (p.bypass.isNotEmpty()) "\n单独截下：${p.bypass}" else "")
-                            } else {
-                                "已暂停：各 App 的声音照常直接放出"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Switch(checked = p.running, onCheckedChange = { c.setIntercept(it) })
-                }
-            }
+            Controller.Phase.CONNECTED -> connected()
         }
     }
 }
 
+/** 全局页连上服务进程之后的开关：拦截其他 App 的声音（暂停 / 继续），下面是电平、断流、延迟各段。 */
 @Composable
-private fun LogCard() {
+private fun InterceptRow() {
+    val c = Controller
+    val p = c.poll
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp).clip(MaterialTheme.shapes.small)
+            .background(if (p.running) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest)
+            .clickable { c.setIntercept(!p.running) }.padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text("拦截其他 App 的声音", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                if (p.running) {
+                    String.format(Locale.ROOT, "峰值 %.2f → %.2f · 断流 %d", p.inPeak, p.outPeak, p.underruns) + latencyParts(p) +
+                        (if (p.bypass.isNotEmpty()) "\n单独截下：${p.bypass}" else "")
+                } else {
+                    "已暂停：各 App 的声音照常直接放出"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Switch(checked = p.running, onCheckedChange = { c.setIntercept(it) })
+    }
+}
+
+@Composable
+internal fun LogCard() {
     var open by rememberSaveable { mutableStateOf(false) }
     val turn by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
     Card(

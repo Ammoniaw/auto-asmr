@@ -25,10 +25,14 @@ function h(tag, props = {}, ...kids) {
   return e;
 }
 
+let msgTimer = 0;
 function msg(text, isError = false) {
   const m = $('msg');
   m.textContent = text;
   m.className = isError ? 'error' : 'muted';
+  clearTimeout(msgTimer);
+  // 提示几秒后消失；出错的留着，直到下一次改动成功
+  if (text && !isError) msgTimer = setTimeout(() => msg(''), 3000);
 }
 
 // ------------------------------------------------------------------ 保存（拖动时最多每 200 ms 存一次，停下后再存一次）
@@ -187,22 +191,67 @@ function intRow(d) {
 
 const BUILDERS = { check: checkRow, choice: choiceRow, buttons: buttonsRow, pinna: pinnaRow, playback: playbackRow, int: intRow };
 
+// 可选的效果组：开着 / 关着在目录和组标题上标出来，打开页面时关着的组默认收起
+const GROUP_ON = [
+  ['入耳', (s) => s.params.inear_cm > 0],
+  ['背景音', (s) => s.params.bg_level > 0],
+  ['左右双人', (s) => s.doc.duo_ms > 0],
+  ['听歌', (s) => s.params.stereo_width > 0 || s.params.tone > 0],
+];
+const groups = []; // { det, link, chips: [..], on }
+
 function build() {
   const box = $('groups');
-  for (const g of GROUPS) {
-    const det = h('details', { open: true }, h('summary', { textContent: g.title }));
-    if (g.title.startsWith('入耳')) det.open = state.params.inear_cm > 0;
-    if (g.title.startsWith('背景音')) det.open = state.params.bg_level > 0;
-    if (g.title === '左右双人') det.open = state.doc.duo_ms > 0;
-    if (g.title.startsWith('听歌')) det.open = state.params.stereo_width > 0 || state.params.tone > 0;
+  const nav = $('nav');
+  GROUPS.forEach((g, i) => {
+    const id = `g${i}`;
+    const on = (GROUP_ON.find(([prefix]) => g.title.startsWith(prefix)) || [])[1];
+    const chip = () => h('span', { className: 'chip' });
+    const head = [chip(), chip()];
+    const det = h('details', { id, open: on ? on(state) : true }, h('summary', {}, h('span', { textContent: g.title }), head[0]));
+    const rowsBox = h('div', { className: 'rows' });
     for (const d of g.rows) {
       const r = (BUILDERS[d.type] || sliderRow)(d);
       r.def = d;
       rows.push(r);
-      det.append(r.el);
+      rowsBox.append(r.el);
     }
+    det.append(rowsBox);
     box.append(det);
+    const link = h('a', { href: `#${id}` }, h('span', { textContent: g.title }), head[1]);
+    // 点目录时展开收起着的组
+    link.addEventListener('click', () => {
+      det.open = true;
+    });
+    nav.insertBefore(link, $('side-note'));
+    groups.push({ det, link, chips: head, on });
+  });
+
+  const target = location.hash && document.getElementById(location.hash.slice(1));
+  if (target && target.tagName === 'DETAILS') {
+    target.open = true;
+    target.scrollIntoView();
   }
+
+  // 滚动时高亮目录里当前看到的组（只在设置页开着时运行）
+  const seen = new Map();
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) seen.set(e.target, e.isIntersecting);
+      const cur = groups.find((g) => seen.get(g.det));
+      for (const g of groups) g.link.classList.toggle('cur', g === cur);
+      if (cur && getComputedStyle(nav).flexDirection === 'row') cur.link.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    },
+    { rootMargin: '-80px 0px -55% 0px' },
+  );
+  for (const g of groups) io.observe(g.det);
+
+  // 跳到某一组时让开贴在上面的顶栏（宽窗口）或目录条（窄窗口）
+  const bar = document.querySelector('.topbar');
+  new ResizeObserver(() => {
+    const narrow = getComputedStyle(nav).flexDirection === 'row';
+    document.documentElement.style.scrollPaddingTop = `${(narrow ? nav.offsetHeight : bar.offsetHeight) + 12}px`;
+  }).observe(document.body);
 }
 
 function render(src) {
@@ -212,6 +261,14 @@ function render(src) {
     r.el.hidden = !!(d.show && !d.show(p, state));
     r.el.classList.toggle('off', !!(d.on && !d.on(p, state)));
     r.update(state, src);
+  }
+  for (const g of groups) {
+    if (!g.on) continue;
+    const on = g.on(state);
+    for (const c of g.chips) {
+      c.textContent = on ? '开' : '关';
+      c.classList.toggle('on', on);
+    }
   }
   for (const b of document.querySelectorAll('#dry button')) b.classList.toggle('on', String(state.dry) === b.dataset.dry);
   // 选中的风格（参数和它一致）亮起来；手动调过风格管的参数后都不亮
