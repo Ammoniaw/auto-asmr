@@ -17,7 +17,8 @@ import io.github.nasuiyile.autoasmr.R
 import io.github.nasuiyile.autoasmr.Settings
 
 /**
- * 前台服务：连着服务进程时一直开着（全局模式和主播模式是同一个服务进程，共用这条通知）。通知栏显示状态，可以暂停 / 继续拦截、启用 / 关闭效果、退出
+ * 前台服务：连着服务进程时一直开着（全局模式和主播模式是同一个服务进程，共用这条通知）。通知栏显示状态，可以暂停 / 继续拦截、启用 / 关闭效果、退出；
+ * 在拦截麦克风时第一个按钮是「屏蔽麦克风 / 取消屏蔽」（通知最多三个按钮：这时全局模式也开着就不放「退出」，没开就不放「继续拦截」）
  * （App 第一次打开时问一次通知权限；没给时服务照常运行，只是通知栏里不显示，在系统设置里打开通知后回到 App 就会出来）。
  * 这期间网页模式的常驻通知不再重复显示（网页在出声时它的播放通知照样有）。
  * root 方式下服务进程跟着 App 进程走，前台服务让 App 进程不容易被系统回收。
@@ -46,6 +47,7 @@ class InterceptService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACT_TOGGLE -> Controller.setIntercept(!Controller.poll.running)
+            ACT_BLOCK -> Controller.setMicBlock(!Controller.mic.block)
             ACT_DRY -> Settings.setDry(!Settings.params.optBoolean("dry"))
             ACT_EXIT -> Controller.exit()
         }
@@ -73,7 +75,7 @@ class InterceptService : Service() {
             return
         }
         val dry = Settings.params.optBoolean("dry")
-        val key = "${c.phase}|${c.poll.running}|$dry|${c.how}|${c.mic.running}|${c.mic.monState}"
+        val key = "${c.phase}|${c.poll.running}|$dry|${c.how}|${c.mic.running}|${c.mic.send}|${c.mic.block}|${c.mic.monState}"
         if (key == last) return
         last = key
         getSystemService(NotificationManager::class.java).notify(ID, build())
@@ -86,10 +88,16 @@ class InterceptService : Service() {
             c.phase == Controller.Phase.STARTING -> "正在连接服务进程…"
             !c.connected -> "服务进程没连上"
             else -> {
-                // 两种模式各说一句：拦截其他 App 的声音（全局）、拦截麦克风（主播）
+                // 两种模式各说一句：拦截其他 App 的声音（全局）、拦截麦克风（主播；屏蔽着时只说屏蔽）
                 val play = if (c.poll.running) "拦截中" else if (c.mic.running) null else "已暂停拦截"
-                val mic = if (c.mic.running) "主播模式（麦克风）" + (if (c.mic.monState == "on") " · 返听" else "") else null
-                listOfNotNull(play, mic).joinToString(" · ") + (if (dry) " · 原声，效果已关闭" else " · ASMR 效果") + "（通过 ${c.how?.label}）"
+                val mic = when {
+                    c.mic.block -> "麦克风已屏蔽"
+                    c.mic.running -> "主播模式（麦克风）" + (if (c.mic.monState == "on") " · 返听" else "")
+                    else -> null
+                }
+                // 只屏蔽着麦克风、没有在处理任何声音时不提效果
+                val fx = if (c.mic.block && !c.poll.running) null else if (dry) "原声，效果已关闭" else "ASMR 效果"
+                listOfNotNull(play, mic, fx).joinToString(" · ") + "（通过 ${c.how?.label}）"
             }
         }
         // 只开着主播模式时点通知回到主播页
@@ -99,16 +107,27 @@ class InterceptService : Service() {
         val icon = Icon.createWithResource(this, R.drawable.ic_stat_asmr)
         val b = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_asmr)
-            .setContentTitle(if (c.mic.running && !c.poll.running) "auto-asmr 主播模式" else "auto-asmr 全局模式")
+            .setContentTitle(
+                when {
+                    c.mic.block -> "auto-asmr · 麦克风已屏蔽"
+                    c.mic.running && !c.poll.running -> "auto-asmr 主播模式"
+                    else -> "auto-asmr 全局模式"
+                },
+            )
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
         if (c.connected) {
-            b.addAction(Notification.Action.Builder(icon, if (c.poll.running) "暂停拦截" else "继续拦截", act(ACT_TOGGLE, 1)).build())
+            // 最多显示三个按钮。在拦截麦克风时第一个是屏蔽 / 取消屏蔽（人多半在别的 App 里，要够得着）
+            val block = c.mic.running
+            if (block) b.addAction(Notification.Action.Builder(icon, if (c.mic.block) "取消屏蔽" else "屏蔽麦克风", act(ACT_BLOCK, 4)).build())
+            if (!block || c.poll.running) {
+                b.addAction(Notification.Action.Builder(icon, if (c.poll.running) "暂停拦截" else "继续拦截", act(ACT_TOGGLE, 1)).build())
+            }
             b.addAction(Notification.Action.Builder(icon, if (dry) "启用效果" else "关闭效果", act(ACT_DRY, 2)).build())
-            b.addAction(Notification.Action.Builder(icon, "退出", act(ACT_EXIT, 3)).build())
+            if (!block || !c.poll.running) b.addAction(Notification.Action.Builder(icon, "退出", act(ACT_EXIT, 3)).build())
         }
         return b.build()
     }
@@ -127,6 +146,7 @@ class InterceptService : Service() {
         /** 网页模式的前台服务（PlaybackService）用 1。 */
         const val ID = 2
         const val ACT_TOGGLE = "io.github.nasuiyile.autoasmr.global.TOGGLE"
+        const val ACT_BLOCK = "io.github.nasuiyile.autoasmr.global.BLOCK"
         const val ACT_DRY = "io.github.nasuiyile.autoasmr.global.DRY"
         const val ACT_EXIT = "io.github.nasuiyile.autoasmr.global.EXIT"
         @Volatile var instance: InterceptService? = null

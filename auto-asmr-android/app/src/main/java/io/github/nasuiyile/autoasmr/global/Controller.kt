@@ -63,11 +63,15 @@ object Controller {
     )
 
     /**
-     * 主播模式的状态（`poll` 回复里的 `mic`，见 server/MicRouter.kt）。[monState]：返听 off / on / speaker（开着但没插耳机，
-     * 不出声）；[victims]：正在录音、被换成处理后声音的 App；延迟各段量不到时 -1；[tele] 同 [Poll.tele] 的排列。
+     * 主播模式的状态（`poll` 回复里的 `mic`，见 server/MicRouter.kt）。[running]：在拦截麦克风，原因是 [send]（主播模式开着，
+     * 送出处理后的声音）或 [block]（屏蔽着麦克风，各 App 录到的只有底噪；两个都开着时也是屏蔽）。
+     * [monState]：返听 off / on / speaker（开着但没插耳机，不出声）/ blocked（麦克风屏蔽着）；
+     * [victims]：正在录音、被换成处理后声音的 App；延迟各段量不到时 -1；[tele] 同 [Poll.tele] 的排列。
      */
     data class Mic(
         val running: Boolean = false,
+        val send: Boolean = false,
+        val block: Boolean = false,
         val monitor: Boolean = false,
         val monState: String = "off",
         val keep: Boolean = false,
@@ -100,6 +104,9 @@ object Controller {
     var poll by mutableStateOf(Poll())
         private set
     var mic by mutableStateOf(Mic())
+        private set
+    /** 存着的选择：屏蔽麦克风（服务进程没连上时界面上显示它，连上后照它来）。真的屏蔽着没有看 [Mic.block]。 */
+    var micBlockWanted by mutableStateOf(false)
         private set
     /** Shizuku 此刻的状态（界面上显示），binder / 授权变化时更新。 */
     var shizuku by mutableStateOf("没运行")
@@ -166,6 +173,7 @@ object Controller {
     /** App 进程启动时调用一次。 */
     fun init(context: Context) {
         app = context.applicationContext
+        micBlockWanted = prefs().getBoolean("mic_block", false)
         Shizuku.addBinderReceivedListenerSticky {
             updateShizuku()
             // 服务进程可能还在（App 被杀后它继续跑）：连回去；不在就什么也不做
@@ -298,11 +306,16 @@ object Controller {
                 val r = l.call("start")
                 if (r != "ok") addLog("# 开始拦截失败：$r")
             }
-            // 主播模式同理：上次开着就打开；连回已在跑的进程时保持它原来的状态
-            if (prefs().getBoolean("mic_on", false) && l.call("mic status") != "running") {
-                val r = l.call("mic start " + micArgs())
-                if (r != "ok") addLog("# 主播模式开始失败：$r")
+            // 主播模式同理：上次开着（或者屏蔽着麦克风）就照样打开；连回已在跑的进程时保持它原来的状态，
+            // 只有「屏蔽麦克风」以存着的选择为准（服务进程还没连上时点的也要算数）
+            val p = prefs()
+            val r = when {
+                l.call("mic status") == "running" -> l.call("mic set block=${if (p.getBoolean("mic_block", false)) 1 else 0}")
+                p.getBoolean("mic_on", false) -> l.call("mic start " + micArgs())
+                p.getBoolean("mic_block", false) -> l.call("mic set " + micArgs())
+                else -> "ok"
             }
+            if (r != "ok") addLog("# 主播模式开始失败：$r")
             InterceptService.start(app)
             if (!polling) {
                 polling = true
@@ -393,7 +406,8 @@ object Controller {
     private fun micArgs(): String {
         val p = prefs()
         val mon = if (!p.getBoolean("mic_monitor", false)) "0" else if (monitorForce) "force" else "1"
-        return "monitor=$mon keep=${if (p.getBoolean("mic_keep", false)) 1 else 0} noise=${p.getFloat("mic_noise", -60f)}"
+        return "block=${if (p.getBoolean("mic_block", false)) 1 else 0} monitor=$mon keep=${if (p.getBoolean("mic_keep", false)) 1 else 0} " +
+            "noise=${p.getFloat("mic_noise", -60f)}"
     }
 
     /** 打开 / 关闭主播模式（记住选择：下次起服务进程时照这个来）。 */
@@ -405,6 +419,24 @@ object Controller {
             if (r != "ok") {
                 addLog("# 主播模式${if (on) "开始" else "停止"}失败：$r")
                 main.post { message = "主播模式${if (on) "开始" else "停止"}失败，详情见日志" }
+            }
+            pollOnce()
+        }
+    }
+
+    /**
+     * 屏蔽 / 恢复麦克风（记住选择）：屏蔽时服务进程不采集，各 App 录到的只有底噪。主播模式没开时服务进程只为屏蔽去拦截，
+     * 恢复后各 App 录到的回到真麦克风。服务进程没连上时只存下来，连上后生效。
+     */
+    fun setMicBlock(on: Boolean) {
+        prefs().edit().putBoolean("mic_block", on).apply()
+        micBlockWanted = on
+        exec.execute {
+            val l = link ?: return@execute
+            val r = l.call("mic set " + micArgs())
+            if (r != "ok") {
+                addLog("# ${if (on) "屏蔽" else "恢复"}麦克风失败：$r")
+                main.post { message = "${if (on) "屏蔽" else "恢复"}麦克风失败，详情见日志" }
             }
             pollOnce()
         }
@@ -493,6 +525,8 @@ object Controller {
             val vs = mo.optJSONArray("victims")
             Mic(
                 running = mo.optBoolean("running"),
+                send = mo.optBoolean("send"),
+                block = mo.optBoolean("block"),
                 monitor = mo.optBoolean("monitor"),
                 monState = mo.optString("mon_state", "off"),
                 keep = mo.optBoolean("keep"),

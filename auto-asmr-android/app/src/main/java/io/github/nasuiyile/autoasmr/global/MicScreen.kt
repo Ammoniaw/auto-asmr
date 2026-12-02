@@ -3,14 +3,19 @@ package io.github.nasuiyile.autoasmr.global
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,11 +26,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.nasuiyile.autoasmr.AppIcons
 import io.github.nasuiyile.autoasmr.BuildConfig
 import io.github.nasuiyile.autoasmr.EffectPanel
 import io.github.nasuiyile.autoasmr.HelpItem
+import io.github.nasuiyile.autoasmr.Ic
 import io.github.nasuiyile.autoasmr.PageHeader
 import io.github.nasuiyile.autoasmr.Section
 import java.util.Locale
@@ -33,7 +42,8 @@ import java.util.Locale
 /**
  * 主播模式（Shizuku / root）的页面：相当于电脑版的实时（主播）页。服务进程拦截所有 App 的麦克风录音，换成处理后的
  * 声音（直播、语音房、通话、语音消息里对方听到的就是它），可以在耳机里返听。
- * 从上到下：服务进程（和全局页是同一个）、主播模式的开关和设置、效果面板（和别的页面同一份参数，左右双人用实时页的那一份）、日志。
+ * 从上到下：「屏蔽麦克风」的大开关（最显眼的地方，随时够得着）、服务进程（和全局页是同一个）、主播模式的开关和设置、
+ * 效果面板（和别的页面同一份参数，左右双人用实时页的那一份）、日志。
  */
 @Composable
 fun MicScreen(onImport: () -> Unit, onExport: () -> Unit) {
@@ -45,6 +55,7 @@ fun MicScreen(onImport: () -> Unit, onExport: () -> Unit) {
         modifier = Modifier.safeDrawingPadding(),
         header = {
             item { PageHeader("主播模式", help = micHelp()) }
+            item { BlockCard() }
             item { ServiceCard(forMic = true) { MicSwitch() } }
             item { MicOptions() }
         },
@@ -69,6 +80,7 @@ fun micStatusLine(): String {
         c.poll.fatal != null -> "服务进程出错：${c.poll.fatal}"
         !m.running -> "主播模式没开：各 App 录到的是真麦克风"
         m.note.isNotEmpty() -> m.note
+        m.block -> "麦克风已屏蔽 · " + if (m.victims.isEmpty()) "没有 App 在录音" else m.victims.joinToString("、") + " 录到的只有底噪"
         m.victims.isEmpty() -> if (m.capturing) "麦克风开着 · 没有 App 在录音" else "待命 · 有 App 开始录音时自动开麦克风"
         else -> "正在送给 " + m.victims.joinToString("、") + (sendLatency(m)?.let { String.format(Locale.ROOT, " · 延迟约 %.0f ms", it) } ?: "")
     }
@@ -81,6 +93,14 @@ private fun micHelp(): List<HelpItem> = listOf(
             "直播、语音房、语音 / 视频通话、语音消息、录音 App 都算。对所有 App 起效，不用在各个 App 里设置。",
     ),
     HelpItem("需要什么", "需要 Shizuku 或 root（和「全局」页是同一个服务进程）。从这一页启动时只打开主播模式，不会去处理其他 App 播放的声音。"),
+    HelpItem(
+        "屏蔽麦克风",
+        "页面最上面的大开关，通知栏里也有同一个按钮。打开后本 App 不再采集麦克风，所有 App 录到的只有那层很轻的防静音底噪：没有人声、没有背景音，返听也没有声音。" +
+            "临时不想让对方听到（咳嗽、和旁边的人说话），或者干脆不想让任何 App 录到麦克风时用。按下之前约 0.1 秒已经在路上的声音还会送完。\n" +
+            "主播模式没开时也能单独用：这时服务进程只为屏蔽去拦截，取消屏蔽后各 App 录到的回到真麦克风。服务进程没启动时也能先打开，存着，启动后马上屏蔽。\n" +
+            "屏蔽不了的和下面「哪些录不到 / 换不掉」一样：运营商的普通电话、用「低延迟演唱」录音源的 K 歌类 App；屏蔽之前就已经在录音的 App 要看页面上有没有提示「没被换掉」。" +
+            "服务进程退出（或手机重启）后屏蔽也就没有了。",
+    ),
     HelpItem(
         "对方听到的是不是双耳效果",
         "送出去的是立体声。对方 App 按立体声录、按立体声传（多数直播推流、录音 App）时，听的人戴耳机就是左右来回的双耳效果；" +
@@ -146,8 +166,10 @@ private fun SwitchRow(title: String, text: String, checked: Boolean, highlight: 
 private fun MicSwitch() {
     val c = Controller
     val m = c.mic
-    val text = if (!m.running) {
-        "已关闭：各 App 录到的是真麦克风"
+    val text = if (!m.send) {
+        if (m.block) "已关闭：取消屏蔽后各 App 录到的是真麦克风" else "已关闭：各 App 录到的是真麦克风"
+    } else if (m.block) {
+        "麦克风屏蔽着：没有在采集，送出去的只有底噪\n" + if (m.victims.isEmpty()) "没有 App 在录音" else "正在录音：" + m.victims.joinToString("、")
     } else {
         buildString {
             append(String.format(Locale.ROOT, "峰值 %.2f → %.2f · 断流 %d", m.inPeak, m.outPeak, m.underruns))
@@ -169,7 +191,68 @@ private fun MicSwitch() {
             }
         }
     }
-    SwitchRow("拦截麦克风，送出处理后的声音", text, m.running, highlight = true) { c.setMic(it) }
+    SwitchRow("拦截麦克风，送出处理后的声音", text, m.send, highlight = true) { c.setMic(it) }
+}
+
+/**
+ * 「屏蔽麦克风」的大开关，放在页面最上面：打开后所有 App 都录不到麦克风的声音（只有防静音底噪），本 App 也不采集。
+ * 真的屏蔽着时整块是红色；服务进程没连上时也能点（存着，连上后生效），这时明说还没生效。
+ */
+@Composable
+private fun BlockCard() {
+    val c = Controller
+    val m = c.mic
+    val scheme = MaterialTheme.colorScheme
+    val active = c.connected && m.block
+    val checked = if (c.connected) m.block else c.micBlockWanted
+    val title = when {
+        active -> "麦克风已屏蔽"
+        checked -> "屏蔽麦克风（还没生效）"
+        else -> "屏蔽麦克风"
+    }
+    val text = when {
+        active && m.note.isNotEmpty() -> m.note
+        active && m.victims.isNotEmpty() -> "正在录音的 App 录到的只有底噪：" + m.victims.joinToString("、")
+        active -> "所有 App 都录不到麦克风的声音，本 App 也不采集"
+        checked -> "服务进程没在运行，现在各 App 录到的还是真麦克风；在下面启动后马上屏蔽"
+        c.connected -> "打开后所有 App 都录不到麦克风的声音"
+        else -> "打开后所有 App 都录不到麦克风的声音（要先在下面启动服务进程）"
+    }
+    val bg = if (active) scheme.errorContainer else scheme.surfaceContainerHighest
+    val fg = if (active) scheme.onErrorContainer else scheme.onSurface
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(MaterialTheme.shapes.large).background(bg)
+            .clickable(role = Role.Switch) { c.setMicBlock(!checked) }
+            .heightIn(min = 68.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(40.dp).background(if (active) scheme.error else scheme.surfaceContainerLow, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Ic(if (checked) AppIcons.MicOff else AppIcons.Mic, size = 24.dp, tint = if (active) scheme.onError else scheme.onSurfaceVariant)
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = fg)
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (active) fg else scheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = { c.setMicBlock(it) },
+            // 真的屏蔽着才是红的；只是存着、还没生效时用灰色，免得看成已经屏蔽了
+            colors = if (active) {
+                SwitchDefaults.colors(checkedTrackColor = scheme.error, checkedThumbColor = scheme.onError, checkedBorderColor = scheme.error)
+            } else {
+                SwitchDefaults.colors(checkedTrackColor = scheme.outline, checkedThumbColor = scheme.surface, checkedBorderColor = scheme.outline)
+            },
+        )
+    }
 }
 
 /** 主播模式的设置：返听、麦克风常开、防静音底噪。服务进程没连上时也能改（存着，下次启动时用）。 */
@@ -184,6 +267,7 @@ private fun MicOptions() {
         val monText = when {
             !m.monitor -> "在耳机里同时听到自己处理后的声音"
             !(c.connected && c.mic.running) -> "主播模式开着时生效"
+            m.monState == "blocked" -> if (m.block) "麦克风屏蔽着：返听没有声音" else "主播模式开着时生效"
             m.monState == "speaker" -> "没插耳机：外放会啸叫，插上耳机后自动开始返听"
             m.monBuf >= 0f -> String.format(
                 Locale.ROOT, "返听中 · 比说话晚约 %.0f ms（采集 %.0f + 缓冲 %.0f + 耳机 %.0f）",

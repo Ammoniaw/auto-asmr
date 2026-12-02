@@ -56,6 +56,10 @@ import kotlin.math.sqrt
  *    指定这条通道的录音设备"：那样系统会把它当成老式的整机内录，顺手把 remote submix 的输出设备（地址 0）标成可用，
  *    整机的媒体声音会被改道过去（AOSP `AudioPolicyManager::startInput`）。期间有 App 开始录音就立刻停下，不和它抢着读。
  * 5. **返听**：处理后的声音另写一份到媒体用途的输出流（自己的输出节拍）。没插耳机时不返听（外放会啸叫）。
+ * 6. **屏蔽麦克风**（[block]）：照样拦截，但不采集（真麦克风根本不打开），注入输出流里只写底噪，返听停下：各 App 录到的
+ *    只有底噪，没有人声和背景音。主播模式的开关（[send]）关着时也能单独屏蔽：这时只为屏蔽在拦截，取消屏蔽就停止拦截
+ *    （由 [EngineCore] 按 "send 或 block" 决定开不开）。已经写进输出流和管道的那约 0.1 秒声音照常送完（不能清输出流：
+ *    一停系统就把通道标成不可用）。
  *
  * 停止时注销策略，各 App 的录音回到真麦克风。服务进程被杀时系统发现回调 binder 断了，也会自动注销。
  */
@@ -96,6 +100,11 @@ internal class MicRouter(private val emit: (String) -> Unit) {
         /** 注入那一路的输出节拍：一开始多留这么多毫秒（remote submix 的混音线程一次取 21 ms），多出这么多毫秒就丢旧的。 */
         const val INJECT_EXTRA_MS = 20f
         const val INJECT_DROP_MS = 50f
+        /**
+         * 一个 App 的录音这么久（毫秒）还接在真麦克风上才算"没被换掉"：开始拦截时已经在录音的 App，系统要过一小会儿
+         * （模拟器上约 0.2 秒）才把它换到注入通道上。
+         */
+        const val LEAK_MS = 1000L
         /** 一次录音结束后自己接上去读这么久（纳秒），把管道里的旧声音换成底噪。 */
         const val DRAIN_NS = 300_000_000L
         /** 默认的底噪电平（dBFS，有效值）。 */
@@ -117,6 +126,14 @@ internal class MicRouter(private val emit: (String) -> Unit) {
     class Victim(val uid: Int, val pkg: String, val source: Int, val silenced: Boolean, val routed: Boolean)
 
     // ---- 设置（`mic start` / `mic set` 给）
+    /** 主播模式的开关：把处理后的声音送给各 App（`mic start` 打开、`mic stop` 关掉）。关着而 [block] 开着时只为屏蔽在拦截。 */
+    @Volatile var send = false
+        private set
+    /** 屏蔽麦克风：不采集，各 App 录到的只有底噪，返听也没有声音（见类注释第 6 条）。 */
+    @Volatile var block = false
+        private set
+    /** 此刻不送人声：屏蔽着，或者主播模式的开关关着（只为屏蔽在拦截）。 */
+    private val quiet: Boolean get() = block || !send
     /** 返听。[monitorForce]：没插耳机也返听（调试用，模拟器没有耳机）。 */
     @Volatile var monitor = false
         private set
@@ -185,12 +202,20 @@ internal class MicRouter(private val emit: (String) -> Unit) {
         if (synchronized(warned) { warned.add(key) }) emit("warn $msg")
     }
 
-    /** 读设置：`monitor=0|1|force keep=0|1 noise=<dB>|off`，调试用的 `test=0|1 virtual=0|1`；没写的不动。返回读不懂的那一项，都读懂时为空。 */
+    /** 读设置：`send=0|1 block=0|1 monitor=0|1|force keep=0|1 noise=<dB>|off`，调试用的 `test=0|1 virtual=0|1`；没写的不动。返回读不懂的那一项，都读懂时为空。 */
     fun configure(args: String): String? {
         for (kv in args.split(' ').filter { it.isNotBlank() }) {
             val k = kv.substringBefore('=')
             val v = kv.substringAfter('=', "")
             when (k) {
+                "send" -> send = v == "1" || v == "true"
+                "block" -> {
+                    val b = v == "1" || v == "true"
+                    if (b != block) {
+                        block = b
+                        if (running) emit(if (b) "log 屏蔽麦克风：不再采集，各 App 录到的只有底噪" else "log 取消屏蔽麦克风")
+                    }
+                }
                 "monitor" -> {
                     monitor = v == "1" || v == "force" || v == "true"
                     monitorForce = v == "force"
@@ -251,7 +276,9 @@ internal class MicRouter(private val emit: (String) -> Unit) {
             watcher = Thread(::watch, "asmr-mic-watch").apply { isDaemon = true; start() }
             emit(
                 "log 主播模式开始：拦截录音源 ${INTERCEPT.joinToString(",")}；注入输出流 ${track.format.encoding.let { if (it == AudioFormat.ENCODING_PCM_FLOAT) "浮点" else "16 位" }}、" +
-                    "容量 ${track.bufferCapacityInFrames} 帧；返听 ${if (monitor) "开" else "关"}，麦克风常开 ${if (keep) "开" else "关"}" + if (test) "；测试信号" else "",
+                    "容量 ${track.bufferCapacityInFrames} 帧；返听 ${if (monitor) "开" else "关"}，麦克风常开 ${if (keep) "开" else "关"}" +
+                    (if (test) "；测试信号" else "") +
+                    (if (block) "；麦克风屏蔽着（不采集，只送底噪）" + (if (send) "" else "，主播模式没开：只为屏蔽在拦截") else ""),
             )
             return null
         } catch (e: Throwable) {
@@ -314,22 +341,28 @@ internal class MicRouter(private val emit: (String) -> Unit) {
         val me = Process.myUid()
         var idleSince = 0L
         var nextDevices = 0L
+        /** 各 UID 的录音从什么时候起接在真麦克风上（见 [LEAK_MS]）。 */
+        val leakSince = HashMap<Int, Long>()
         while (running) {
             try {
                 val now = SystemClock.elapsedRealtime()
                 var silenced = false
                 val vs = ArrayList<Victim>()
+                val leaking = HashSet<Int>()
                 for (c in HiddenAudio.recordings()) {
                     if (c.uid == me) {
                         if (c.source == NORMAL_SOURCE && c.silenced) silenced = true
                         continue
                     }
                     if (c.source !in INTERCEPT) continue
-                    vs += Victim(
-                        c.uid, HiddenAudio.packageOf(c.uid) ?: "UID ${c.uid}", c.source, c.silenced,
-                        routed = c.deviceType == null || c.deviceType == AudioDeviceInfo.TYPE_REMOTE_SUBMIX,
-                    )
+                    var routed = c.deviceType == null || c.deviceType == AudioDeviceInfo.TYPE_REMOTE_SUBMIX
+                    if (!routed) {
+                        leaking += c.uid
+                        routed = now - leakSince.getOrPut(c.uid) { now } < LEAK_MS
+                    }
+                    vs += Victim(c.uid, HiddenAudio.packageOf(c.uid) ?: "UID ${c.uid}", c.source, c.silenced, routed)
                 }
+                leakSince.keys.retainAll(leaking)
                 capSilenced = silenced
                 victims = vs
                 for (v in vs) {
@@ -343,7 +376,9 @@ internal class MicRouter(private val emit: (String) -> Unit) {
                 } else if (needDrain && !draining && inject?.playing == true && (cap == null || keep || monitor || test)) {
                     startDrain()
                 }
-                wantCapture = test || monitor || keep || vs.isNotEmpty() || (idleSince != 0L && now - idleSince < LINGER_MS && cap != null)
+                // 屏蔽着（或只为屏蔽在拦截）时不采集
+                wantCapture = !quiet &&
+                    (test || monitor || keep || vs.isNotEmpty() || (idleSince != 0L && now - idleSince < LINGER_MS && cap != null))
 
                 if (now >= nextDevices) {
                     nextDevices = now + 2000
@@ -417,7 +452,7 @@ internal class MicRouter(private val emit: (String) -> Unit) {
     private fun problem(vs: List<Victim>, silenced: Boolean): String = when {
         vs.any { !it.routed } -> "有 App 的录音没被换掉（录的是真麦克风），让它重新开始录音"
         // 普通录音源（退路）：对方也用普通麦克风源时，系统只让"在前台 / 最后开始"的一边录到声音，另一边被静音
-        capHow.startsWith("普通") && vs.isNotEmpty() && (silenced || vs.any { it.silenced }) ->
+        !quiet && capHow.startsWith("普通") && vs.isNotEmpty() && (silenced || vs.any { it.silenced }) ->
             "这台手机上独立的采集通道用不了：对方用普通麦克风录音时系统只让一边录到声音（通话类的录音不受影响）"
         vs.any { it.silenced } -> "系统把对方 App 的录音静音了（它在后台，或者别的 App 正占着麦克风）"
         else -> ""
@@ -522,7 +557,10 @@ internal class MicRouter(private val emit: (String) -> Unit) {
         while (running) {
             val now = System.nanoTime()
             loopAt = now
-            val want = wantCapture && !test
+            // 屏蔽着：不采集、不送人声（下面走"没有麦克风数据"那一路，注入输出流里只写底噪），返听停下。
+            // 这里直接看开关，不等监视线程（它 100 ms 才转一圈）
+            val quiet = this.quiet
+            val want = wantCapture && !test && !quiet
             if (rebuildCapture) {
                 rebuildCapture = false
                 closeCapture()
@@ -543,7 +581,7 @@ internal class MicRouter(private val emit: (String) -> Unit) {
             val rec = cap
             val live = rec != null && !warming && now - lastMic < STALL_NS
             var frames = 0
-            if (test) {
+            if (test && !quiet) {
                 // 每 10 ms 一块；每秒开头 50 ms 的 1 kHz 短音
                 if (testNs == 0L || now - testNs > 200_000_000L) testNs = now
                 if (now >= testNs) {
@@ -660,7 +698,7 @@ internal class MicRouter(private val emit: (String) -> Unit) {
                         if (capHow.startsWith("虚拟")) onDeadAir() else closeCapture()
                         capRetryAt = now + 200_000_000L
                     }
-                    if (monitorOut?.playing == true && now - lastMic > DEAD_NS) monitorOut?.pause()
+                    if (monitorOut?.playing == true && (quiet || now - lastMic > DEAD_NS)) monitorOut?.pause()
                 }
                 LockSupport.parkNanos(2_000_000L)
             }
@@ -1024,24 +1062,28 @@ internal class MicRouter(private val emit: (String) -> Unit) {
     fun tele(): FloatArray? = if (proc != 0L) Engine.procTele(proc) else null
 
     /** 有没有麦克风的声音在处理（位置图要不要动）。 */
-    val active: Boolean get() = running && (cap != null || test)
+    val active: Boolean get() = running && !quiet && (cap != null || test)
 
-    /** 返听此刻的状态：off / on / speaker（开着但没插耳机，不出声）。 */
+    /** 返听此刻的状态：off / on / speaker（开着但没插耳机，不出声）/ blocked（麦克风屏蔽着，没有声音）。 */
     private fun monitorState(): String = when {
         !monitor -> "off"
+        running && quiet -> "blocked"
         headphones || monitorForce -> "on"
         else -> "speaker"
     }
 
     /** 返听真的在出声（雨声由谁放要看它）。 */
-    val monitoring: Boolean get() = running && monitor && (headphones || monitorForce)
+    val monitoring: Boolean get() = running && !quiet && monitor && (headphones || monitorForce)
 
     private fun ms(v: Float): Double = if (v.isFinite()) (Math.round(v * 10.0) / 10.0) else -1.0
 
     /** `poll` 回复里的 `mic` 一项。 */
     fun status(): JSONObject {
         val o = JSONObject()
+        // running = 在拦截麦克风；send = 主播模式开着（送处理后的声音）；block = 屏蔽着（只送底噪）
         o.put("running", running)
+        o.put("send", running && send)
+        o.put("block", running && block)
         o.put("monitor", monitor)
         o.put("mon_state", monitorState())
         o.put("keep", keep)
@@ -1049,7 +1091,7 @@ internal class MicRouter(private val emit: (String) -> Unit) {
         if (!running) return o
         val inj = inject
         val mon = monitorOut
-        o.put("capturing", cap != null || test)
+        o.put("capturing", cap != null || (test && !quiet))
         o.put("how", if (test) "测试信号" else capHow)
         o.put("cap_silenced", capSilenced)
         o.put(
@@ -1080,8 +1122,8 @@ internal class MicRouter(private val emit: (String) -> Unit) {
         val mon = monitorOut
         return String.format(
             Locale.ROOT,
-            "in=%.3f out=%.3f cap=%s how=%s victims=%d lag_cap=%.1f buf=%.1f pipe=%.1f target=%.1f trim=%.0f reserve=%.0f under=%d drops=%d over=%d mon=%s mon_buf=%.1f mon_dev=%.1f mon_under=%d start=%.0f cpu=%.1f",
-            peakIn, peakOut, cap != null || test, capHow.replace(' ', '_').ifEmpty { "-" }, victims.size, lagCapMs, inj?.bufMs ?: Float.NaN,
+            "in=%.3f out=%.3f send=%b block=%b cap=%s how=%s victims=%d lag_cap=%.1f buf=%.1f pipe=%.1f target=%.1f trim=%.0f reserve=%.0f under=%d drops=%d over=%d mon=%s mon_buf=%.1f mon_dev=%.1f mon_under=%d start=%.0f cpu=%.1f",
+            peakIn, peakOut, send, block, cap != null || (test && !quiet), capHow.replace(' ', '_').ifEmpty { "-" }, victims.size, lagCapMs, inj?.bufMs ?: Float.NaN,
             inj?.devMs ?: Float.NaN, inj?.targetMs ?: 0f, inj?.trimPpm ?: 0f, inj?.reserveMs ?: 0f, inj?.underruns ?: 0, inj?.liveDrops ?: 0, inj?.overflows ?: 0,
             monitorState(), mon?.bufMs ?: Float.NaN, mon?.devMs ?: Float.NaN, mon?.underruns ?: 0, startMs, cpu,
         )

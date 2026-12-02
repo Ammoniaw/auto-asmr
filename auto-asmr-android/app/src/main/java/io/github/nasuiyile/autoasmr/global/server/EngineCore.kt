@@ -25,8 +25,10 @@ import java.util.Locale
  * - `poll` → JSON：是否在拦截、原声、雨声、位置等状态（和安卓版 telemetry() 同一排列）、统计、日志序号
  * - `logs <序号>` → 这个序号之后的日志，一行一条
  * - `status` → `running` / `stopped`
- * - 主播模式（拦截麦克风，见 [MicRouter]）：`mic start [monitor=0|1] [keep=0|1] [noise=<dB>|off]`、`mic set <同上>`（运行中改）、
- *   `mic stop` → `ok` 或 `error …`；`mic status` → `running` / `stopped`。状态在 `poll` 的 `mic`、`mic_tele` 里
+ * - 主播模式（拦截麦克风，见 [MicRouter]）：`mic start [block=0|1] [monitor=0|1] [keep=0|1] [noise=<dB>|off]`、`mic set <同上>`（只改设置）、
+ *   `mic stop` → `ok` 或 `error …`；`mic status` → `running` / `stopped`（在不在拦截麦克风）。状态在 `poll` 的 `mic`、`mic_tele` 里。
+ *   `block=1` 是屏蔽麦克风（各 App 录到的只有底噪）：主播模式没开（`mic stop` 之后、或者从没 `mic start` 过）时 `mic set block=1`
+ *   也会开始拦截，只为屏蔽；`block=0` 之后就不拦了
  */
 internal object EngineCore {
     private const val TAG = "AsmrShizuku"
@@ -163,34 +165,44 @@ internal object EngineCore {
         else -> "error 不认识的命令：$cmd"
     }
 
-    /** 主播模式的命令：`start` / `set` 后面跟设置（见 [MicRouter.configure]）。 */
+    /**
+     * 主播模式的命令：`start` / `set` 后面跟设置（见 [MicRouter.configure]）。`start` = 打开主播模式（`send=1`），
+     * `stop` = 关掉（`send=0`），`set` 只改设置；改完之后按"主播模式开着、或者屏蔽着麦克风"决定拦不拦（[micSync]）。
+     */
     private fun micCommand(sub: String, args: String): String = when (sub) {
-        "start", "set" -> {
-            val bad = mic.configure(args)
-            when {
-                bad != null -> "error 不认识的设置：$bad"
-                sub == "set" -> syncRain().let { "ok" }
-                else -> {
-                    val err = mic.start()
-                    syncRain()
-                    if (err != null) {
-                        emit("error 主播模式开始失败：$err")
-                        "error $err"
-                    } else {
-                        emit("state mic running")
-                        "ok"
-                    }
-                }
-            }
-        }
-        "stop" -> {
-            mic.stop()
-            syncRain()
-            emit("state mic stopped")
-            "ok"
+        "start", "set", "stop" -> {
+            val bad = mic.configure(
+                when (sub) {
+                    "start" -> "send=1 $args"
+                    "stop" -> "send=0"
+                    else -> args
+                },
+            )
+            if (bad != null) "error 不认识的设置：$bad" else micSync()
         }
         "status" -> if (mic.isRunning) "running" else "stopped"
         else -> "error 不认识的命令：mic $sub"
+    }
+
+    /** 主播模式开着（送出处理后的声音）或者屏蔽着麦克风时拦截麦克风，两样都没有时停下。 */
+    private fun micSync(): String {
+        val want = mic.send || mic.block
+        var err: String? = null
+        if (want && !mic.isRunning) {
+            err = mic.start()
+            if (err != null) {
+                emit("error 主播模式开始失败：$err")
+                // 没拦起来：两个开关都算关着（各 App 录到的是真麦克风），不然状态里还写着"屏蔽着"
+                mic.configure("send=0 block=0")
+            } else {
+                emit("state mic running")
+            }
+        } else if (!want && mic.isRunning) {
+            mic.stop()
+            emit("state mic stopped")
+        }
+        syncRain()
+        return if (err != null) "error $err" else "ok"
     }
 
     private fun decode(b64: String): String? =

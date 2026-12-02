@@ -52,7 +52,8 @@ object ServerMain {
         if (apk == null) quit(2, "fatal 不知道 APK 路径（--apk）", writer)
         EngineCore.init(apk!!, opt("--lib"), opt("--client-uid")?.toIntOrNull(), ::write, reportOnsets = "--onset" in opts)
         if ("--start" in opts) EngineCore.call("start")
-        // 主播模式：--mic 后面跟设置（一个参数，例如 --mic "monitor=1 keep=1"；不要设置时写 --mic ""）
+        // 主播模式：--mic 后面跟设置（一个参数，例如 --mic "monitor=1 keep=1"；不要设置时写 --mic ""）。
+        // 屏蔽麦克风：--mic "block=1"；只屏蔽、不开主播模式：--mic "send=0 block=1"
         if ("--mic" in opts) EngineCore.call("mic start " + (opt("--mic") ?: ""))
 
         if (seconds != null) {

@@ -112,7 +112,8 @@ import java.io.File
  * --es params '<RON>'；--ei rec <秒>（录下处理前后的声音）；--es ua desktop|mobile；--es mute 1|0；
  * --es import <文件名> / --es export <文件名>（在 /sdcard/Android/data/<包名>/files/ 里，导入 / 导出配置）。
  * 页面：--es page web|global|mic|files。文件转换：--es files_add <文件名,…>（外部文件目录里的）；--es files_op '<JSON 命令>'。全局模式：--es launch shizuku|root；--es intercept 1|0；--es dry 1|0；--es exit 1。
- * 主播模式：--es mic 1|0（开 / 关）；--es monitor 1|0|force（返听；force = 没插耳机也返听，模拟器上用）；--es keep 1|0（麦克风常开）；
+ * 主播模式：--es mic 1|0（开 / 关）；--es block 1|0（屏蔽 / 恢复麦克风）；--es monitor 1|0|force（返听；force = 没插耳机也返听，模拟器上用）；
+ * --es keep 1|0（麦克风常开）；
  * --es launch 和 --es page mic 一起给时按"从主播页启动"算。
  */
 class MainActivity : ComponentActivity() {
@@ -220,6 +221,7 @@ class MainActivity : ComponentActivity() {
         }
         intent.getStringExtra("monitor")?.let { Controller.setMicMonitor(it != "0", force = it == "force") }
         intent.getStringExtra("keep")?.let { Controller.setMicKeep(it == "1") }
+        intent.getStringExtra("block")?.let { Controller.setMicBlock(it == "1") }
         intent.getStringExtra("mic")?.let { Controller.setMic(it == "1") }
         intent.getStringExtra("intercept")?.let { Controller.setIntercept(it == "1") }
         intent.getStringExtra("dry")?.let { Settings.setDry(it == "1") }
