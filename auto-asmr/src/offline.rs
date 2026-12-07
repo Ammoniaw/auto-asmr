@@ -196,13 +196,17 @@ pub struct ConvertReport {
     pub elapsed_s: f64,
 }
 
-/// 单个文件转换完成后的说明（桌面版界面和安卓版文件转换页共用）。`out`：输出文件的位置。
+/// 单个文件转换完成后的说明，含输出文件的位置 `out`。
 pub fn report_text(rep: &ConvertReport, out: &str, english: bool) -> String {
+    let saved = if english { "Saved" } else { "已保存" };
+    format!("{saved}：{out}\n{}", report_details(rep, english))
+}
+
+/// 单个文件转换的统计和处理说明。
+pub fn report_details(rep: &ConvertReport, english: bool) -> String {
     let t = |zh: &'static str, en: &'static str| if english { en } else { zh };
     format!(
-        "{}：{}\n{:.1} s，{:.1} LUFS，{} {:.1} dBTP，{} {:.1} dB；{} {:.0}%，{} {}（{} {}），{} {}，{} {}{}；{} {:.1} s{}",
-        t("已保存", "Saved"),
-        out,
+        "{:.1} s，{:.1} LUFS，{} {:.1} dBTP，{} {:.1} dB；{} {:.0}%，{} {}（{} {}），{} {}，{} {}{}；{} {:.1} s{}",
         rep.seconds,
         rep.lufs,
         t("真峰值", "true peak"),
@@ -229,13 +233,17 @@ pub fn report_text(rep: &ConvertReport, out: &str, english: bool) -> String {
         + &if rep.bg_note.is_empty() { String::new() } else { format!("\n{}", rep.bg_note) }
 }
 
-/// 合成完成后的说明（同上）。`desc`：参与合成的音频和各自的位置。
+/// 合成完成后的说明，含输出文件的位置 `out`。
 pub fn mix_report_text(rep: &ConvertReport, out: &str, desc: &str, english: bool) -> String {
+    let saved = if english { "Saved" } else { "已保存" };
+    format!("{saved}：{out}\n{}", mix_report_details(rep, desc, english))
+}
+
+/// 合成的统计和处理说明。`desc` 描述参与合成的音频和各自的位置。
+pub fn mix_report_details(rep: &ConvertReport, desc: &str, english: bool) -> String {
     let t = |zh: &'static str, en: &'static str| if english { en } else { zh };
     format!(
-        "{}：{}\n{:.1} s，{:.1} LUFS，{} {:.1} dBTP，{} {:.1} dB；{} {:.1} s\n{}：{}{}",
-        t("已保存", "Saved"),
-        out,
+        "{:.1} s，{:.1} LUFS，{} {:.1} dBTP，{} {:.1} dB；{} {:.1} s\n{}：{}{}",
         rep.seconds,
         rep.lufs,
         t("真峰值", "true peak"),

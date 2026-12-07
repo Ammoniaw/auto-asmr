@@ -432,19 +432,6 @@ pub fn clean_dir(dir: &Path) -> (Vec<PathBuf>, u64, Vec<String>) {
     (removed, bytes, errs)
 }
 
-/// 用系统的文件管理器打开一个文件夹（没有就先建）。
-pub fn open_folder(p: &Path) {
-    let _ = std::fs::create_dir_all(p);
-    let opener = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let _ = Command::new(opener).arg(p).spawn();
-}
-
 // ---------------------------------------------------------------- 运行外部程序
 
 enum Line {

@@ -9,11 +9,12 @@ use crate::dsp::motion::{lift_tilt, up_angle};
 use crate::dsp::{FS, HEAD_A, R_MIN};
 mod view3d;
 mod download;
+mod file_manager;
 
 use crate::batch;
 use crate::dsp::align::Alignment;
 use crate::dsp::balance::{self, BalanceData};
-use crate::offline::{align_tracks, auto_pick, balance_data, convert_mix, default_mix_output, default_output, load_audio, Channel, ConvertOptions, ConvertReport, Duo, MixInput, MixOptions};
+use crate::offline::{align_tracks, auto_pick, balance_data, convert_mix, default_mix_output, default_output, load_audio, mix_report_details, report_details, Channel, ConvertOptions, ConvertReport, Duo, MixInput, MixOptions};
 use crate::realtime::{self, DeviceInfo, DeviceList, GlitchWatch, Realtime, RtOptions, GLITCH_RESTARTS};
 use eframe::egui;
 use egui::{Color32, RichText};
@@ -146,6 +147,12 @@ enum ItemStatus {
     Failed(String),
 }
 
+enum JobResult {
+    Saved { output: PathBuf, details: String },
+    Batch { summary: String, folder: Option<PathBuf> },
+    Failed(String),
+}
+
 /// 一次转换（单个文件或一批文件）。工作线程更新 `status`，界面每帧读一次。
 struct Job {
     paths: Vec<PathBuf>,
@@ -238,7 +245,7 @@ pub struct App {
     preview_dragging: bool,
     preview_pending: bool,
     job: Option<Job>,
-    report: String,
+    report: Option<JobResult>,
     decoded: Option<(PathBuf, u8, Arc<Vec<f32>>)>,
     /// 解码结果的右声道：听歌（立体声宽度大于 0）、单个立体声音频时才有，这时 `decoded` 里那段是左声道。
     decoded_r: Option<Arc<Vec<f32>>>,
@@ -448,7 +455,7 @@ impl App {
             preview_dragging: false,
             preview_pending: false,
             job: None,
-            report: String::new(),
+            report: None,
             decoded: None,
             decoded_r: None,
             ch_key_seen: 0,
@@ -1059,7 +1066,7 @@ impl App {
             }
             fin.store(true, Ordering::Release);
         });
-        self.report.clear();
+        self.report = None;
         self.job = Some(job);
     }
 
@@ -1236,7 +1243,7 @@ impl App {
         for p in &paths {
             self.statuses.insert(p.clone(), ItemStatus::Waiting);
         }
-        self.report.clear();
+        self.report = None;
         self.job = Some(job);
     }
 
@@ -1351,7 +1358,7 @@ impl App {
         self.decoded_r = None;
         self.decoding = None;
         self.preview_pending = false;
-        self.report.clear();
+        self.report = None;
         self.dl_notes.clear();
         self.voices.clear();
         self.mix_audio = None;
@@ -2200,7 +2207,8 @@ impl App {
                     self.dl_confirm_clean = true;
                 }
                 if ui.add(egui::Button::new(t("打开下载目录", "Open folder")).small()).on_hover_text(dir.display().to_string()).clicked() {
-                    download::open_folder(dir);
+                    let opened = std::fs::create_dir_all(dir).and_then(|()| file_manager::open_folder(dir));
+                    self.report_open_error(opened);
                 }
                 let mut text = if st.files == 0 {
                     t("下载目录：没有下载的音频", "Download folder: empty").to_string()
@@ -2248,7 +2256,7 @@ impl App {
                 ui.label(RichText::new(format!("{} {}", self.files.len(), t("个", "files"))).weak());
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(!busy && (!self.files.is_empty() || !self.dl_notes.is_empty()), egui::Button::new(t("清空", "Clear"))).on_hover_text(t("清空文件列表、转换说明和下载日志", "Clears the file list, conversion report and download log")).clicked() {
+                if ui.add_enabled(!busy && (!self.files.is_empty() || self.report.is_some() || !self.dl_notes.is_empty()), egui::Button::new(t("清空", "Clear"))).on_hover_text(t("清空文件列表、转换说明和下载日志", "Clears the file list, conversion report and download log")).clicked() {
                     self.clear_files();
                 }
                 if ui.add_enabled(!busy, egui::Button::new(t("添加文件夹…", "Add folder…"))).on_hover_text(t("加入文件夹里的全部音频文件（不含子文件夹，跳过已转换的 _asmr 文件）", "Adds every audio file in the folder (not subfolders; skips _asmr outputs)")).clicked() {
@@ -2320,7 +2328,7 @@ impl App {
                             } else if mixing {
                                 ui.add_sized([status_w, 16.0], egui::Label::new(RichText::new(t("不参与合成", "not mixed")).small().weak()));
                             } else {
-                                Self::status_cell(ui, status_w, self.statuses.get(p));
+                                self.status_cell(ui, status_w, p);
                             }
                         });
                     }
@@ -2478,8 +2486,34 @@ impl App {
                 ui.label(RichText::new(format!("{} {} {}", t("后台", "Using"), j.workers, t("个线程并行，长的文件先处理", "threads in parallel, longest files first"))).small().weak());
             }
         }
-        if !self.report.is_empty() {
-            ui.label(&self.report);
+        match &self.report {
+            Some(JobResult::Saved { output, details }) => {
+                let open = ui.horizontal(|ui| {
+                    let open = ui.button(t("查看输出文件", "Show output file")).on_hover_text(output.display().to_string()).clicked();
+                    ui.add(egui::Label::new(file_name(output)).truncate()).on_hover_text(output.display().to_string());
+                    open
+                }).inner;
+                ui.collapsing(t("转换详情", "Conversion details"), |ui| {
+                    ui.label(details);
+                });
+                if open {
+                    let opened = file_manager::reveal_file(output);
+                    self.report_open_error(opened);
+                }
+            }
+            Some(JobResult::Batch { summary, folder }) => {
+                ui.label(summary);
+                if let Some(folder) = folder {
+                    if ui.button(t("打开输出文件夹", "Open output folder")).on_hover_text(folder.display().to_string()).clicked() {
+                        let opened = file_manager::open_folder(folder);
+                        self.report_open_error(opened);
+                    }
+                }
+            }
+            Some(JobResult::Failed(error)) => {
+                ui.label(error);
+            }
+            None => {}
         }
     }
 
@@ -2631,9 +2665,9 @@ impl App {
     }
 
     /// 文件列表右侧的状态：等待 / 进度条 / 完成 / 失败。
-    fn status_cell(ui: &mut egui::Ui, w: f32, st: Option<&ItemStatus>) {
+    fn status_cell(&mut self, ui: &mut egui::Ui, w: f32, path: &Path) {
         let size = [w, 16.0];
-        match st {
+        match self.statuses.get(path) {
             None => {
                 ui.allocate_exact_size(egui::vec2(w, 16.0), egui::Sense::hover());
             }
@@ -2644,12 +2678,23 @@ impl App {
                 ui.add_sized(size, egui::ProgressBar::new(*f).text(RichText::new(format!("{stage} {:.0}%", f * 100.0)).small()));
             }
             Some(ItemStatus::Done(rep, out)) => {
-                ui.add_sized(size, egui::Label::new(RichText::new(format!("✓ {} · {:.0} s", t("完成", "Done"), rep.elapsed_s)).small().color(Color32::from_rgb(90, 190, 120))))
-                    .on_hover_text(format!("{}\n{:.1} s，{:.1} LUFS，{} {:.1} dBTP{}", out.display(), rep.seconds, rep.lufs, t("真峰值", "true peak"), rep.true_peak_db, if rep.channel_note.is_empty() { String::new() } else { format!("\n{}", rep.channel_note) }));
+                let note = if rep.channel_note.is_empty() { String::new() } else { format!("\n{}", rep.channel_note) };
+                let tip = format!("{}\n{:.1} s，{:.1} LUFS，{} {:.1} dBTP{note}", out.display(), rep.seconds, rep.lufs, t("真峰值", "true peak"), rep.true_peak_db);
+                let label = RichText::new(t("✓ 查看输出", "✓ Show output")).small();
+                if ui.add_sized(size, egui::Button::new(label).small()).on_hover_text(tip).clicked() {
+                    let opened = file_manager::reveal_file(out);
+                    self.report_open_error(opened);
+                }
             }
             Some(ItemStatus::Failed(e)) => {
                 ui.add_sized(size, egui::Label::new(RichText::new(format!("× {}", t("失败", "Failed"))).small().color(Color32::from_rgb(230, 90, 60)))).on_hover_text(e.as_str());
             }
+        }
+    }
+
+    fn report_open_error(&mut self, result: std::io::Result<()>) {
+        if let Err(e) = result {
+            self.status = format!("{}：{e}", t("无法在文件管理器中打开", "Could not open in the file manager"));
         }
     }
 
@@ -3375,41 +3420,51 @@ impl App {
                 }
             }
         }
-        // 转换任务：把各文件的状态抄到列表上；全部结束后写总结
-        if let Some(j) = &self.job {
+        // 先检查是否结束，确保最后一帧抄到列表上的是最终状态。
+        let finished = self.job.as_ref().is_some_and(|j| j.finished.load(Ordering::Acquire));
+        if let Some(j) = self.job.as_ref().filter(|j| j.mix.is_none()) {
             for (p, m) in j.paths.iter().zip(j.status.iter()) {
                 if let Ok(g) = m.lock() {
                     self.statuses.insert(p.clone(), g.clone());
                 }
             }
         }
-        if self.job.as_ref().map_or(false, |j| j.finished.load(Ordering::Acquire)) {
+        if finished {
             let j = self.job.take().unwrap();
             let all: Vec<ItemStatus> = j.status.iter().map(|m| m.lock().map(|g| g.clone()).unwrap_or(ItemStatus::Failed(String::new()))).collect();
             let ok = all.iter().filter(|s| matches!(s, ItemStatus::Done(..))).count();
             let n = all.len();
-            self.report = match (n, all.first()) {
-                (1, Some(ItemStatus::Done(rep, out))) => match &j.mix {
-                    Some(desc) => mix_report_text(rep, out, desc),
-                    None => report_text(rep, out),
-                },
-                (1, Some(ItemStatus::Failed(e))) => format!("{}：{e}", t("失败", "Failed")),
+            self.report = Some(match (n, all.first()) {
+                (1, Some(ItemStatus::Done(rep, out))) => {
+                    let english = self.s.english;
+                    let details = match &j.mix {
+                        Some(desc) => mix_report_details(rep, desc, english),
+                        None => report_details(rep, english),
+                    };
+                    JobResult::Saved { output: out.clone(), details }
+                }
+                (1, Some(ItemStatus::Failed(e))) => JobResult::Failed(format!("{}：{e}", t("失败", "Failed"))),
                 _ => {
                     let cancelled = all.iter().filter(|s| matches!(s, ItemStatus::Failed(e) if e == "已取消")).count();
-                    let mut r = format!("{} {ok} / {n} {}，{} {}", t("已转换", "Converted"), t("个文件", "files"), t("用时", "took"), playback_time(j.t0.elapsed().as_secs_f64()));
+                    let mut summary = format!("{} {ok} / {n} {}，{} {}", t("已转换", "Converted"), t("个文件", "files"), t("用时", "took"), playback_time(j.t0.elapsed().as_secs_f64()));
                     if n - ok - cancelled > 0 {
-                        r.push_str(&format!("；{} {}（{}）", n - ok - cancelled, t("个失败", "failed"), t("鼠标移到列表里的「失败」上看原因", "hover “Failed” in the list for the reason")));
+                        summary.push_str(&format!("；{} {}（{}）", n - ok - cancelled, t("个失败", "failed"), t("鼠标移到列表里的「失败」上看原因", "hover “Failed” in the list for the reason")));
                     }
                     if cancelled > 0 {
-                        r.push_str(&format!("；{} {}", cancelled, t("个已取消", "cancelled")));
+                        summary.push_str(&format!("；{} {}", cancelled, t("个已取消", "cancelled")));
                     }
-                    r.push_str(&format!("\n{}：{}", t("输出位置", "Output"), match &self.s.out_dir {
-                        Some(d) => d.display().to_string(),
-                        None => t("各自源文件旁边", "beside each source").to_string(),
-                    }));
-                    r
+                    let mut folders = all.iter().filter_map(|status| match status {
+                        ItemStatus::Done(_, out) => out.parent(),
+                        _ => None,
+                    }).map(|folder| {
+                        if folder.as_os_str().is_empty() { Path::new(".") } else { folder }
+                    });
+                    let folder = folders.next()
+                        .filter(|folder| folders.all(|other| *folder == other || batch::normalize(folder) == batch::normalize(other)))
+                        .map(Path::to_path_buf);
+                    JobResult::Batch { summary, folder }
                 }
-            };
+            });
         }
         let (mut stop, mut restart) = (false, false);
         if let Some(rt) = &self.rt {
@@ -3702,16 +3757,6 @@ fn job_progress(j: &Job) -> (f32, usize, usize) {
         tot += w;
     }
     ((sum / tot.max(1e-9)) as f32, done, run)
-}
-
-/// 单个文件转换完成后的说明（文字在库里，安卓版用同一份）。
-fn report_text(rep: &ConvertReport, out: &Path) -> String {
-    crate::offline::report_text(rep, &out.display().to_string(), ENGLISH.load(Ordering::Relaxed))
-}
-
-/// 合成完成后的说明。`desc`：参与合成的音频和各自的位置。
-fn mix_report_text(rep: &ConvertReport, out: &Path, desc: &str) -> String {
-    crate::offline::mix_report_text(rep, &out.display().to_string(), desc, ENGLISH.load(Ordering::Relaxed))
 }
 
 /// 左右双人的延迟滑条（0–300 ms，0 = 关），文件页和实时页共用。
