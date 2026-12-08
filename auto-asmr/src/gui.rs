@@ -3241,7 +3241,7 @@ impl App {
         });
     }
 
-    /// 右侧第二栏：左右移动、忽远忽近、上下。`mix`：多音频合成中时是 Some(是否一起移动)——各自固定时左右移动不起作用，
+    /// 右侧第二栏：左右移动、忽远忽近、上下，最下面是呼吸音（自动生成）。`mix`：多音频合成中时是 Some(是否一起移动)——各自固定时左右移动不起作用，
     /// 一起移动时几个音频按这里的方式一起走；各自固定时手动摆位不起作用，忽远忽近、上下照常。
     fn params_middle(ui: &mut egui::Ui, p: &mut Params, mix: Option<bool>) {
         fit_sliders(ui);
@@ -3292,13 +3292,14 @@ impl App {
             });
             ui.add(egui::Label::new(RichText::new(t("上下比左右、远近弱，因人而异；气声、轻语更明显", "Height is a weaker cue than left / right or distance and varies between listeners; clearer on breathy voices")).weak().small()).wrap());
         });
+        // 呼吸音（自动生成）放在走位这一栏的最下面：第三栏已经很长了
+        Self::params_blow(ui, p);
     }
 
-    /// 右侧第三栏：背景音、呼吸音、KU100 临场感、听歌、人声处理、输出。
+    /// 右侧第三栏：背景音、KU100 临场感、听歌、人声处理、输出。
     fn params_right(ui: &mut egui::Ui, p: &mut Params) {
         fit_sliders(ui);
         Self::params_bg(ui, p);
-        Self::params_blow(ui, p);
         egui::CollapsingHeader::new(RichText::new(t("KU100 临场感", "KU100 presence")).strong()).default_open(true).show(ui, |ui| {
             ui.checkbox(&mut p.room, t("真实房间（KU100 实测，远耳听到的是房间声而不是寂静）", "Real room (measured with a KU100: the far ear hears the room, not silence)"));
             ui.checkbox(&mut p.static_ambience, t("固定原声底噪", "Keep recorded ambience stationary"))
