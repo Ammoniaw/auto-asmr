@@ -245,7 +245,7 @@ fn sections(shape: &Shape, scale: f32, tone: f32, fj: f32, gj: f32) -> ([Biquad;
 }
 
 /// 搁架滤波器（RBJ，斜率 1）：`high` = 高搁架，否则低搁架。
-fn shelf(fc: f32, gain_db: f32, high: bool) -> Biquad {
+pub(crate) fn shelf(fc: f32, gain_db: f32, high: bool) -> Biquad {
     let a = 10f32.powf(gain_db / 40.0);
     let w0 = 2.0 * PI * fc / FS;
     let (s, c) = w0.sin_cos();

@@ -29,6 +29,7 @@
 //! 8. **响度**。按期望功率（滤波器频响 × 耳道共鸣 × 回放补偿 × K 加权）解析地算出增益：掏着的时候摩擦声的
 //!    响度 = 人声的目标响度 + 音量（dB）。耳内低频在它之上，按「耳内低频」定比例。
 
+use super::breath::shelf;
 use super::dynamics::KWeight;
 use super::filters::{Biquad, Fir, BUTTER_Q};
 use super::params::{Params, PickTool};
@@ -74,6 +75,11 @@ struct Tool {
     click_frac: f32,
     click_rate: f32,
     click_k: f32,
+    /// 颗粒的幅度最多是最小那一档的多少倍：实录里最大的那 1 % 比数得出来的最小的颗粒高 15–25 dB，挖耳勺的更高。
+    click_cap: f32,
+    /// 颗粒自己再过一个高通（Hz，0 = 不过）：棉签的颗粒越往高处越突出（实录里 11 kHz 那一带的包络峰度是 2.8 kHz 的三倍多——
+    /// 它们激起的是耳道的共鸣），挖耳勺的颗粒在 4–6 kHz 最突出。
+    click_hp: f32,
     /// 高频的幅度跟着摩擦声幅度的几次方走。
     air_exp: f32,
     /// 耳道共鸣的峰高（dB）；0 = 耳道被堵死，没有。
@@ -85,6 +91,8 @@ struct Tool {
     lf_f0: f32,
     lf_q: f32,
     lf_mix: [f32; 2],
+    /// 低频那一路的低通（Hz；两个二阶串起来）：棉签的隆隆声一直延伸到 250 Hz 以上，挖耳勺的闷响 100 Hz 以上就没有了。
+    lf_lp: f32,
     /// 每一下轻重的标准差（dB，「不规则」50 时）和相邻两下的相关。
     lev_sd: f32,
     lev_rho: f32,
@@ -92,6 +100,11 @@ struct Tool {
     sweep_hz: f32,
     sweep_m: f32,
     lobe_sd: f32,
+    /// 各趟长短的离散程度（对数上的标准差，「不规则」50 时）：棉签的实录里各趟相隔 0.08–0.31 秒（没有固定的拍子），
+    /// 挖耳勺有的段落很匀（每秒约 10 趟）。
+    sweep_cv: f32,
+    /// 一趟的幅度包络：sin² 的这个幂次（越小顶越平，越大越"一顿一顿"）。
+    sweep_gamma: f32,
     /// 摩擦声幅度的细起伏：三个时间尺度（80、20、5 ms）上对数幅度的标准差（奈培）。
     rough: [f32; 3],
     /// 三种手法各占多少：[一下一下, 连着来回蹭, 慢慢转 / 揉]。
@@ -108,50 +121,60 @@ static TOOLS: [Tool; 5] = [
     // 棉签：按 KU100 实录拟合（两只耳朵各十几分钟的中位谱，均方根误差 0.8 dB）
     Tool {
         rub: Rub { gain_db: 9.70, hp: 150.0, pk: [Peak(431.0, 3.36, -11.9), Peak(435.0, 5.00, 12.0), Peak(2695.0, 0.89, 8.3)], lp: [(243.0, 0.40), (2270.0, 0.51)] },
-        air: Air { gain_db: -33.96, hp: 1456.0, pk: [Peak(4299.0, 0.72, -7.3), Peak(6485.0, 4.94, -0.7)], lp: 13169.0 },
+        air: Air { gain_db: -33.0, hp: 1456.0, pk: [Peak(4299.0, 0.72, -7.3), Peak(6485.0, 4.94, -0.7)], lp: 13169.0 },
         click_frac: 0.45,
         click_rate: 120.0,
         click_k: 2.4,
+        click_cap: 10.0,
+        click_hp: 6000.0,
         air_exp: 0.37,
-        canal_db: 8.0,
+        canal_db: 10.0,
         lf_db: 19.1,
         lf_f0: 40.0,
         lf_q: 1.0,
         lf_mix: [0.0, 1.0],
-        lev_sd: 4.5,
+        lf_lp: 190.0,
+        lev_sd: 3.5,
         lev_rho: 0.5,
-        rough: [0.35, 0.30, 0.18],
-        mix: [0.25, 0.55, 0.20],
-        duty: 0.8,
-        sweep_hz: 8.0,
-        sweep_m: 0.9,
-        lobe_sd: 6.0,
+        rough: [0.50, 0.40, 0.18],
+        mix: [0.20, 0.55, 0.25],
+        duty: 1.15,
+        sweep_hz: 10.0,
+        sweep_m: 1.0,
+        lobe_sd: 7.0,
+        sweep_cv: 0.45,
+        sweep_gamma: 0.7,
         cross_db: None,
-        cal_db: -7.3,
+        cal_db: -4.1,
     },
     // 挖耳勺：同一段实录的后半（六段共 46 分钟）。一下一下的刮，每下一个约 37 Hz 的闷响
     Tool {
         rub: Rub { gain_db: 11.17, hp: 150.0, pk: [Peak(373.0, 5.00, -1.8), Peak(400.0, 0.40, -5.3), Peak(1071.0, 2.01, 1.8)], lp: [(217.0, 0.40), (2690.0, 0.82)] },
-        air: Air { gain_db: -35.0, hp: 1204.0, pk: [Peak(4649.0, 1.41, -5.7), Peak(10380.0, 0.50, -7.4)], lp: 13581.0 },
+        air: Air { gain_db: -35.5, hp: 1204.0, pk: [Peak(4649.0, 1.41, -5.7), Peak(10380.0, 0.50, -7.4)], lp: 13581.0 },
         click_frac: 0.80,
         click_rate: 350.0,
         click_k: 1.4,
+        click_cap: 32.0,
+        click_hp: 0.0,
         air_exp: 0.45,
         canal_db: 5.0,
-        lf_db: 35.3,
+        lf_db: 33.4,
         lf_f0: 40.0,
         lf_q: 2.0,
         lf_mix: [1.0, 0.10],
-        lev_sd: 5.5,
+        lf_lp: 130.0,
+        lev_sd: 4.0,
         lev_rho: 0.5,
-        rough: [0.45, 0.40, 0.25],
-        mix: [0.55, 0.37, 0.08],
-        duty: 0.7,
-        sweep_hz: 8.0,
-        sweep_m: 0.95,
-        lobe_sd: 8.0,
+        rough: [0.45, 1.00, 0.90],
+        mix: [0.50, 0.42, 0.08],
+        duty: 1.0,
+        sweep_hz: 9.5,
+        sweep_m: 1.0,
+        lobe_sd: 6.0,
+        sweep_cv: 0.12,
+        sweep_gamma: 1.6,
         cross_db: Some(-24.0),
-        cal_db: -7.6,
+        cal_db: 0.7,
     },
     // 手指：按另一段实录里很暗、很连续的那种声音（3 kHz 以上几乎没有：耳道口被整个堵住）
     Tool {
@@ -160,12 +183,15 @@ static TOOLS: [Tool; 5] = [
         click_frac: 0.23,
         click_rate: 90.0,
         click_k: 2.4,
+        click_cap: 10.0,
+        click_hp: 0.0,
         air_exp: 0.5,
         canal_db: 0.0,
-        lf_db: 22.7,
+        lf_db: 21.0,
         lf_f0: 42.0,
         lf_q: 0.7,
         lf_mix: [1.0, 0.33],
+        lf_lp: 200.0,
         lev_sd: 1.5,
         lev_rho: 0.5,
         rough: [0.10, 0.10, 0.08],
@@ -174,8 +200,10 @@ static TOOLS: [Tool; 5] = [
         sweep_hz: 4.5,
         sweep_m: 0.45,
         lobe_sd: 1.0,
+        sweep_cv: 0.40,
+        sweep_gamma: 0.7,
         cross_db: None,
-        cal_db: -8.5,
+        cal_db: -8.4,
     },
     // 绒毛棒（梵天）：同一段实录里柔而匀、几乎没有颗粒的那种声音
     Tool {
@@ -184,12 +212,15 @@ static TOOLS: [Tool; 5] = [
         click_frac: 0.06,
         click_rate: 40.0,
         click_k: 2.4,
+        click_cap: 10.0,
+        click_hp: 0.0,
         air_exp: 0.5,
         canal_db: 5.0,
-        lf_db: 30.7,
+        lf_db: 29.3,
         lf_f0: 42.0,
         lf_q: 0.7,
         lf_mix: [1.0, 0.33],
+        lf_lp: 200.0,
         lev_sd: 3.5,
         lev_rho: 0.4,
         rough: [0.20, 0.20, 0.10],
@@ -198,8 +229,10 @@ static TOOLS: [Tool; 5] = [
         sweep_hz: 5.5,
         sweep_m: 0.7,
         lobe_sd: 5.5,
+        sweep_cv: 0.40,
+        sweep_gamma: 0.7,
         cross_db: None,
-        cal_db: -6.9,
+        cal_db: -6.1,
     },
     // 毛刷：同一段实录里最亮、"沙沙"的那种声音（高频和摩擦声一起起落）
     Tool {
@@ -208,12 +241,15 @@ static TOOLS: [Tool; 5] = [
         click_frac: 0.30,
         click_rate: 130.0,
         click_k: 3.3,
+        click_cap: 10.0,
+        click_hp: 0.0,
         air_exp: 1.0,
         canal_db: 4.0,
         lf_db: 22.9,
         lf_f0: 42.0,
         lf_q: 0.7,
         lf_mix: [1.0, 0.33],
+        lf_lp: 200.0,
         lev_sd: 3.0,
         lev_rho: 0.7,
         rough: [0.25, 0.20, 0.12],
@@ -222,8 +258,10 @@ static TOOLS: [Tool; 5] = [
         sweep_hz: 5.0,
         sweep_m: 0.65,
         lobe_sd: 4.0,
+        sweep_cv: 0.40,
+        sweep_gamma: 0.7,
         cross_db: None,
-        cal_db: -7.8,
+        cal_db: -8.2,
     },
 ];
 
@@ -257,32 +295,43 @@ const D_REF: f32 = 0.2;
 const ROUGH_TAU: [f32; 3] = [0.08, 0.02, 0.005];
 /// 高频、低频各自再有一点自己的起伏（时间常数，秒；对数幅度的标准差，奈培）。
 const AIR_TAU: f32 = 0.03;
-const AIR_SIGMA: f32 = 0.25;
+const AIR_SIGMA: f32 = 0.45;
 const LF_TAU: f32 = 0.2;
 const LF_SIGMA: f32 = 0.8;
 /// 耳内低频的幅度跟着摩擦声幅度的这个幂次走：实录里每一下的"低频 − 摩擦声"在 4–18 dB 之间变（棉签），
 /// 摩擦声轻的那一下低频相对更足；两者包络的相关 0.5–0.8。
 const LF_EXP: f32 = 0.35;
-/// 低频那一路的高通 / 低通（Hz；低通是两个二阶串起来，裙边不漏到摩擦声的频段）。
+/// 低频那一路的高通（Hz）；低通按工具取（两个二阶串起来，裙边不漏到摩擦声的频段）。
 /// 低频的包络比摩擦声的慢：一阶平滑的时间常数（秒）。腔体里的压力跟着工具的位移走，不跟着每一颗小颗粒；
 /// 实录里两者包络的相关只有 0.3–0.8。
 const LF_ENV_TAU: f32 = 0.09;
 const LF_HP: f32 = 18.0;
-const LF_LP: f32 = 130.0;
 /// 耳内低频的均方根最高到"人声的目标响度 + 这么多 dB"（dBFS），再强就收住（收的是响度，不是削波形）。
 const LF_CAP_DB: f32 = -4.0;
-/// 颗粒的幅度最多是最小那一档的多少倍（+20 dB：实录里最大的那 1% 比能认出来的最小的颗粒高 15–25 dB）。
-const CLICK_CAP: f32 = 10.0;
 /// 响的那一下也快：声级 ∝ 速度的 0.8 次方（Ben Abdelounis 等 2010：0.7–0.96），一下短一半 = 快一倍 = 约 +4.8 dB。
 const SPEED_DB: f32 = 16.0;
 /// 快的那一下也亮：摩擦声的低通跟着速度上移（Conan 等 2013、Thoret 等 2014：截止频率 ∝ 速度）；这里只取 0.25 次方，
 /// 实录里一下一下之间谱重心的变化不大。
 const SPEED_FJ: f32 = 0.25;
+/// 手上的劲有个上限：摩擦声的幅度超过它就压住（压的是包络，不是把波形削平）。实录里各频带包络的偏斜是 2–5
+/// （幅度按对数正态乘出来的话会到 5–14）：响的那些"顶着天花板"，轻的拖一条长尾。
+const D_SAT: f32 = 1.0;
+/// 响的时候闷、轻的时候亮：摩擦声每响 1 dB，1 kHz 以上（高搁架）多掉这么多 dB。实录里摩擦声从轻到响差 24 dB 时，
+/// 2 kHz 只差 16 dB、4 kHz 只差 13 dB。再加一点自己慢慢漂的出入（标准差 dB、时间常数秒）：实录的谱重心有 0.4–0.8 个
+/// 倍频程的起伏，隔 0.2 秒还有 0.2–0.4 的相关。
+const TILT_FC: f32 = 1000.0;
+const TILT_PER_DB: f32 = 0.33;
+const TILT_SIGMA: f32 = 3.0;
+const TILT_TAU: f32 = 0.3;
+const TILT_MAX: f32 = 12.0;
+/// 摩擦声低端的转折频率慢慢地漂（对数上的标准差，倍频程；时间常数，秒；最多偏这么多个倍频程）：黏滑的快慢、
+/// 压得紧不紧一直在变。实录里 150 Hz–3 kHz 的谱重心隔 50 ms 还有 0.4–0.6 的相关，固定不动的滤波器只有 0.2。
+const COLOR_SIGMA: f32 = 0.6;
+const COLOR_TAU: f32 = 0.5;
+const COLOR_MAX: f32 = 1.6;
 /// 来回蹭的快慢慢慢漂（时间常数，秒；对数上的标准差，「不规则」50 时）。
 const SWEEP_TAU: f32 = 1.5;
 const SWEEP_SIGMA: f32 = 0.12;
-/// 一趟的幅度包络：sin² 的这个幂次（越小顶越平）。
-const SWEEP_GAMMA: f32 = 0.7;
 /// 同时最多几下叠在一起。
 const MAX_STROKES: usize = 6;
 /// 双耳同时：另一只手最多晚这么多样本（30 ms）。
@@ -329,6 +378,23 @@ fn rub_sections(r: &Rub, oct: f32, fj: f32) -> [Biquad; N_RUB] {
     s[5] = Biquad::lowpass((r.lp[1].0 * hf * fj.sqrt()).clamp(300.0, 16_000.0), r.lp[1].1);
     s[6] = s[5];
     s
+}
+
+/// 颗粒自己的高通：过了之后峰值会矮一些，这里把增益补回来（按冲击响应的能量）。
+fn click_filter(tl: &Tool) -> Biquad {
+    if tl.click_hp <= 0.0 {
+        return Biquad::default();
+    }
+    let hp = Biquad::highpass(tl.click_hp, BUTTER_Q);
+    // 冲击过高通后的能量 = ∫|H|² df / (FS/2)
+    let (mut e, n) = (0f32, 240);
+    for i in 0..n {
+        e += hp.mag2((i as f32 + 0.5) * FS / 2.0 / n as f32);
+    }
+    let g = (n as f32 / e.max(1e-6)).sqrt();
+    let mut b = hp;
+    b.scale(g);
+    b
 }
 
 fn air_sections(a: &Air) -> [Biquad; N_AIR] {
@@ -458,15 +524,16 @@ impl PickSetup {
                 p_mid += w * r;
             }
         }
-        // 颗粒：占高频能量 φ，每秒 λ 个，幅度 a = a_min·u^(−1/k)（封顶 CLICK_CAP 倍）
+        // 颗粒：占高频能量 φ，每秒 λ 个，幅度 a = a_min·u^(−1/k)（封顶 click_cap 倍）
         let g = (p.pick_grain / 50.0).clamp(0.0, 2.0);
         let phi = (tl.click_frac * g / (1.0 + tl.click_frac * (g - 1.0))).clamp(0.0, 0.97);
         let lambda = tl.click_rate * g.powf(1.3);
         let (click_p, click_amin, hiss) = if phi > 0.0 && lambda > 0.0 {
             let k = tl.click_k;
-            let u_min = CLICK_CAP.powf(-k);
+            let cap = tl.click_cap;
+            let u_min = cap.powf(-k);
             let e = 1.0 - 2.0 / k;
-            let m2 = if e.abs() < 1e-3 { -u_min.ln() } else { (1.0 - u_min.powf(e)) / e } + u_min * CLICK_CAP * CLICK_CAP;
+            let m2 = if e.abs() < 1e-3 { -u_min.ln() } else { (1.0 - u_min.powf(e)) / e } + u_min * cap * cap;
             (lambda / FS, (phi * FS / (lambda * m2)).sqrt(), (1.0 - phi).sqrt())
         } else {
             (0.0, 0.0, 1.0)
@@ -475,7 +542,7 @@ impl PickSetup {
         let lf_res = Biquad::lowpass(tl.lf_f0, tl.lf_q);
         let pink_norm = 1.0 / pink_mag(40.0);
         let lf_mix = [tl.lf_mix[0], tl.lf_mix[1] * pink_norm];
-        let (hp, lp) = (Biquad::highpass(LF_HP, BUTTER_Q), Biquad::lowpass(LF_LP, 0.6));
+        let (hp, lp) = (Biquad::highpass(LF_HP, BUTTER_Q), Biquad::lowpass(tl.lf_lp, 0.6));
         let one = [tl.lf_mix[0], tl.lf_mix[1]];
         let mut p_lf = 0f32;
         let mut f = 20.0;
@@ -581,6 +648,10 @@ struct Hand {
     sw_hz: f32,
     sw_ou: f32,
     sw_k: i64,
+    /// 这一趟比平均快多少倍、蹭得多一顿一顿（[这一趟, 上一趟]，相对这一轮的程度）。
+    sw_fast: f32,
+    sw_m: [f32; 2],
+    sw_gamma: f32,
     sw_g: [[f32; 2]; 2],
     sw_ar: f32,
     m_cur: f32,
@@ -624,6 +695,9 @@ impl Hand {
             sw_hz: s.tool.sweep_hz,
             sw_ou: 0.0,
             sw_k: 0,
+            sw_fast: 1.0,
+            sw_m: [1.0; 2],
+            sw_gamma: s.tool.sweep_gamma,
             sw_g: [[1.0; 2]; 2],
             sw_ar: 0.0,
             m_cur: s.tool.sweep_m,
@@ -775,7 +849,7 @@ impl Hand {
         let jx = (2.0 * x).min(1.6);
         // 周期、一下占多少、间隔的抖动、比"一下一下"轻多少 dB、每一下带着进出多少、包络顶有多平、蹭得一顿一顿的程度
         let (period, duty, jit, off_db, wig, gamma, m) = match self.kind {
-            0 => (1.0 / s.rate, tl.duty, 0.16, 0.0, 0.16, 0.85, 1.0),
+            0 => (1.0 / s.rate, tl.duty, 0.16, 0.0, 0.16, 0.6, 1.0),
             // 连着来回蹭 / 慢慢转：几下叠在一起，不断
             1 => (0.42, 1.8, 0.22, -2.0, 0.07, 1.0, 1.0),
             _ => (0.5, 1.9, 0.22, -4.0, 0.05, 1.0, 0.35),
@@ -831,11 +905,16 @@ impl Hand {
         // 来回蹭：快慢慢慢漂，「频率」调快时也跟着快一点；每一趟有自己的轻重（相邻两趟有相关）
         let jx = (2.0 * s.random).min(1.6);
         ou_step(&mut self.sw_ou, (-CTRL_DT / SWEEP_TAU).exp(), self.rng.normal());
-        self.sw_hz = s.tool.sweep_hz * (s.rate / 1.5).powf(0.25) * (SWEEP_SIGMA * jx * self.sw_ou).exp();
+        self.sw_hz = s.tool.sweep_hz * (s.rate / 1.5).powf(0.25) * (SWEEP_SIGMA * jx * self.sw_ou).exp() * self.sw_fast;
         self.phi += (self.sw_hz * CTRL_DT) as f64;
         self.m_cur += 0.02 * (self.m_tgt - self.m_cur);
+        self.sw_gamma = s.tool.sweep_gamma;
         if self.phi.floor() as i64 > self.sw_k {
             self.sw_k = self.phi.floor() as i64;
+            // 每一趟自己的长短（没有固定的拍子）和深浅
+            let cv = s.tool.sweep_cv * jx;
+            self.sw_fast = (cv * self.rng.normal() + 0.5 * cv * cv).exp().clamp(0.3, 2.5);
+            self.sw_m = [(1.0 + 0.35 * jx * self.rng.normal()).clamp(0.2, 1.3), self.sw_m[0]];
             let sd = s.tool.lobe_sd * jx;
             // 两只手的轻重大体一样（一起使劲），另一只手再有一点自己的出入
             self.sw_ar = 0.4 * self.sw_ar + 0.917 * self.rng.normal();
@@ -880,9 +959,10 @@ impl Hand {
         }
         // 来回蹭：这一趟的包络和轻重（晚的那只手还在上一趟时用上一趟的）
         let phi = self.phi - (self.sw_hz * self.lag[e] / FS) as f64;
-        let g = self.sw_g[who][((phi.floor() as i64) < self.sw_k) as usize];
-        let w = (PI * phi.rem_euclid(1.0) as f32).sin().powi(2).powf(SWEEP_GAMMA);
-        let m = self.m_cur;
+        let prev = ((phi.floor() as i64) < self.sw_k) as usize;
+        let g = self.sw_g[who][prev];
+        let w = (PI * phi.rem_euclid(1.0) as f32).sin().powi(2).powf(self.sw_gamma);
+        let m = (self.m_cur * self.sw_m[prev]).clamp(0.0, 1.0);
         out.drive = p.sqrt() * ((1.0 - m) + m * w) * g.powf(m);
         out.depth = (self.depth_at(t) + wig).clamp(0.0, 1.0) * depth;
         out
@@ -895,12 +975,20 @@ struct Ear {
     rng: Rng,
     rub: [Biquad; N_RUB],
     air: [Biquad; N_AIR],
+    /// 颗粒自己的高通（没有时直通）。
+    click_f: Biquad,
     comb: CanalComb,
     lf_res: Biquad,
     lf_hp: Biquad,
     lf_lp: [Biquad; 2],
     pink: [f32; 3],
     cross: [Biquad; 2],
+    /// 响的时候闷、轻的时候亮的那个高搁架，和它自己慢慢漂的那一部分。
+    tilt: Biquad,
+    ou_tilt: f32,
+    ou_color: f32,
+    /// 这一下的频率倍数（低端的转折频率每个控制块再乘上慢慢漂的那一部分）。
+    fj: f32,
     /// 起伏：摩擦声的三个时间尺度、高频、低频。
     ou: [f32; 3],
     ou_air: f32,
@@ -914,6 +1002,7 @@ struct Ear {
     comb_d: [f32; 2],
     /// 颗粒：累计到 `click_next` 就出一个。
     click_on: bool,
+    click_live: bool,
     click_acc: f32,
     click_next: f32,
     stroke: u64,
@@ -930,12 +1019,17 @@ impl Ear {
             rng,
             rub: rub_sections(&s.tool.rub, s.oct, 1.0),
             air: air_sections(&s.tool.air),
+            click_f: click_filter(s.tool),
             comb: CanalComb::new(),
             lf_res: s.lf_res,
             lf_hp: Biquad::highpass(LF_HP, BUTTER_Q),
-            lf_lp: [Biquad::lowpass(LF_LP, 0.6); 2],
+            lf_lp: [Biquad::lowpass(s.tool.lf_lp, 0.6); 2],
             pink: [0.0; 3],
             cross: [Biquad::bandpass(CROSS_FC, CROSS_Q); 2],
+            tilt: Biquad::default(),
+            ou_tilt: 0.0,
+            ou_color: 0.0,
+            fj: 1.0,
             ou: [0.0; 3],
             ou_air: 0.0,
             ou_lf: 0.0,
@@ -945,6 +1039,7 @@ impl Ear {
             lf_a: [0.0; 2],
             comb_d: [d; 2],
             click_on: false,
+            click_live: false,
             click_acc: 0.0,
             click_next,
             stroke: 0,
@@ -957,7 +1052,11 @@ impl Ear {
         for (a, b) in self.air.iter_mut().zip(air_sections(&s.tool.air).iter()) {
             a.retune(b);
         }
+        self.click_f.retune(&click_filter(s.tool));
         self.lf_res.retune(&s.lf_res);
+        for b in self.lf_lp.iter_mut() {
+            b.retune(&Biquad::lowpass(s.tool.lf_lp, 0.6));
+        }
         self.stroke = 0;
     }
 
@@ -979,18 +1078,24 @@ impl Ear {
             for b in self.rub.iter_mut() {
                 v = b.process(v);
             }
-            let rub = v * (self.rub_a[0] + (self.rub_a[1] - self.rub_a[0]) * w);
+            let rub = self.tilt.process(v) * (self.rub_a[0] + (self.rub_a[1] - self.rub_a[0]) * w);
             // 高频：一层"嘶"加上颗粒
             let mut e = s.hiss * (self.rng.unit() - 0.5) * SQRT_12;
+            let mut click = 0f32;
             if self.click_on {
                 self.click_acc += s.click_p;
                 if self.click_acc >= self.click_next {
                     self.click_acc -= self.click_next;
                     self.click_next = -self.rng.unit().max(1e-7).ln();
-                    let a = s.click_amin * self.rng.unit().max(1e-9).powf(-s.click_ik).min(CLICK_CAP);
-                    e += if self.rng.unit() < 0.5 { a } else { -a };
+                    let a = s.click_amin * self.rng.unit().max(1e-9).powf(-s.click_ik).min(s.tool.click_cap);
+                    click = if self.rng.unit() < 0.5 { a } else { -a };
                     *n_clicks += 1;
                 }
+            }
+            if self.click_live || click != 0.0 {
+                let y = self.click_f.process(click);
+                self.click_live = click != 0.0 || y.abs() > 1e-9;
+                e += y;
             }
             for b in self.air.iter_mut() {
                 e = b.process(e);
@@ -1041,6 +1146,10 @@ pub struct EarPick {
     lf_c: f32,
     lf_env_c: f32,
     lf_rel_c: f32,
+    tilt_c: f32,
+    color_c: f32,
+    /// 两只手共有的那一部分慢起伏（一起使劲、一起松）：双耳同时的时候两边的轻重大体同步。
+    ou_both: f32,
     bl: [f32; CTRL],
     br: [f32; CTRL],
     pb: Option<[Fir; 2]>,
@@ -1069,6 +1178,9 @@ impl EarPick {
             lf_c: ou_coef(LF_TAU),
             lf_env_c: ou_coef(LF_ENV_TAU),
             lf_rel_c: ou_coef(0.02),
+            tilt_c: ou_coef(TILT_TAU),
+            color_c: ou_coef(COLOR_TAU),
+            ou_both: 0.0,
             bl: [0.0; CTRL],
             br: [0.0; CTRL],
             pb: None,
@@ -1150,6 +1262,7 @@ impl EarPick {
         self.hand.advance(end, &s, !self.off, &mut self.n_strokes, &mut self.n_bouts, &mut self.n_moves);
         let tl = s.tool;
         let cap = db_to_lin(ref_lufs + LF_CAP_DB);
+        ou_step(&mut self.ou_both, self.rough_c[0], self.rng_m.normal());
         for (e, ear) in self.ears.iter_mut().enumerate() {
             (ear.rub_a[0], ear.air_a[0], ear.lf_a[0], ear.comb_d[0]) = (ear.rub_a[1], ear.air_a[1], ear.lf_a[1], ear.comb_d[1]);
             for (k, o) in ear.ou.iter_mut().enumerate() {
@@ -1157,6 +1270,8 @@ impl EarPick {
             }
             ou_step(&mut ear.ou_air, self.air_c, self.rng_m.normal());
             ou_step(&mut ear.ou_lf, self.lf_c, self.rng_m.normal());
+            ou_step(&mut ear.ou_tilt, self.tilt_c, self.rng_m.normal());
+            ou_step(&mut ear.ou_color, self.color_c, self.rng_m.normal());
             let t = self.hand.touch(end, e, s.depth);
             if t.drive <= 1e-4 {
                 (ear.rub_a[1], ear.air_a[1]) = (0.0, 0.0);
@@ -1174,17 +1289,28 @@ impl EarPick {
             }
             if t.id != ear.stroke {
                 ear.stroke = t.id;
+                ear.fj = t.fj;
                 for (a, b) in ear.rub.iter_mut().zip(rub_sections(&tl.rub, s.oct, t.fj).iter()) {
                     a.retune(b);
                 }
             }
+            // 低端的转折频率慢慢地漂
+            let color = (COLOR_SIGMA * (2.0 * s.random).min(1.6) * ear.ou_color).clamp(-COLOR_MAX, COLOR_MAX);
+            ear.rub[4].retune(&Biquad::lowpass((tl.rub.lp[0].0 * ear.fj * 2f32.powf(color)).clamp(80.0, 8000.0), tl.rub.lp[0].1));
             let (mut g, mut var) = (0f32, 0f32);
             for k in 0..3 {
-                g += tl.rough[k] * ear.ou[k];
+                // 最慢的那一层大半是两只手共有的
+                let o = if k == 0 { 0.8 * self.ou_both + 0.6 * ear.ou[0] } else { ear.ou[k] };
+                g += tl.rough[k] * o;
                 var += tl.rough[k] * tl.rough[k];
             }
+            // 手上的劲有个上限
             let d = t.drive * (g - var).exp();
+            let d = d / (1.0 + (d / D_SAT).powi(2)).sqrt();
             let was_silent = !ear.live();
+            // 响的时候闷、轻的时候亮，再加一点慢慢漂的出入
+            let tilt = (-TILT_PER_DB * 20.0 * (d / D_REF).max(1e-3).log10() + TILT_SIGMA * (2.0 * s.random).min(1.6) * ear.ou_tilt).clamp(-TILT_MAX, TILT_MAX);
+            ear.tilt.retune(&shelf(TILT_FC, tilt, true));
             ear.rub_a[1] = s.rub_gain * d;
             // 高频只跟着摩擦声的 air_exp 次方走；一般力度（D_REF）下两路的比例就是实录的中位谱
             ear.air_a[1] = s.air_gain * D_REF * (d / D_REF).powf(tl.air_exp) * (AIR_SIGMA * ear.ou_air - AIR_SIGMA * AIR_SIGMA).exp();
@@ -1370,7 +1496,7 @@ pub mod tests {
         };
         assert!(corr(&l, &r).abs() < 0.05, "两耳波形的相关 {:.3}", corr(&l, &r));
         let env = |x: &[f32]| x.chunks(2400).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt()).collect::<Vec<f32>>();
-        assert!(corr(&env(&l), &env(&r)) > 0.5, "两耳包络的相关 {:.2}", corr(&env(&l), &env(&r)));
+        assert!(corr(&env(&l), &env(&r)) > 0.3, "两耳包络的相关 {:.2}", corr(&env(&l), &env(&r)));
     }
 
     /// 工具之间确实不一样；耳内低频、颗粒、明暗、深浅各管各的。

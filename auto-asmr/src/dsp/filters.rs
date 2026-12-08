@@ -107,6 +107,11 @@ impl Biquad {
         y
     }
 
+    /// 整体乘一个增益（只动分子的系数）。
+    pub fn scale(&mut self, g: f32) {
+        (self.b0, self.b1, self.b2) = (self.b0 * g, self.b1 * g, self.b2 * g);
+    }
+
     /// 换成 `b` 的系数，保留自己的状态（参数慢慢变化时每个控制块调一次，不会咔嗒）。
     pub fn retune(&mut self, b: &Biquad) {
         (self.b0, self.b1, self.b2, self.a1, self.a2) = (b.b0, b.b1, b.b2, b.a1, b.a2);
