@@ -183,7 +183,7 @@ pub extern "C" fn asmr_set_style(style: c_int) -> c_int {
 }
 
 /// 按钮：`style_ear` / `style_ku100` / `style_earclean` / `style_breath` / `style_music` / `reset` / `bg_rain_night` / `bg_off` /
-/// `blow_pillow` / `blow_pant` / `blow_ear` / `blow_off`。返回 0 = 成功。
+/// `blow_pillow` / `blow_pant` / `blow_ear` / `blow_off` / `pick_swab` / `pick_scoop` / `pick_finger` / `pick_puff` / `pick_off`。返回 0 = 成功。
 ///
 /// # Safety
 /// `name` 是 NUL 结尾的 UTF-8 字符串。
@@ -1181,6 +1181,51 @@ mod tests {
         let (l, rr): (Vec<f32>, Vec<f32>) = buf.chunks(2).map(|x| (x[0], x[1])).unzip();
         let e = |a: &[f32]| 10.0 * (a.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / a.len() as f64).max(1e-30).log10();
         assert!(e(&rr) > -50.0 && e(&rr) - e(&l) > 15.0, "右耳 {:.1} dB，左耳 {:.1} dB", e(&rr), e(&l));
+        rain::set_wanted(false);
+        let mut alive = true;
+        for _ in 0..200 {
+            let mut c = vec![0f32; 960 * 2];
+            alive = r.render(&mut c);
+            if !alive {
+                break;
+            }
+        }
+        assert!(!alive, "关掉后应当淡完停下");
+        update_params(|p| {
+            *p = Params::default();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// 单独输出的那条流里也有自动掏耳（没开雨声、呼吸音时只有它）：在一只耳朵里，关掉后淡出、停下；
+    /// 网页声音的配置里没有它，网页没有声音时处理器输出静音。
+    #[test]
+    fn standalone_stream_carries_the_ear_cleaning_and_web_audio_never_gets_it() {
+        let _g = settings::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        settings::provide_repo_data();
+        update_params(|p| {
+            *p = Params { pick_side: 100.0, pick_rest: 0.0, ..Params::default().pick_swab() };
+            Ok(())
+        })
+        .unwrap();
+        assert!(current_cfg().derived.pick.is_none(), "网页声音的配置里不该有自动掏耳");
+        assert!(settings::full_cfg().derived.pick.is_some());
+        let mut web = Processor::new(48_000);
+        let mut buf = vec![0f32; 2 * 48_000 * 2];
+        for c in buf.chunks_mut(2 * 960) {
+            c.fill(0.0);
+            web.process(c);
+        }
+        assert!(buf.iter().fold(0f32, |m, v| m.max(v.abs())) < 1e-4, "网页没有声音时不该有掏耳声");
+        let mut r = rain::RainOut::new();
+        let mut buf = vec![0f32; 48_000 * 2 * 12];
+        for c in buf.chunks_mut(4360 * 2) {
+            assert!(r.render(c));
+        }
+        let (l, rr): (Vec<f32>, Vec<f32>) = buf.chunks(2).map(|x| (x[0], x[1])).unzip();
+        let e = |a: &[f32]| 10.0 * (a.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / a.len() as f64).max(1e-30).log10();
+        assert!(e(&rr) > -50.0 && e(&rr) - e(&l) > 30.0, "右耳 {:.1} dB，左耳 {:.1} dB", e(&rr), e(&l));
         rain::set_wanted(false);
         let mut alive = true;
         for _ in 0..200 {

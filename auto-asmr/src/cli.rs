@@ -1,9 +1,9 @@
 //! 命令行：不带参数启动图形界面；`convert` 转换文件；`align` 看几段音频怎么对齐；`bg` 只生成背景音（雨声）；
-//! `breath` 只生成呼吸音；`devices` 列出音频设备；`bench` 测处理速度。
+//! `breath` 只生成呼吸音；`earpick` 只生成自动掏耳的声音；`devices` 列出音频设备；`bench` 测处理速度。
 
 use crate::dsp::engine::{Engine, EngineConfig, PostMode};
 use crate::dsp::mix::{self, Voice, MAX_VOICES, PRESETS};
-use crate::dsp::params::{BlowTimbre, MotionMode, Params, Playback, Via};
+use crate::dsp::params::{BlowTimbre, MotionMode, Params, PickTool, Playback, Via};
 use crate::dsp::tables::tables;
 use crate::dsp::{FS, FS_USIZE, R_MAX, R_MIN};
 use crate::offline::{convert, convert_mix, default_mix_output, default_output, Channel, ConvertOptions, Duo, MixInput, MixOptions};
@@ -22,6 +22,8 @@ pub const HELP: &str = "auto-asmr —— KU100 双耳 ASMR 空间化（纯 CPU�
   auto-asmr bg -o <文件> [--duration 秒] [--lufs L] [背景音选项]   只生成背景音（雨声），按 --lufs（默认 −20）定响度
   auto-asmr breath -o <文件> [--duration 秒] [--lufs L] [呼吸音选项]   只生成呼吸音（耳边呼吸 / 吹气）：和转换时加在人声旁边的
                                      一样响，--lufs 是人声的目标响度（默认 −16）；默认枕边呼吸预设
+  auto-asmr earpick -o <文件> [--duration 秒] [--lufs L] [自动掏耳选项]   只生成自动掏耳的声音：和转换时加在人声旁边的
+                                     一样响，--lufs 是人声的目标响度（默认 −16）；默认棉签预设
   auto-asmr devices                  列出本机的音频输入 / 输出设备
   auto-asmr bench                    测试处理速度
 
@@ -97,6 +99,25 @@ convert 的选项（括号里是默认值）：
   --blow-dist <厘米>      离耳距离：0.8–15，越近两耳差别越大、气流越足（2）
   --blow-move <次/分>     移动频率：平均每分钟换几次耳朵（不定时，在两口气之间换），0 = 不换（1）
   --blow-side <−100–100>  左右：−100 只在左耳、0 两边一样、100 只在右耳，中间的值偏向那一边（0）
+ 自动掏耳（实时生成的掏耳朵声，不用录音素材；人声不受影响，没有人声的地方也在。和 --style earclean 不是一回事：
+ 那个处理的是已经录好的摩擦声）
+  --pick swab|scoop|finger|puff|off   四个预设：swab = 棉签掏耳（每分钟 90 下，进进出出，带耳道共鸣和隆隆的耳内低频，
+                          一次掏一只耳朵、平均一分钟换一次边）；scoop = 挖耳勺（一下一下地刮，颗粒多而脆，每刮一下一个闷响）；
+                          finger = 手指揉耳（两只耳朵一起，很暗、很连续）；puff = 绒毛棒（柔而匀，几乎没有颗粒）。
+                          摩擦声都比人声低 12 dB；后面写的自动掏耳选项再覆盖它
+  --pick-level <0–100>    音量（0 = 关）：1–100 对应摩擦声比人声的目标响度低 40 … 0 dB（预设 70 = 低 12 dB）；耳内低频在它之上
+  --pick-tool swab|scoop|finger|puff|brush   工具：swab = 棉签；scoop = 挖耳勺——这两种各按一段 KU100 实录标定；
+                          finger = 手指；puff = 绒毛棒（梵天）；brush = 毛刷——这三种按另一段实录里的三种声音标定（swab）
+  --pick-rate <下/分>     频率：一下一下掏的时候一分钟几下（20–300）；实录是每秒 1–2 下，快速来回的那几轮约是它的 3 倍（90）
+  --pick-rest <0–100>     停顿：掏一轮之后停多久；0 = 几乎不停，50 ≈ 参考实录，100 = 掏几下歇四五秒（50）
+  --pick-depth <0–100>    深浅：最深伸到哪；0 = 只在耳道口，90 ≈ 参考实录，100 = 再深一点（90）
+  --pick-lows <0–100>     耳内低频：那只耳朵里的隆隆声 / 闷响，0 = 没有，50 = 和实录一样，每格 0.3 dB（50）
+  --pick-grain <0–100>    颗粒：一颗一颗的「咔嗒」有多少，0 = 没有，50 = 和实录一样，100 = 约两倍半那么密（50）
+  --pick-tone <0–100>     明暗：50 = 这种工具本来的样子，往 0 更闷，往 100 更亮（50）
+  --pick-random <0–100>   不规则：每一下的快慢、轻重、停顿、进出、换耳的时机有多随机；0 = 像节拍器，50 ≈ 参考实录（50）
+  --pick-move <次/分>     换耳频率：平均每分钟换几次耳朵（不定时，在两轮之间换），0 = 不换（1）
+  --pick-side <−100–100>  左右：−100 只掏左耳、0 两边一样、100 只掏右耳，中间的值偏向那一边（0）
+  --pick-both <0–100>     双耳同时：两只耳朵一起掏的机会（每次换的时候定），0 = 一次只掏一只，100 = 一直两只一起（0）
  贴耳感
   --dist <米>             贴耳时嘴到头中心的距离（0.105，即离耳约 1.7 cm）
   --isolation <dB>        远耳额外压低（32）      --presence <dB>     近耳临场感（3）
@@ -184,6 +205,30 @@ fn parse_blow_timbre(v: Option<&String>) -> Result<BlowTimbre, String> {
     }
 }
 
+/// `--pick` 的预设：swab（棉签掏耳）、scoop（挖耳勺）、finger（手指揉耳）、puff（绒毛棒）或 off。
+fn parse_pick_preset(p: Params, v: Option<&str>) -> Result<Params, String> {
+    match v {
+        Some("swab") | Some("棉签") | Some("棉签掏耳") => Ok(p.pick_swab()),
+        Some("scoop") | Some("挖耳勺") => Ok(p.pick_scoop()),
+        Some("finger") | Some("手指") | Some("手指揉耳") => Ok(p.pick_finger()),
+        Some("puff") | Some("绒毛棒") | Some("梵天") => Ok(p.pick_puff()),
+        Some("off") | Some("关") => Ok(Params { pick_level: 0.0, ..p }),
+        _ => Err("--pick 只能是 swab、scoop、finger、puff 或 off".into()),
+    }
+}
+
+/// `--pick-tool` 的取值。
+fn parse_pick_tool(v: Option<&String>) -> Result<PickTool, String> {
+    match v.map(|s| s.to_lowercase()).as_deref() {
+        Some("swab" | "棉签") => Ok(PickTool::Swab),
+        Some("scoop" | "pick" | "挖耳勺") => Ok(PickTool::Scoop),
+        Some("finger" | "手指") => Ok(PickTool::Finger),
+        Some("puff" | "绒毛棒" | "梵天") => Ok(PickTool::Puff),
+        Some("brush" | "毛刷") => Ok(PickTool::Brush),
+        _ => Err("--pick-tool 只能是 swab、scoop、finger、puff 或 brush".into()),
+    }
+}
+
 fn parse_on_off(value: Option<&String>, name: &str) -> Result<bool, String> {
     match value.map(String::as_str) {
         Some("on") => Ok(true),
@@ -206,17 +251,32 @@ fn realtime_breath_options(p: &mut Params, args: &[String]) -> Result<(), String
     Ok(())
 }
 
-/// 背景音和呼吸音的选项（convert、bg、breath 共用）；是这两组里的选项时返回 true。
+/// 背景音、呼吸音、自动掏耳的选项（convert、bg、breath、earpick 共用）；是这三组里的选项时返回 true。
 fn parse_bg_option(p: &mut Params, name: &str, it: &mut std::iter::Peekable<std::slice::Iter<String>>) -> Result<bool, String> {
     if name == "--blow-timbre" {
         p.blow_timbre = parse_blow_timbre(it.next())?;
         return Ok(true);
     }
+    if name == "--pick-tool" {
+        p.pick_tool = parse_pick_tool(it.next())?;
+        return Ok(true);
+    }
     let mut f = |lo: f32, hi: f32| parse_f(it.next(), name).map(|v| v.clamp(lo, hi));
     match name {
-        "--bg" | "--blow" => {
+        "--bg" | "--blow" | "--pick" => {
             it.next();
         }
+        "--pick-level" => p.pick_level = f(0.0, 100.0)?,
+        "--pick-rate" => p.pick_rate = f(20.0, 300.0)?,
+        "--pick-rest" => p.pick_rest = f(0.0, 100.0)?,
+        "--pick-depth" => p.pick_depth = f(0.0, 100.0)?,
+        "--pick-lows" => p.pick_lows = f(0.0, 100.0)?,
+        "--pick-grain" => p.pick_grain = f(0.0, 100.0)?,
+        "--pick-tone" => p.pick_tone = f(0.0, 100.0)?,
+        "--pick-random" => p.pick_random = f(0.0, 100.0)?,
+        "--pick-move" => p.pick_move = f(0.0, 12.0)?,
+        "--pick-side" => p.pick_side = f(-100.0, 100.0)?,
+        "--pick-both" => p.pick_both = f(0.0, 100.0)?,
         "--blow-level" => p.blow_level = f(0.0, 100.0)?,
         "--blow-rate" => p.blow_rate = f(3.0, 30.0)?,
         "--blow-air" => p.blow_air = f(0.0, 100.0)?,
@@ -317,16 +377,21 @@ fn run_bg(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `breath`：只生成呼吸音，写成双耳 WAV。默认枕边呼吸预设；响度和转换时加在人声旁边的一样
-/// （`--lufs` 是人声的目标响度，默认 −16），开头 1 秒淡入、结尾 2 秒淡出。
-fn run_breath(args: &[String]) -> Result<(), String> {
+/// `breath` / `earpick`：只生成呼吸音 / 自动掏耳的声音，写成双耳 WAV。默认枕边呼吸 / 棉签预设；响度和转换时加在人声
+/// 旁边的一样（`--lufs` 是人声的目标响度，默认 −16），开头 1 秒淡入、结尾 2 秒淡出。
+fn run_generator(args: &[String], pick: bool) -> Result<(), String> {
     use crate::dsp::breath::Breath;
     use crate::dsp::dynamics::{Limiter, LoudnessMeter};
-    let mut p = Params::default().blow_pillow();
+    use crate::dsp::earpick::EarPick;
+    let cmd = if pick { "earpick" } else { "breath" };
+    let mut p = if pick { Params::default().pick_swab() } else { Params::default().blow_pillow() };
     if let Some(i) = args.iter().position(|a| a == "--blow") {
         p = parse_blow_preset(p, args.get(i + 1).map(|s| s.as_str()))?;
     }
-    let (mut out, mut secs, mut lufs, mut bits) = (PathBuf::from("breath.wav"), 60.0f32, -16.0f32, 24u16);
+    if let Some(i) = args.iter().position(|a| a == "--pick") {
+        p = parse_pick_preset(p, args.get(i + 1).map(|s| s.as_str()))?;
+    }
+    let (mut out, mut secs, mut lufs, mut bits) = (PathBuf::from(format!("{cmd}.wav")), 60.0f32, -16.0f32, 24u16);
     let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
         let name = a.as_str();
@@ -343,16 +408,25 @@ fn run_breath(args: &[String]) -> Result<(), String> {
                 p.playback = match it.next().map(|s| s.to_lowercase()).as_deref() {
                     Some("native" | "none" | "ku100") => Playback::Native,
                     Some("diffuse" | "df") => Playback::Diffuse,
-                    _ => return Err("breath 的 --headphone 只能是 diffuse 或 native".into()),
+                    _ => return Err(format!("{cmd} 的 --headphone 只能是 diffuse 或 native")),
                 }
             }
-            _ => return Err(format!("breath 不认识的选项 {name}")),
+            _ => return Err(format!("{cmd} 不认识的选项 {name}")),
         }
     }
     let cfg = EngineConfig::new(p.clone(), None);
-    let setup = cfg.derived.breath.clone().ok_or("呼吸音是关着的（--blow off 或 --blow-level 0）")?;
-    let mut breath = Breath::new(setup, p.seed, cfg.derived.playback.as_ref());
-    breath.prime_gain(lufs);
+    let (mut breath, mut ear) = (None, None);
+    if pick {
+        let setup = cfg.derived.pick.clone().ok_or("自动掏耳是关着的（--pick off 或 --pick-level 0）")?;
+        let mut k = EarPick::new(setup, p.seed, cfg.derived.playback.as_ref());
+        k.prime_gain(lufs);
+        ear = Some(k);
+    } else {
+        let setup = cfg.derived.breath.clone().ok_or("呼吸音是关着的（--blow off 或 --blow-level 0）")?;
+        let mut b = Breath::new(setup, p.seed, cfg.derived.playback.as_ref());
+        b.prime_gain(lufs);
+        breath = Some(b);
+    }
     let n = (secs * FS) as usize;
     let spec = hound::WavSpec { channels: 2, sample_rate: FS_USIZE as u32, bits_per_sample: bits, sample_format: hound::SampleFormat::Int };
     let mut wav = hound::WavWriter::create(&out, spec).map_err(|e| format!("无法写入 {}：{e}", out.display()))?;
@@ -369,7 +443,12 @@ fn run_breath(args: &[String]) -> Result<(), String> {
         let m = 4096.min(n + ld - i);
         l[..m].fill(0.0);
         r[..m].fill(0.0);
-        breath.render_add(lufs, &mut l[..m], &mut r[..m]);
+        if let Some(b) = &mut breath {
+            b.render_add(lufs, &mut l[..m], &mut r[..m]);
+        }
+        if let Some(k) = &mut ear {
+            k.render_add(lufs, &mut l[..m], &mut r[..m]);
+        }
         for k in 0..m {
             let j = i + k;
             let a = if j < fi { 0.5 - 0.5 * (std::f32::consts::PI * j as f32 / fi as f32).cos() } else { 1.0 };
@@ -385,16 +464,15 @@ fn run_breath(args: &[String]) -> Result<(), String> {
         i += m;
     }
     wav.finalize().map_err(|e| e.to_string())?;
-    println!("{}", crate::dsp::breath::describe(&p, false));
-    println!(
-        "完成：{}  ({secs:.1} s，{:.1} LUFS；呼吸 {} 轮，换耳 {} 次，叹气 {} 次；生成用时 {:.2} s)",
-        out.display(),
-        meter.integrated(),
-        breath.n_breaths,
-        breath.n_moves,
-        breath.n_sighs,
-        t0.elapsed().as_secs_f64()
-    );
+    let (lufs_out, took) = (meter.integrated(), t0.elapsed().as_secs_f64());
+    if let Some(b) = &breath {
+        println!("{}", crate::dsp::breath::describe(&p, false));
+        println!("完成：{}  ({secs:.1} s，{lufs_out:.1} LUFS；呼吸 {} 轮，换耳 {} 次，叹气 {} 次；生成用时 {took:.2} s)", out.display(), b.n_breaths, b.n_moves, b.n_sighs);
+    }
+    if let Some(k) = &ear {
+        println!("{}", crate::dsp::earpick::describe(&p, false));
+        println!("完成：{}  ({secs:.1} s，{lufs_out:.1} LUFS；掏了 {} 轮共 {} 下，换耳 {} 次，颗粒 {} 个；生成用时 {took:.2} s)", out.display(), k.n_bouts, k.n_strokes, k.n_moves, k.n_clicks);
+    }
     Ok(())
 }
 
@@ -454,7 +532,7 @@ pub fn run(args: Vec<String>) -> i32 {
                 2
             }
         },
-        "breath" => match run_breath(&args[1..]) {
+        "breath" | "earpick" => match run_generator(&args[1..], args[0] == "earpick") {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("错误：{e}");
@@ -566,9 +644,12 @@ fn run_convert(args: &[String]) -> Result<(), String> {
     if let Some(i) = args.iter().position(|a| a == "--bg") {
         p = parse_bg_preset(p, args.get(i + 1).map(|s| s.as_str()))?;
     }
-    // 呼吸音的预设同理
+    // 呼吸音、自动掏耳的预设同理
     if let Some(i) = args.iter().position(|a| a == "--blow") {
         p = parse_blow_preset(p, args.get(i + 1).map(|s| s.as_str()))?;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--pick") {
+        p = parse_pick_preset(p, args.get(i + 1).map(|s| s.as_str()))?;
     }
     let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
@@ -1009,7 +1090,7 @@ fn run_convert(args: &[String]) -> Result<(), String> {
 /// 打印走位统计；可以模拟小音量麦克风（--gain）、底噪（--noise）、说得少（--sparse）、开头静音（--lead）。
 ///   auto-asmr rt-sim <音频> [--duration 秒] [--gain dB] [--noise dBFS] [--sparse 说秒/停秒] [--lead 秒]
 ///                    [--style ku100] [--mode …] [--pause-motion x] [--denoise [dB]] [--no-level]
-///                    [--bg rain-night] [--blow pillow|pant|ear]
+///                    [--bg rain-night] [--blow pillow|pant|ear] [--pick swab|scoop|finger|puff]
 ///                    [--manual "秒:方位角,距离,高度;…;秒:auto"] [-o 输出.wav]
 fn run_rt_sim(args: &[String]) -> Result<(), String> {
     let (mut p, _) = style_from_args(args)?;
@@ -1022,6 +1103,9 @@ fn run_rt_sim(args: &[String]) -> Result<(), String> {
     }
     if let Some(v) = get("--blow") {
         p = parse_blow_preset(p, Some(v.as_str()))?;
+    }
+    if let Some(v) = get("--pick") {
+        p = parse_pick_preset(p, Some(v.as_str()))?;
     }
     let input = PathBuf::from(args.first().ok_or("缺少输入文件")?);
     let mut opts = ConvertOptions::new(input);

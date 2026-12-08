@@ -1204,6 +1204,241 @@
    ]
   },
   {
+   "id": "pick",
+   "title": "自动掏耳",
+   "title_en": "Auto ear cleaning",
+   "title_fmt": "pick_title",
+   "open_if": {
+    "key": "pick_level",
+    "gt": 0
+   },
+   "actions": [
+    {
+     "action": "pick_swab",
+     "label": "棉签掏耳",
+     "label_en": "Cotton swab",
+     "tip": "照一段 KU100 棉签掏耳实录：棉签在耳道里来回蹭，进进出出，带耳道共鸣和隆隆的耳内低频；一次掏一只耳朵，平均一分钟换一次边；摩擦声比人声低 12 dB。只改自动掏耳这几项",
+     "tip_en": "After a KU100 cotton-swab recording: the swab rubs back and forth in the ear canal, moving in and out, with the canal resonance and a low rumble inside the ear; one ear at a time, changing sides about once a minute; 12 dB below the voice. Only changes the ear-cleaning settings"
+    },
+    {
+     "action": "pick_scoop",
+     "label": "挖耳勺",
+     "label_en": "Ear pick",
+     "tip": "照同一段实录的后半：挖耳勺一下一下地刮（每分钟约 100 下），颗粒多而脆，每刮一下耳朵里一个闷响。只改自动掏耳这几项",
+     "tip_en": "After the second half of the same recording: an ear pick scraping stroke by stroke (about 100 a minute), crisp and grainy, each scrape with a dull thump inside the ear. Only changes the ear-cleaning settings"
+    },
+    {
+     "action": "pick_finger",
+     "label": "手指揉耳",
+     "label_en": "Fingers",
+     "tip": "照另一段 KU100 实录：两只手的手指堵着两只耳朵一起揉，很暗、很连续，停顿少。只改自动掏耳这几项",
+     "tip_en": "After another KU100 recording: fingers plugging and rubbing both ears at once, very dark and continuous, with few pauses. Only changes the ear-cleaning settings"
+    },
+    {
+     "action": "pick_puff",
+     "label": "绒毛棒",
+     "label_en": "Down puff",
+     "tip": "柔而匀的绒毛棒（梵天）慢慢地转，几乎没有颗粒，每分钟约 60 下，平均一分钟换两次边。只改自动掏耳这几项",
+     "tip_en": "A soft, even down puff turning slowly, with almost no grain, about 60 strokes a minute, changing sides about twice a minute. Only changes the ear-cleaning settings"
+    },
+    {
+     "action": "pick_off",
+     "label": "关",
+     "label_en": "Off",
+     "show_if": {
+      "key": "pick_level",
+      "gt": 0
+     }
+    }
+   ],
+   "items": [
+    {
+     "type": "note",
+     "text": "实时生成，不是录音；人声不受影响，没有人声时也在。和风格里的「掏耳」不是一回事（那个是处理已经录好的摩擦声）",
+     "text_en": "Generated live, not a recording; the voice is untouched and it continues when nobody speaks. Not the same as the Ear cleaning style (that one processes rubbing sounds you have already recorded)"
+    },
+    {
+     "type": "choice",
+     "key": "pick_tool",
+     "style": "chips",
+     "label": "工具",
+     "label_en": "Tool",
+     "tip": "摩擦声的音色、颗粒的多少、耳内低频的样子和常用的手法。棉签、挖耳勺各按一段 KU100 实录标定；手指、绒毛棒、毛刷按另一段实录里的三种声音标定",
+     "tip_en": "The timbre of the rubbing, how grainy it is, what the in-ear lows are like and the usual gestures. Cotton swab and Ear pick are each calibrated on a KU100 recording; Finger, Down puff and Brush on three kinds of sound in another recording",
+     "options": [
+      {
+       "value": "Swab",
+       "label": "棉签",
+       "label_en": "Cotton swab"
+      },
+      {
+       "value": "Scoop",
+       "label": "挖耳勺",
+       "label_en": "Ear pick"
+      },
+      {
+       "value": "Finger",
+       "label": "手指",
+       "label_en": "Finger"
+      },
+      {
+       "value": "Puff",
+       "label": "绒毛棒",
+       "label_en": "Down puff"
+      },
+      {
+       "value": "Brush",
+       "label": "毛刷",
+       "label_en": "Brush"
+      }
+     ]
+    },
+    {
+     "type": "slider",
+     "key": "pick_level",
+     "label": "音量",
+     "label_en": "Volume",
+     "tip": "摩擦声比人声的目标响度低多少：1 = 低 40 dB，100 = 一样响；0 = 关闭。耳内低频在它之上，按「耳内低频」定比例；太响时自动收住",
+     "tip_en": "How far below the voice's target loudness the rubbing sits: 1 = 40 dB below, 100 = as loud; 0 = off. The in-ear lows sit on top of it in the proportion set by In-ear lows, and are held back when they would get too loud",
+     "min": 0.0,
+     "max": 100.0,
+     "decimals": 0,
+     "step": 1.0,
+     "fmt": "bg_level"
+    },
+    {
+     "type": "slider",
+     "key": "pick_rate",
+     "label": "频率",
+     "label_en": "Strokes per minute",
+     "tip": "一下一下掏的时候一分钟几下（一次来回算一下）。实录是每秒 1–2 下；每一下里面还带着更快的来回蹭，调快时也跟着快一点",
+     "tip_en": "Strokes per minute when cleaning stroke by stroke (one back-and-forth = one stroke). The recordings run at 1–2 a second; each stroke also carries a faster rubbing inside it, which speeds up a little with this",
+     "min": 20.0,
+     "max": 300.0,
+     "decimals": 0,
+     "unit": "下/分",
+     "unit_en": "/min"
+    },
+    {
+     "type": "slider",
+     "key": "pick_rest",
+     "label": "停顿",
+     "label_en": "Pauses",
+     "tip": "掏一轮（几秒钟）之后停多久：0 = 几乎不停，50 ≈ 实录（半秒上下，偶尔久一点），100 = 掏几下歇四五秒",
+     "tip_en": "How long it rests after each bout (a few seconds of cleaning): 0 = hardly at all, 50 ≈ the recordings (around half a second, now and then longer), 100 = a few strokes, then four or five seconds of rest",
+     "min": 0.0,
+     "max": 100.0,
+     "decimals": 0,
+     "step": 1.0,
+     "fmt": "plain"
+    },
+    {
+     "type": "slider",
+     "key": "pick_depth",
+     "label": "深浅",
+     "label_en": "Depth",
+     "tip": "最深伸到哪：0 = 只在耳道口（共鸣约 3 kHz），90 ≈ 实录（最里面约 11 kHz），100 = 再深一点。工具慢慢地进、在里面停一会儿、再退出来，共鸣跟着滑",
+     "tip_en": "How deep it goes at most: 0 = only at the canal entrance (resonance around 3 kHz), 90 ≈ the recordings (about 11 kHz at the deepest), 100 = a little deeper. The tool moves in slowly, stays a while and comes back out, and the resonance slides with it",
+     "min": 0.0,
+     "max": 100.0,
+     "decimals": 0,
+     "step": 1.0,
+     "fmt": "plain"
+    },
+    {
+     "type": "slider",
+     "key": "pick_lows",
+     "label": "耳内低频",
+     "label_en": "In-ear lows",
+     "tip": "工具在耳道里动的时候那只耳朵里的低频：棉签是连续的隆隆声，挖耳勺是每刮一下一个闷响。0 = 没有，50 = 和这种工具的实录一样，每格 0.3 dB。要耳机放得出低频才听得到",
+     "tip_en": "The low frequencies inside the ear while the tool moves in the canal: a continuous rumble for the swab, a dull thump per scrape for the ear pick. 0 = none, 50 = like the recording behind this tool, 0.3 dB per step. Needs headphones that can reproduce low bass",
+     "min": 0.0,
+     "max": 100.0,
+     "decimals": 0,
+     "step": 1.0,
+     "fmt": "pick_lows"
+    },
+    {
+     "type": "slider",
+     "key": "pick_grain",
+     "label": "颗粒",
+     "label_en": "Grain",
+     "tip": "一颗一颗细小的「咔嗒」有多少：0 = 没有（只剩柔和的摩擦声），50 = 和实录一样，100 = 约两倍半那么密",
+     "tip_en": "How many tiny clicks there are: 0 = none (only the soft rubbing remains), 50 = like the recordings, 100 = about two and a half times as dense",
+     "min": 0.0,
+     "max": 100.0,
+     "decimals": 0,
+     "step": 1.0,
+     "fmt": "zero_none"
+    },
+    {
+     "type": "slider",
+     "key": "pick_tone",
+     "label": "明暗",
+     "label_en": "Tone",
+     "tip": "50 = 这种工具本来的样子；往 0 更闷，往 100 更亮、更「沙」",
+     "tip_en": "50 = the tool as it is; towards 0 darker, towards 100 brighter and more rustling",
+     "min": 0.0,
+     "max": 100.0,
+     "decimals": 0,
+     "step": 1.0,
+     "fmt": "plain"
+    },
+    {
+     "type": "slider",
+     "key": "pick_random",
+     "label": "不规则",
+     "label_en": "Irregularity",
+     "tip": "每一下的快慢、轻重、停顿、进出、换耳朵的时机有多随机：0 = 像节拍器，50 ≈ 实录",
+     "tip_en": "How random each stroke's speed and weight, the pauses, the in-and-out and the ear changes are: 0 = like a metronome, 50 ≈ the recordings",
+     "min": 0.0,
+     "max": 100.0,
+     "decimals": 0,
+     "step": 1.0,
+     "fmt": "zero_regular"
+    },
+    {
+     "type": "slider",
+     "key": "pick_move",
+     "label": "换耳频率",
+     "label_en": "Ear changes per minute",
+     "tip": "平均每分钟换几次耳朵：不定时，掏完一轮把工具拿出来、到另一只耳朵再伸进去；0 = 不换",
+     "tip_en": "Ear changes per minute on average: at irregular moments, after a bout the tool is taken out and goes into the other ear; 0 = never",
+     "min": 0.0,
+     "max": 12.0,
+     "decimals": 1,
+     "unit": "次/分",
+     "unit_en": "/min"
+    },
+    {
+     "type": "slider",
+     "key": "pick_side",
+     "label": "左右",
+     "label_en": "Left / right",
+     "tip": "掏哪只耳朵：−100 = 只掏左耳，0 = 两边一样，100 = 只掏右耳；中间的值 = 偏向那一边、待得久一些",
+     "tip_en": "Which ear: −100 = left only, 0 = both equally, 100 = right only; values in between lean to that side and stay there longer",
+     "min": -100.0,
+     "max": 100.0,
+     "decimals": 0,
+     "step": 1.0,
+     "fmt": "pan"
+    },
+    {
+     "type": "slider",
+     "key": "pick_both",
+     "label": "双耳同时",
+     "label_en": "Both ears at once",
+     "tip": "两只耳朵一起掏的机会有多大（每次换的时候定）：0 = 一次只掏一只，100 = 一直两只一起。两只手的节奏一样，两边的声音各是各的",
+     "tip_en": "How likely both ears are cleaned together (decided at each change): 0 = always one ear at a time, 100 = always both. The two hands keep the same rhythm; each ear gets its own sound",
+     "min": 0.0,
+     "max": 100.0,
+     "decimals": 0,
+     "step": 1.0,
+     "fmt": "zero_none"
+    }
+   ]
+  },
+  {
    "id": "sway",
    "title": "忽远忽近",
    "title_en": "Near / far sway",

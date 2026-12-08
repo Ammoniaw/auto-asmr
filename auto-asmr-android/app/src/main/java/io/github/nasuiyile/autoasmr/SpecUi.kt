@@ -50,6 +50,7 @@ object SpecUi {
             if (i >= 90) f("%.0f · %.0f 分钟 · %.1f km", v, i / 60, d) else f("%.0f · %.0f s · %.1f km", v, i, d)
         }
         "blow_air" -> if (v < 0.5) "0 无" else f("%.0f · %+.0f dB", v, 0.4 * (v - 75))
+        "pick_lows" -> if (v < 0.5) "0 无" else f("%.0f · %+.0f dB", v, 0.3 * (v - 50))
         "zero_none" -> if (v < 0.5) "0 无" else f("%.0f", v)
         "zero_regular" -> if (v < 0.5) "0 规律" else f("%.0f", v)
         "plain" -> f("%.0f", v)
@@ -66,12 +67,13 @@ object SpecUi {
         }
     }
 
-    /** 分组标题（背景音、呼吸音的标题带上「比人声低多少 dB」）。 */
+    /** 分组标题（背景音、呼吸音、自动掏耳的标题带上「比人声低多少 dB」）。 */
     fun groupTitle(g: JSONObject, p: JSONObject): String {
         val t = str(g, "title")
         val key = when (g.optString("title_fmt")) {
             "bg_title" -> "bg_level"
             "blow_title" -> "blow_level"
+            "pick_title" -> "pick_level"
             else -> return t
         }
         val lvl = p.optDouble(key, 0.0)

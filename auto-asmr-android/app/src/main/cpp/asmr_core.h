@@ -22,7 +22,7 @@ int asmr_get_params_ron(char *buf, size_t cap);
 // 风格：0 = 贴耳加强，1 = KU100 实录，2 = 掏耳，3 = 呼吸音，4 = 听歌
 int asmr_set_style(int style);
 int asmr_last_error(char *buf, size_t cap);
-// 按钮：style_ear / style_ku100 / style_earclean / style_breath / style_music / reset / bg_rain_night / bg_off / blow_pillow / blow_pant / blow_ear / blow_off
+// 按钮：style_ear / style_ku100 / style_earclean / style_breath / style_music / reset / bg_rain_night / bg_off / blow_pillow / blow_pant / blow_ear / blow_off / pick_swab / pick_scoop / pick_finger / pick_puff / pick_off
 int asmr_action(const char *name);
 // 改一个参数（字段名或虚拟字段，值是 JSON）；读全部参数（JSON）
 int asmr_set_field(const char *key, const char *value_json);

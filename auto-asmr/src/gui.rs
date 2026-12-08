@@ -527,6 +527,16 @@ impl App {
                     _ => q.blow_pillow(),
                 };
             }
+            // AUTO_ASMR_SHOT_PICK=swab|scoop|finger|puff：自动掏耳按这个预设打开
+            if let Ok(v) = std::env::var("AUTO_ASMR_SHOT_PICK") {
+                let q = app.s.params.clone();
+                app.s.params = match v.trim() {
+                    "scoop" => q.pick_scoop(),
+                    "finger" => q.pick_finger(),
+                    "puff" => q.pick_puff(),
+                    _ => q.pick_swab(),
+                };
+            }
             // AUTO_ASMR_SHOT_DUO=<毫秒>：左右双人
             if let Some(v) = std::env::var("AUTO_ASMR_SHOT_DUO").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
                 app.s.duo_ms = v.clamp(0.0, DUO_MAX_MS);
@@ -3241,7 +3251,88 @@ impl App {
         });
     }
 
-    /// 右侧第二栏：左右移动、忽远忽近、上下，最下面是呼吸音（自动生成）。`mix`：多音频合成中时是 Some(是否一起移动)——各自固定时左右移动不起作用，
+    /// 自动掏耳（实时生成的掏耳朵声）：关着时折叠成一行；四个预设一键打开。音量为 0 就是关闭。
+    fn params_pick(ui: &mut egui::Ui, p: &mut Params) {
+        use crate::dsp::params::PickTool;
+        let on = p.pick_level > 0.0;
+        let title = match p.pick_db() {
+            Some(db) if ENGLISH.load(Ordering::Relaxed) => format!("Auto ear cleaning  ·  {:.0} dB below the voice", -db),
+            Some(db) => format!("自动掏耳  ·  比人声低 {:.0} dB", -db),
+            None => format!("{}  ·  {}", t("自动掏耳", "Auto ear cleaning"), t("关", "off")),
+        };
+        egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(if on { "pick_on" } else { "pick_off" }).default_open(on).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(t("棉签掏耳", "Cotton swab")).on_hover_text(t(
+                    "照一段 KU100 棉签掏耳实录：棉签在耳道里来回蹭，进进出出，带耳道共鸣和隆隆的耳内低频；一次掏一只耳朵，平均一分钟换一次边；摩擦声比人声低 12 dB。只改自动掏耳这几项",
+                    "After a KU100 cotton-swab recording: the swab rubs back and forth in the ear canal, moving in and out, with the canal resonance and a low rumble inside the ear; one ear at a time, changing sides about once a minute; 12 dB below the voice. Only changes the ear-cleaning settings",
+                )).clicked() {
+                    *p = p.clone().pick_swab();
+                }
+                if ui.button(t("挖耳勺", "Ear pick")).on_hover_text(t(
+                    "照同一段实录的后半：挖耳勺一下一下地刮（每分钟约 100 下），颗粒多而脆，每刮一下耳朵里一个闷响。只改自动掏耳这几项",
+                    "After the second half of the same recording: an ear pick scraping stroke by stroke (about 100 a minute), crisp and grainy, each scrape with a dull thump inside the ear. Only changes the ear-cleaning settings",
+                )).clicked() {
+                    *p = p.clone().pick_scoop();
+                }
+                if ui.button(t("手指揉耳", "Fingers")).on_hover_text(t(
+                    "照另一段 KU100 实录：两只手的手指堵着两只耳朵一起揉，很暗、很连续，停顿少。只改自动掏耳这几项",
+                    "After another KU100 recording: fingers plugging and rubbing both ears at once, very dark and continuous, with few pauses. Only changes the ear-cleaning settings",
+                )).clicked() {
+                    *p = p.clone().pick_finger();
+                }
+                if ui.button(t("绒毛棒", "Down puff")).on_hover_text(t(
+                    "柔而匀的绒毛棒（梵天）慢慢地转，几乎没有颗粒，每分钟约 60 下，平均一分钟换两次边。只改自动掏耳这几项",
+                    "A soft, even down puff turning slowly, with almost no grain, about 60 strokes a minute, changing sides about twice a minute. Only changes the ear-cleaning settings",
+                )).clicked() {
+                    *p = p.clone().pick_puff();
+                }
+                if on && ui.button(t("关", "Off")).clicked() {
+                    p.pick_level = 0.0;
+                }
+            });
+            ui.add(egui::Label::new(RichText::new(t("实时生成，不是录音；人声不受影响，没有人声时也在。和风格里的「掏耳」不是一回事（那个是处理已经录好的摩擦声）", "Generated live, not a recording; the voice is untouched and it continues when nobody speaks. Not the same as the Ear cleaning style (that one processes rubbing sounds you have already recorded)")).small().weak()).wrap());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("工具", "Tool")).on_hover_text(t(
+                    "摩擦声的音色、颗粒的多少、耳内低频的样子和常用的手法。棉签、挖耳勺各按一段 KU100 实录标定；手指、绒毛棒、毛刷按另一段实录里的三种声音标定",
+                    "The timbre of the rubbing, how grainy it is, what the in-ear lows are like and the usual gestures. Cotton swab and Ear pick are each calibrated on a KU100 recording; Finger, Down puff and Brush on three kinds of sound in another recording",
+                ));
+                for (v, tip_zh, tip_en) in [
+                    (PickTool::Swab, "连续的、软的摩擦声，带随着进出滑动的耳道共鸣（3–11 kHz）和隆隆的耳内低频", "A soft, continuous rubbing with the canal resonance sliding as it moves in and out (3–11 kHz) and a low rumble inside the ear"),
+                    (PickTool::Scoop, "一下一下地刮：颗粒多而脆，每刮一下耳朵里一个约 37 Hz 的闷响；另一只耳朵隐约听得到一点", "Stroke-by-stroke scraping: crisp and grainy, each scrape with a dull thump around 37 Hz inside the ear; faintly audible in the other ear"),
+                    (PickTool::Finger, "堵着耳道口揉：很暗、很连续，3 kHz 以上几乎没有", "Rubbing with the canal entrance plugged: very dark and continuous, almost nothing above 3 kHz"),
+                    (PickTool::Puff, "绒毛棒（梵天）：柔而匀，几乎没有颗粒", "A down puff: soft and even, almost no grain"),
+                    (PickTool::Brush, "亮、沙沙的，高频和摩擦声一起起落", "Bright and rustling; the highs rise and fall together with the rubbing"),
+                ] {
+                    ui.selectable_value(&mut p.pick_tool, v, crate::dsp::earpick::tool_name(v, ENGLISH.load(Ordering::Relaxed))).on_hover_text(t(tip_zh, tip_en));
+                }
+            });
+            let slider = |ui: &mut egui::Ui, label: &str, tip: &str, v: &mut f32, lo: f32, fmt: &dyn Fn(f64) -> String| {
+                ui.label(label).on_hover_text(tip);
+                let s = egui::Slider::new(v, lo..=100.0)
+                    .step_by(1.0)
+                    .fixed_decimals(0)
+                    .custom_formatter(|x, _| fmt(x))
+                    .custom_parser(|s| s.trim().split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '−')).find(|w| !w.is_empty() && *w != "-").and_then(|w| w.replace('−', "-").parse::<f64>().ok()));
+                ui.add(s).on_hover_text(tip);
+                ui.end_row();
+            };
+            egui::Grid::new("gpick").num_columns(2).min_col_width(COL).spacing([10.0, 6.0]).show(ui, |ui| {
+                slider(ui, t("音量", "Volume"), t("摩擦声比人声的目标响度低多少：1 = 低 40 dB，100 = 一样响；0 = 关闭。耳内低频在它之上，按「耳内低频」定比例；太响时自动收住", "How far below the voice's target loudness the rubbing sits: 1 = 40 dB below, 100 = as loud; 0 = off. The in-ear lows sit on top of it in the proportion set by In-ear lows, and are held back when they would get too loud"), &mut p.pick_level, 0e+00, &|x| if x < 0.5 { t("0 关", "0 off").to_string() } else { format!("{x:.0} · −{:.0} dB", 40.0 - 0.4 * x) });
+                row(ui, t("频率", "Strokes per minute"), t("一下一下掏的时候一分钟几下（一次来回算一下）。实录是每秒 1–2 下；每一下里面还带着更快的来回蹭，调快时也跟着快一点", "Strokes per minute when cleaning stroke by stroke (one back-and-forth = one stroke). The recordings run at 1–2 a second; each stroke also carries a faster rubbing inside it, which speeds up a little with this"), egui::Slider::new(&mut p.pick_rate, 2e+01..=3e+02).suffix(t(" 下/分", " /min")).fixed_decimals(0));
+                slider(ui, t("停顿", "Pauses"), t("掏一轮（几秒钟）之后停多久：0 = 几乎不停，50 ≈ 实录（半秒上下，偶尔久一点），100 = 掏几下歇四五秒", "How long it rests after each bout (a few seconds of cleaning): 0 = hardly at all, 50 ≈ the recordings (around half a second, now and then longer), 100 = a few strokes, then four or five seconds of rest"), &mut p.pick_rest, 0e+00, &|x| format!("{x:.0}"));
+                slider(ui, t("深浅", "Depth"), t("最深伸到哪：0 = 只在耳道口（共鸣约 3 kHz），90 ≈ 实录（最里面约 11 kHz），100 = 再深一点。工具慢慢地进、在里面停一会儿、再退出来，共鸣跟着滑", "How deep it goes at most: 0 = only at the canal entrance (resonance around 3 kHz), 90 ≈ the recordings (about 11 kHz at the deepest), 100 = a little deeper. The tool moves in slowly, stays a while and comes back out, and the resonance slides with it"), &mut p.pick_depth, 0e+00, &|x| format!("{x:.0}"));
+                slider(ui, t("耳内低频", "In-ear lows"), t("工具在耳道里动的时候那只耳朵里的低频：棉签是连续的隆隆声，挖耳勺是每刮一下一个闷响。0 = 没有，50 = 和这种工具的实录一样，每格 0.3 dB。要耳机放得出低频才听得到", "The low frequencies inside the ear while the tool moves in the canal: a continuous rumble for the swab, a dull thump per scrape for the ear pick. 0 = none, 50 = like the recording behind this tool, 0.3 dB per step. Needs headphones that can reproduce low bass"), &mut p.pick_lows, 0e+00, &|x| if x < 0.5 { t("0 无", "0 none").to_string() } else { format!("{x:.0} · {:+.0} dB", 0.3 * (x - 50.0)) });
+                slider(ui, t("颗粒", "Grain"), t("一颗一颗细小的「咔嗒」有多少：0 = 没有（只剩柔和的摩擦声），50 = 和实录一样，100 = 约两倍半那么密", "How many tiny clicks there are: 0 = none (only the soft rubbing remains), 50 = like the recordings, 100 = about two and a half times as dense"), &mut p.pick_grain, 0e+00, &|x| if x < 0.5 { t("0 无", "0 none").to_string() } else { format!("{x:.0}") });
+                slider(ui, t("明暗", "Tone"), t("50 = 这种工具本来的样子；往 0 更闷，往 100 更亮、更「沙」", "50 = the tool as it is; towards 0 darker, towards 100 brighter and more rustling"), &mut p.pick_tone, 0e+00, &|x| format!("{x:.0}"));
+                slider(ui, t("不规则", "Irregularity"), t("每一下的快慢、轻重、停顿、进出、换耳朵的时机有多随机：0 = 像节拍器，50 ≈ 实录", "How random each stroke's speed and weight, the pauses, the in-and-out and the ear changes are: 0 = like a metronome, 50 ≈ the recordings"), &mut p.pick_random, 0e+00, &|x| if x < 0.5 { t("0 规律", "0 regular").to_string() } else { format!("{x:.0}") });
+                row(ui, t("换耳频率", "Ear changes per minute"), t("平均每分钟换几次耳朵：不定时，掏完一轮把工具拿出来、到另一只耳朵再伸进去；0 = 不换", "Ear changes per minute on average: at irregular moments, after a bout the tool is taken out and goes into the other ear; 0 = never"), egui::Slider::new(&mut p.pick_move, 0e+00..=1e+01).suffix(t(" 次/分", " /min")).fixed_decimals(1));
+                slider(ui, t("左右", "Left / right"), t("掏哪只耳朵：−100 = 只掏左耳，0 = 两边一样，100 = 只掏右耳；中间的值 = 偏向那一边、待得久一些", "Which ear: −100 = left only, 0 = both equally, 100 = right only; values in between lean to that side and stay there longer"), &mut p.pick_side, -1e+02, &|x| if x.abs() < 0.5 { t("中", "center").to_string() } else if x < 0.0 { format!("{} {:.0}", t("左", "L"), -x) } else { format!("{} {x:.0}", t("右", "R")) });
+                slider(ui, t("双耳同时", "Both ears at once"), t("两只耳朵一起掏的机会有多大（每次换的时候定）：0 = 一次只掏一只，100 = 一直两只一起。两只手的节奏一样，两边的声音各是各的", "How likely both ears are cleaned together (decided at each change): 0 = always one ear at a time, 100 = always both. The two hands keep the same rhythm; each ear gets its own sound"), &mut p.pick_both, 0e+00, &|x| if x < 0.5 { t("0 无", "0 none").to_string() } else { format!("{x:.0}") });
+            });
+        });
+    }
+
+    /// 右侧第二栏：左右移动、忽远忽近、上下，最下面是呼吸音和自动掏耳（都是自动生成的）。`mix`：多音频合成中时是 Some(是否一起移动)——各自固定时左右移动不起作用，
     /// 一起移动时几个音频按这里的方式一起走；各自固定时手动摆位不起作用，忽远忽近、上下照常。
     fn params_middle(ui: &mut egui::Ui, p: &mut Params, mix: Option<bool>) {
         fit_sliders(ui);
@@ -3294,6 +3385,7 @@ impl App {
         });
         // 呼吸音（自动生成）放在走位这一栏的最下面：第三栏已经很长了
         Self::params_blow(ui, p);
+        Self::params_pick(ui, p);
     }
 
     /// 右侧第三栏：背景音、KU100 临场感、听歌、人声处理、输出。

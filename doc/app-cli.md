@@ -2,7 +2,7 @@
 
 不带参数启动是图形界面；带子命令时在终端运行。
 
-文件转换加 `--dry` 可以保持原声输出：跳过全部 ASMR 效果、降噪、背景音和呼吸音，保留原音量，只按 `--peak` 做峰值保护；`--lufs` 和 `--level-match` 不参与处理。默认 `--channel auto` 保留立体声；`left` / `right` / `mix` 把所选声道同时送到左右耳。仍支持 `--start`、`--duration`、`--bits` 和批量输出，统一保存为 48 kHz WAV；不能与 `--mix`、`--duo`、`--save-trajectory` 同用。
+文件转换加 `--dry` 可以保持原声输出：跳过全部 ASMR 效果、降噪、背景音、呼吸音和自动掏耳，保留原音量，只按 `--peak` 做峰值保护；`--lufs` 和 `--level-match` 不参与处理。默认 `--channel auto` 保留立体声；`left` / `right` / `mix` 把所选声道同时送到左右耳。仍支持 `--start`、`--duration`、`--bits` 和批量输出，统一保存为 48 kHz WAV；不能与 `--mix`、`--duo`、`--save-trajectory` 同用。
 
 ```bash
 auto-asmr convert 输入.flac --dry -o 原声.wav
@@ -116,6 +116,24 @@ auto-asmr breath -o 枕边呼吸.wav --duration 600
 auto-asmr breath -o 喘息.wav --blow pant --duration 120
 auto-asmr breath -o 只吹右耳.wav --blow ear --blow-side 100 --blow-inhale 0 --duration 60
 auto-asmr breath -o 鼻息.wav --blow-timbre nose --blow-rate 12 --blow-random 30 --duration 300
+```
+
+自动掏耳（自动生成的掏耳朵声，见[界面使用说明 · 自动掏耳](app-usage.md#自动掏耳)；和 `--style earclean` 不是一回事，那个处理的是已经录好的摩擦声）：`--pick swab`（棉签掏耳）、`--pick scoop`（挖耳勺）、`--pick finger`（手指揉耳，两只耳朵一起）、`--pick puff`（绒毛棒）打开预设，后面再写 `--pick-level`（音量，0–100）、`--pick-tool swab|scoop|finger|puff|brush`（工具）、`--pick-rate`（频率，下/分）、`--pick-rest`（停顿）、`--pick-depth`（深浅）、`--pick-lows`（耳内低频）、`--pick-grain`（颗粒）、`--pick-tone`（明暗）、`--pick-random`（不规则）、`--pick-move`（换耳频率，次/分）、`--pick-side`（左右，−100…100）、`--pick-both`（双耳同时，0–100）覆盖其中几项；`--pick off` 关掉。
+
+```bash
+auto-asmr convert 人声.m4a --pick swab --duration 60
+auto-asmr convert 人声.m4a --pick scoop --pick-level 50 --pick-side 100 -o 右耳挖耳勺.wav
+auto-asmr convert 人声.m4a --pick puff --blow pillow --bg rain-night -o 雨夜绒毛棒加呼吸.wav
+```
+
+只生成掏耳声本身（不要人声）：响度和转换时加在人声旁边的一样，`--lufs` 是"人声的目标响度"（默认 −16，这时整轨约 −28…−23 LUFS）；默认棉签预设，自动掏耳的选项一样能用，另有 `--seed`（换一套手法）、`--bits`、`--headphone diffuse|native`：
+
+```bash
+auto-asmr earpick -o 棉签.wav --duration 600
+auto-asmr earpick -o 挖耳勺.wav --pick scoop --duration 120
+auto-asmr earpick -o 两只耳朵一起.wav --pick swab --pick-both 100 --duration 120
+auto-asmr earpick -o 隔一阵掏几下.wav --pick swab --pick-rest 90 --pick-move 3 --duration 300
+auto-asmr earpick -o 毛刷.wav --pick-tool brush --pick-rate 70 --duration 120
 ```
 
 只想先看怎么对齐、不输出音频：

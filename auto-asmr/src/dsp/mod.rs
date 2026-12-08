@@ -8,6 +8,7 @@ pub mod breath;
 pub mod analysis;
 pub mod direct;
 pub mod dynamics;
+pub mod earpick;
 pub mod engine;
 pub mod filters;
 pub mod mix;

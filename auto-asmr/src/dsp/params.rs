@@ -67,6 +67,30 @@ impl BlowTimbre {
     }
 }
 
+/// 自动掏耳用的工具：摩擦声的频谱、颗粒的多少、耳内低频的样子、常用的手法。各种工具的来历见 [`crate::dsp::earpick`]。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PickTool {
+    /// 棉签：连续的、软的摩擦声，带耳道共鸣和隆隆的耳内低频（按 KU100 实录标定）。
+    Swab,
+    /// 挖耳勺：一下一下的刮，颗粒多而脆，每刮一下一个约 37 Hz 的闷响（按 KU100 实录标定）。
+    Scoop,
+    /// 手指：堵着耳道口揉，很暗、很连续，3 kHz 以上几乎没有（按 KU100 实录里这种声音标定）。
+    Finger,
+    /// 绒毛棒（梵天）：柔而匀，几乎没有颗粒（按 KU100 实录里这种声音标定）。
+    Puff,
+    /// 毛刷：亮、"沙沙"的，高频和摩擦声一起起落（按 KU100 实录里这种声音标定）。
+    Brush,
+}
+
+impl PickTool {
+    pub const ALL: [PickTool; 5] = [PickTool::Swab, PickTool::Scoop, PickTool::Finger, PickTool::Puff, PickTool::Brush];
+
+    /// 在 [`PickTool::ALL`] 里的序号。
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&t| t == self).unwrap_or(0)
+    }
+}
+
 /// 回放端补偿。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Playback {
@@ -286,6 +310,32 @@ pub struct Params {
     pub blow_move: f32,
     /// 左右，−100…100：−100 = 只在左耳，0 = 两边一样，100 = 只在右耳；中间的值 = 偏向那一边、待得久一些。
     pub blow_side: f32,
+
+    // ---- 自动掏耳（实时生成的掏耳朵声，见 [`crate::dsp::earpick`]；音量为 0 时关闭，人声不受影响）
+    /// 自动掏耳音量，0–100：0 = 关闭；1–100 对应摩擦声比人声的目标响度低 40 … 0 dB（见 [`Params::pick_db`]）。
+    pub pick_level: f32,
+    /// 工具。
+    pub pick_tool: PickTool,
+    /// 频率（下/分）：一下一下掏的时候一分钟几下（一次来回算一下）。实录是每秒 1–2 下；快速来回的那几轮是它的约 3 倍。
+    pub pick_rate: f32,
+    /// 停顿，0–100：掏一轮（几秒钟）之后停多久。0 = 几乎不停，50 ≈ 参考实录（半秒上下，偶尔久一点），100 = 掏几下歇四五秒。
+    pub pick_rest: f32,
+    /// 深浅，0–100：最深伸到哪。0 = 只在耳道口（共鸣约 3 kHz），90 ≈ 参考实录（最里面约 11 kHz），100 = 再深一点。
+    pub pick_depth: f32,
+    /// 耳内低频，0–100：工具在耳道里动的时候那只耳朵里的低频隆隆声 / 闷响。0 = 没有，50 = 和这种工具的实录一样，每格 0.3 dB。
+    pub pick_lows: f32,
+    /// 颗粒，0–100：一颗一颗的"咔嗒"有多少。0 = 没有（只剩柔和的摩擦声），50 = 和实录一样，100 = 约两倍半那么密。
+    pub pick_grain: f32,
+    /// 明暗，0–100：50 = 这种工具本来的样子，往 0 更闷，往 100 更亮、更"沙"。
+    pub pick_tone: f32,
+    /// 不规则，0–100：每一下的快慢、轻重、停顿、进出、换耳朵的时机有多随机。0 = 像节拍器，50 ≈ 参考实录。
+    pub pick_random: f32,
+    /// 换耳频率（次/分）：平均每分钟换几次耳朵（不定时，在两轮之间换）；0 = 不换。
+    pub pick_move: f32,
+    /// 左右，−100…100：−100 = 只掏左耳，0 = 两边一样，100 = 只掏右耳；中间的值 = 偏向那一边、待得久一些。
+    pub pick_side: f32,
+    /// 双耳同时，0–100：两只耳朵一起掏的机会有多大（每次换的时候定）。0 = 一次只掏一只，100 = 一直两只一起。
+    pub pick_both: f32,
 }
 
 impl Default for Params {
@@ -382,6 +432,18 @@ impl Default for Params {
             blow_dist: 2.0,
             blow_move: 1.0,
             blow_side: 0.0,
+            pick_level: 0.0,
+            pick_tool: PickTool::Swab,
+            pick_rate: 90.0,
+            pick_rest: 50.0,
+            pick_depth: 90.0,
+            pick_lows: 50.0,
+            pick_grain: 50.0,
+            pick_tone: 50.0,
+            pick_random: 50.0,
+            pick_move: 1.0,
+            pick_side: 0.0,
+            pick_both: 0.0,
         }
     }
 }
@@ -628,6 +690,55 @@ impl Params {
             == (o.blow_level, o.blow_timbre, o.blow_rate, o.blow_air, o.blow_inhale, o.blow_tone, o.blow_random, o.blow_dist, o.blow_move, o.blow_side)
     }
 
+    /// "棉签掏耳"：照一段 KU100 棉签掏耳实录——每秒一下半，进进出出，带耳道共鸣和隆隆的耳内低频；一次掏一只耳朵，
+    /// 平均一分钟换一次边；摩擦声比人声低 12 dB。只改自动掏耳这几项。
+    pub fn pick_swab(mut self) -> Self {
+        let d = Params::default();
+        (self.pick_tool, self.pick_rate, self.pick_rest, self.pick_depth, self.pick_lows, self.pick_grain) = (d.pick_tool, d.pick_rate, d.pick_rest, d.pick_depth, d.pick_lows, d.pick_grain);
+        (self.pick_tone, self.pick_random, self.pick_move, self.pick_side, self.pick_both) = (d.pick_tone, d.pick_random, d.pick_move, d.pick_side, d.pick_both);
+        self.pick_level = 70.0;
+        self
+    }
+
+    /// "挖耳勺"：照同一段实录的后半——一下一下地刮（每分钟约 100 下），颗粒多而脆，每刮一下耳朵里一个闷响。
+    /// 只改自动掏耳这几项。
+    pub fn pick_scoop(self) -> Self {
+        let mut p = self.pick_swab();
+        p.pick_tool = PickTool::Scoop;
+        p.pick_rate = 100.0;
+        p
+    }
+
+    /// "手指揉耳"：照另一段 KU100 实录——两只手的手指堵着两只耳朵一起揉，很暗、很连续，停顿少。只改自动掏耳这几项。
+    pub fn pick_finger(self) -> Self {
+        let mut p = self.pick_swab();
+        p.pick_tool = PickTool::Finger;
+        p.pick_rate = 80.0;
+        p.pick_rest = 30.0;
+        p.pick_both = 100.0;
+        p
+    }
+
+    /// "绒毛棒"：柔而匀的绒毛棒（梵天）慢慢地转，几乎没有颗粒，每分钟约 60 下，平均一分钟换两次边。只改自动掏耳这几项。
+    pub fn pick_puff(self) -> Self {
+        let mut p = self.pick_swab();
+        p.pick_tool = PickTool::Puff;
+        p.pick_rate = 60.0;
+        p.pick_move = 2.0;
+        p
+    }
+
+    /// 自动掏耳的摩擦声比人声的目标响度低多少 dB（音量 1 → −40 dB，100 → 0 dB）；音量为 0（关闭）时 None。
+    pub fn pick_db(&self) -> Option<f32> {
+        (self.pick_level > 0.0).then(|| -40.0 + 0.4 * self.pick_level.min(100.0))
+    }
+
+    /// 自动掏耳的几项是否和 `o` 相同。
+    pub fn pick_same(&self, o: &Params) -> bool {
+        (self.pick_level, self.pick_tool, self.pick_rate, self.pick_rest, self.pick_depth, self.pick_lows, self.pick_grain, self.pick_tone, self.pick_random, self.pick_move, self.pick_side, self.pick_both)
+            == (o.pick_level, o.pick_tool, o.pick_rate, o.pick_rest, o.pick_depth, o.pick_lows, o.pick_grain, o.pick_tone, o.pick_random, o.pick_move, o.pick_side, o.pick_both)
+    }
+
     /// "和原声一样响"是否生效：自动响度开着，并且勾了它。
     pub fn match_on(&self) -> bool {
         self.auto_level && self.level_match
@@ -857,6 +968,57 @@ mod tests {
         let e = d.clone().blow_ear();
         assert_eq!(ron::from_str::<Params>(&ron::to_string(&e).unwrap()).unwrap(), e);
         assert_eq!(BlowTimbre::ALL.map(|t| t.index()), [0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn ear_cleaning_presets_only_touch_the_ear_cleaning_settings() {
+        let d = Params::default();
+        // 默认关着
+        assert!(d.pick_level == 0.0 && d.pick_db().is_none());
+        let mine = Params { denoise: true, bg_level: 55.0, blow_level: 30.0, ear_dist: 0.12, seed: 9, ..d.clone().style_ku100() };
+        for (q, tool, rate, both) in [
+            (mine.clone().pick_swab(), PickTool::Swab, 90.0, 0.0),
+            (mine.clone().pick_scoop(), PickTool::Scoop, 100.0, 0.0),
+            (mine.clone().pick_finger(), PickTool::Finger, 80.0, 100.0),
+            (mine.clone().pick_puff(), PickTool::Puff, 60.0, 0.0),
+        ] {
+            assert!(q.pick_db() == Some(-12.0) && q.pick_tool == tool && q.pick_rate == rate && q.pick_both == both);
+            assert!(!q.pick_same(&mine));
+            // 别的都没动
+            let back = Params {
+                pick_level: mine.pick_level,
+                pick_tool: mine.pick_tool,
+                pick_rate: mine.pick_rate,
+                pick_rest: mine.pick_rest,
+                pick_depth: mine.pick_depth,
+                pick_lows: mine.pick_lows,
+                pick_grain: mine.pick_grain,
+                pick_tone: mine.pick_tone,
+                pick_random: mine.pick_random,
+                pick_move: mine.pick_move,
+                pick_side: mine.pick_side,
+                pick_both: mine.pick_both,
+                ..q.clone()
+            };
+            assert_eq!(back, mine);
+        }
+        // 先按哪个预设都一样
+        assert_eq!(d.clone().pick_finger().pick_swab(), d.clone().pick_swab());
+        assert_eq!(d.clone().pick_swab().pick_puff().pick_scoop(), d.clone().pick_scoop());
+        // 风格、呼吸音的预设不管自动掏耳：换风格不动它，开着它也照样认得出当前的风格
+        let b = Params { pick_lows: 40.0, pick_side: -50.0, ..d.clone().pick_scoop() };
+        for name in Params::STYLES {
+            let q = b.clone().with_style(name).unwrap();
+            assert!(q.pick_same(&b), "{name}");
+            assert_eq!(q.active_style(), Some(name), "{name}");
+        }
+        assert!(b.clone().blow_pant().pick_same(&b) && b.clone().bg_rain_night().pick_same(&b));
+        // 旧配置文件里没有这一组：读进来是关着的；带着这一组的配置存取不变
+        let p: Params = ron::from_str("(ear_dist:0.15,blow_level:30.0)").unwrap();
+        assert!(p.pick_level == 0.0 && p.pick_tool == PickTool::Swab && p.pick_rate == 90.0 && p.pick_depth == 90.0);
+        let e = d.clone().pick_finger();
+        assert_eq!(ron::from_str::<Params>(&ron::to_string(&e).unwrap()).unwrap(), e);
+        assert_eq!(PickTool::ALL.map(|t| t.index()), [0, 1, 2, 3, 4]);
     }
 
     #[test]

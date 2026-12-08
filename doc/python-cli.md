@@ -55,7 +55,7 @@ uv run asmr_binaural.py 输入.m4a -o 输出.wav --mode wander  # 在你身边�
 
 ## 只有 Rust 版有的
 
-背景音（雨声）、自动生成的呼吸音（耳边呼吸 / 吹气，`--blow`）、掏耳 / 呼吸音 / 听歌风格、实时模式等只有 Rust 版有，这个脚本没有对应的选项，见 [Python 版与 Rust 版的关系](python-vs-rust.md)。
+背景音（雨声）、自动生成的呼吸音（耳边呼吸 / 吹气，`--blow`）、自动掏耳（自动生成的掏耳朵声，`--pick`）、掏耳 / 呼吸音 / 听歌风格、实时模式等只有 Rust 版有，这个脚本没有对应的选项，见 [Python 版与 Rust 版的关系](python-vs-rust.md)。
 
 ## 建议
 

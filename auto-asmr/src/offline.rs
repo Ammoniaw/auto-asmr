@@ -13,6 +13,7 @@ use crate::dsp::engine::{Engine, EngineConfig, PostMode};
 use crate::dsp::mix::{self, MixSetup, Mixer, Voice, MAX_VOICES};
 use crate::dsp::params::Params;
 use crate::dsp::breath::{self, Breath};
+use crate::dsp::earpick::{self, EarPick};
 use crate::dsp::rain::{self, Rain};
 use crate::dsp::resample::Resampler;
 use crate::dsp::{db_to_lin, FS, FS_USIZE};
@@ -480,9 +481,9 @@ impl Drop for TempFile {
 /// 第一遍每次处理多少样本。
 const CH: usize = 4096;
 
-/// 完成说明里背景音、呼吸音各一行（关着的不写）。
+/// 完成说明里背景音、呼吸音、自动掏耳各一行（关着的不写）。
 fn bg_note(params: &Params) -> String {
-    [rain::describe(params, false), breath::describe(params, false)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
+    [rain::describe(params, false), breath::describe(params, false), earpick::describe(params, false)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
 /// 第一遍的产物：临时文件里是去掉开头时延之后的交错 f32 立体声，外加测好的积分响度和采样峰值。
@@ -584,7 +585,12 @@ fn finish(opts: &ConvertOptions, r: Rendered, n_sig: usize, cfg: Option<&EngineC
         b.prime_gain(rain_ref);
         b
     });
-    let extras = rain.is_some() || blow.is_some();
+    let mut pick = cfg.and_then(|c| c.derived.pick.as_ref().map(|s| (c, s))).map(|(cfg, s)| {
+        let mut k = EarPick::new(s.clone(), cfg.params.seed, cfg.derived.playback.as_ref());
+        k.prime_gain(rain_ref);
+        k
+    });
+    let extras = rain.is_some() || blow.is_some() || pick.is_some();
     let (mut rain_l, mut rain_r) = if extras { (vec![0f32; CH], vec![0f32; CH]) } else { (Vec::new(), Vec::new()) };
     let fade_in = (FS_USIZE).min(n_out / 4).max(1);
     let fade_out = (2 * FS_USIZE).min(n_out / 3).max(1);
@@ -626,6 +632,9 @@ fn finish(opts: &ConvertOptions, r: Rendered, n_sig: usize, cfg: Option<&EngineC
                 }
                 if let Some(b) = &mut blow {
                     b.render_add(rain_ref, &mut rain_l[..avail], &mut rain_r[..avail]);
+                }
+                if let Some(k) = &mut pick {
+                    k.render_add(rain_ref, &mut rain_l[..avail], &mut rain_r[..avail]);
                 }
                 for i in 0..avail {
                     let f = fade(fed + i);
@@ -1318,6 +1327,42 @@ mod tests {
         // 雨声和呼吸音一起开：两行说明
         let (rep, _, _) = run(&p.clone().bg_rain_night(), "both.wav");
         assert!(rep.bg_note.starts_with("背景音：雨声") && rep.bg_note.contains("\n呼吸音：枕边"), "{}", rep.bg_note);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 自动掏耳：文件转换时加在人声旁边，没有人声的地方也在；音量为 0 时输出逐字节不变。
+    #[test]
+    fn generated_ear_cleaning_is_added_to_the_file_and_off_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("auto_asmr_pick_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 第 1–4 秒说话，前 1 秒和后 16 秒静音
+        let v = test_voice(20.0);
+        let x: Vec<f32> = v.iter().enumerate().map(|(i, &s)| if (FS_USIZE..4 * FS_USIZE).contains(&i) { s } else { 0.0 }).collect();
+        let pa = dir.join("a.wav");
+        write_wav(&pa, &x);
+        let run = |p: &Params, name: &str| {
+            let mut opts = ConvertOptions::new(pa.clone());
+            opts.output = dir.join(name);
+            let rep = convert(&opts, p, Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
+            (rep, read_stereo(&opts.output), opts.output)
+        };
+        // 音量为 0：自动掏耳的其它设置怎么改，输出都逐字节相同
+        let (r0, (l0, r0s), o0) = run(&Params::default(), "plain.wav");
+        let (r1, _, o1) = run(&Params { pick_level: 0.0, ..Params::default().pick_finger() }, "off.wav");
+        assert_eq!(std::fs::read(&o0).unwrap(), std::fs::read(&o1).unwrap());
+        assert!(r0.bg_note.is_empty() && r1.bg_note.is_empty());
+        // 打开：只在右耳、不停——静音的那 16 秒里有掏耳声，右耳比左耳响得多
+        let p = Params { pick_side: 100.0, pick_rest: 0.0, ..Params::default().pick_swab() };
+        let (rep, (l, r), _) = run(&p, "pick.wav");
+        assert!(rep.bg_note.starts_with("自动掏耳：棉签，比人声低 12 dB"), "{}", rep.bg_note);
+        let e = |a: &[f32]| 10.0 * (a.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / a.len() as f64).max(1e-30).log10();
+        let tail = 5 * FS_USIZE..18 * FS_USIZE;
+        assert!(e(&l0[tail.clone()]) < -200.0 && e(&r0s[tail.clone()]) < -200.0);
+        assert!(e(&r[tail.clone()]) > -50.0, "静音处没有掏耳声：{:.1} dB", e(&r[tail.clone()]));
+        assert!(e(&r[tail.clone()]) - e(&l[tail.clone()]) > 30.0, "掏耳声应当在右耳");
+        // 雨声、呼吸音和自动掏耳一起开：三行说明
+        let (rep, _, _) = run(&p.clone().bg_rain_night().blow_pillow(), "all.wav");
+        assert!(rep.bg_note.starts_with("背景音：雨声") && rep.bg_note.contains("\n呼吸音：枕边") && rep.bg_note.contains("\n自动掏耳：棉签"), "{}", rep.bg_note);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

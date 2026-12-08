@@ -18,7 +18,8 @@
 use super::balance::{BalanceData, Balancer, LiveLevels};
 use super::dynamics::{KWeight, Leveler, Limiter, LoudnessMeter};
 use super::breath::Breath;
-use super::engine::{render_extras, sync_breath, sync_rain, Engine, EngineConfig, PostMode, Telemetry};
+use super::earpick::EarPick;
+use super::engine::{render_extras, sync_breath, sync_pick, sync_rain, Engine, EngineConfig, PostMode, Telemetry};
 use super::rain::Rain;
 use super::filters::ema_coef;
 use super::params::{MotionMode, Params};
@@ -312,6 +313,8 @@ pub struct Mixer {
     rain: Option<Rain>,
     /// 呼吸音（同上）。
     breath: Option<Breath>,
+    /// 自动掏耳（同上）。
+    pick: Option<EarPick>,
     rain_buf: [Vec<f32>; 2],
     /// 给界面显示的合成状态：输入取各音源中最大的，输出、限幅、自动响度是相加之后的；位置是第 0 个音源的
     /// （立体声对：两个声源的正中间）。
@@ -357,6 +360,7 @@ impl Mixer {
             out_pk: 0.0,
             rain: None,
             breath: None,
+            pick: None,
             rain_buf: [Vec::new(), Vec::new()],
             tele: Telemetry::default(),
             pair,
@@ -370,6 +374,7 @@ impl Mixer {
         if self.post == PostMode::Realtime {
             sync_rain(&mut self.rain, &self.cfg);
             sync_breath(&mut self.breath, &self.cfg);
+            sync_pick(&mut self.pick, &self.cfg);
             if self.cfg.params.match_on() {
                 self.leveler.seed_start(-self.level_gain_db());
             }
@@ -491,6 +496,7 @@ impl Mixer {
         }
         sync_rain(&mut self.rain, &self.cfg);
         sync_breath(&mut self.breath, &self.cfg);
+        sync_pick(&mut self.pick, &self.cfg);
         if self.cfg.params.match_on() {
             if was_match {
                 self.leveler.bump(old_gain - self.level_gain_db());
@@ -637,15 +643,15 @@ impl Mixer {
                     }
                 }
             }
-            // 背景音、呼吸音：相加之后加一份，和单个音源的引擎一样在自动响度之后、限制器之前
-            let rain_on = if self.rain.is_some() || self.breath.is_some() {
+            // 背景音、呼吸音、自动掏耳：相加之后加一份，和单个音源的引擎一样在自动响度之后、限制器之前
+            let rain_on = if self.rain.is_some() || self.breath.is_some() || self.pick.is_some() {
                 for b in self.rain_buf.iter_mut() {
                     if b.len() < m {
                         b.resize(SCRATCH, 0.0);
                     }
                 }
                 let [bl, br] = &mut self.rain_buf;
-                render_extras(&mut self.rain, &mut self.breath, p.target_lufs, &mut bl[..m], &mut br[..m])
+                render_extras(&mut self.rain, &mut self.breath, &mut self.pick, p.target_lufs, &mut bl[..m], &mut br[..m])
             } else {
                 false
             };

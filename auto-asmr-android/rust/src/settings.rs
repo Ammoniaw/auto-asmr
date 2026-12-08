@@ -48,9 +48,9 @@ fn mic_duo_for(s: &Saved, base: &Arc<EngineConfig>, prev: Option<&MixSetup>) -> 
     (s.rt_duo_ms > 0.0).then(|| Arc::new(mix::duo_setup(base, &DUO_VOICES, s.rt_duo_ms, s.mix_follow, s.mix_balance / 100.0, prev)))
 }
 
-/// 网页声音用的参数：背景音、呼吸音关掉（这两样走单独的一条输出流），其余一样。
+/// 网页声音用的参数：背景音、呼吸音、自动掏耳关掉（这几样走单独的一条输出流），其余一样。
 fn voice_params(p: &Params) -> Params {
-    Params { bg_level: 0.0, blow_level: 0.0, ..p.clone() }
+    Params { bg_level: 0.0, blow_level: 0.0, pick_level: 0.0, ..p.clone() }
 }
 
 pub static GLOBAL: Mutex<Option<Global>> = Mutex::new(None);
@@ -198,6 +198,9 @@ pub fn describe_config(text: &str) -> Result<String, ConfigError> {
     if let Some(db) = p.blow_db() {
         parts.push(format!("呼吸音（{}，比人声低 {:.0} dB）", auto_asmr::dsp::breath::timbre_name(p.blow_timbre, false), -db));
     }
+    if let Some(db) = p.pick_db() {
+        parts.push(format!("自动掏耳（{}，比人声低 {:.0} dB）", auto_asmr::dsp::earpick::tool_name(p.pick_tool, false), -db));
+    }
     if s.duo_ms > 0.0 {
         parts.push(format!("左右双人（第 2 个声音晚 {:.0} ms）", s.duo_ms));
     }
@@ -307,7 +310,7 @@ pub fn set_field(p: &mut Params, key: &str, v: Value) -> Result<(), String> {
     Ok(())
 }
 
-/// 按钮：风格（同桌面版）、恢复默认、雨夜、关雨声、呼吸音的三个预设、关呼吸音。
+/// 按钮：风格（同桌面版）、恢复默认、雨夜、关雨声、呼吸音的三个预设、关呼吸音、自动掏耳的四个预设、关自动掏耳。
 pub fn action(p: &mut Params, name: &str) -> Result<(), String> {
     *p = match name {
         "style_ear" => p.clone().style_ear(),
@@ -322,6 +325,11 @@ pub fn action(p: &mut Params, name: &str) -> Result<(), String> {
         "blow_pant" => p.clone().blow_pant(),
         "blow_ear" => p.clone().blow_ear(),
         "blow_off" => Params { blow_level: 0.0, ..p.clone() },
+        "pick_swab" => p.clone().pick_swab(),
+        "pick_scoop" => p.clone().pick_scoop(),
+        "pick_finger" => p.clone().pick_finger(),
+        "pick_puff" => p.clone().pick_puff(),
+        "pick_off" => Params { pick_level: 0.0, ..p.clone() },
         _ => return Err(format!("没有这个操作：{name}")),
     };
     Ok(())
@@ -500,6 +508,18 @@ mod tests {
         set_field(&mut p, "blow_timbre", json!("Pant")).unwrap();
         assert_eq!(p.blow_timbre, auto_asmr::dsp::params::BlowTimbre::Pant);
         assert!(set_field(&mut p, "blow_timbre", json!("Nope")).is_err());
+        // 自动掏耳的四个预设和关：同桌面版的同名方法，只动自动掏耳那一组
+        for (name, want) in [("pick_swab", before.clone().pick_swab()), ("pick_scoop", before.clone().pick_scoop()), ("pick_finger", before.clone().pick_finger()), ("pick_puff", before.clone().pick_puff())] {
+            let mut q = before.clone();
+            action(&mut q, name).unwrap();
+            assert_eq!(q, want, "{name}");
+            assert!(q.pick_level > 0.0);
+            action(&mut q, "pick_off").unwrap();
+            assert!(q.pick_level == 0.0 && q.pick_tool == want.pick_tool);
+        }
+        set_field(&mut p, "pick_tool", json!("Finger")).unwrap();
+        assert_eq!(p.pick_tool, auto_asmr::dsp::params::PickTool::Finger);
+        assert!(set_field(&mut p, "pick_tool", json!("Nope")).is_err());
         action(&mut p, "reset").unwrap();
         assert_eq!(p, Params::default());
     }
@@ -567,7 +587,9 @@ mod tests {
         assert!(d.contains("风格：KU100 实录") && d.contains("随机走位") && d.contains("真实房间") && d.contains("比人声低 18 dB") && d.contains("原声"), "{d}");
         assert!(!d.contains("呼吸音（"), "{d}");
         let d = describe_config(&config::to_text(&Saved { params: Params::default().blow_ear(), ..Saved::default() }).unwrap()).unwrap();
-        assert!(d.contains("风格：贴耳加强") && d.contains("呼吸音（吹气，比人声低 20 dB）"), "{d}");
+        assert!(d.contains("风格：贴耳加强") && d.contains("呼吸音（吹气，比人声低 20 dB）") && !d.contains("自动掏耳（"), "{d}");
+        let d = describe_config(&config::to_text(&Saved { params: Params::default().pick_scoop(), ..Saved::default() }).unwrap()).unwrap();
+        assert!(d.contains("风格：贴耳加强") && d.contains("自动掏耳（挖耳勺，比人声低 12 dB）"), "{d}");
         let d = describe_config(&config::to_text(&Saved { params: Params::default().style_earclean(), ..Saved::default() }).unwrap()).unwrap();
         assert!(d.contains("风格：掏耳") && d.contains("入耳"), "{d}");
         let d = describe_config(&config::to_text(&Saved { params: Params::default().style_breath(), ..Saved::default() }).unwrap()).unwrap();
