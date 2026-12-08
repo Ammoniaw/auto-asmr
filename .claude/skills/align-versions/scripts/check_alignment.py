@@ -4,7 +4,7 @@
 用法（在仓库根目录）：
     python3 .claude/skills/align-versions/scripts/check_alignment.py
 
-以 Rust 共用库 `auto-asmr/src/dsp/params.rs` 为准（`Params` 的字段、`style_*` / `bg_*` 预设方法），逐个核对：
+以 Rust 共用库 `auto-asmr/src/dsp/params.rs` 为准（`Params` 的字段、`style_*` / `bg_*` / `blow_*` 预设方法），逐个核对：
   桌面版界面（gui.rs）和命令行（cli.rs）、安卓版 Rust 层（settings.rs、lib.rs、ui_spec.json）、
   浏览器插件（wasm/src/lib.rs、schema.js、popup.html、options.html）、安卓版的 adb 风格列表、
   Python 版的 STYLES。
@@ -58,7 +58,8 @@ params_rs = read("auto-asmr/src/dsp/params.rs")
 body = params_rs[params_rs.index("pub struct Params {"):]
 body = body[: body.index("\n}\n")]
 FIELDS = re.findall(r"^\s+pub (\w+):", body, re.M)
-PRESETS = re.findall(r"pub fn ((?:style|bg)_\w+)\((?:mut )?self\)", params_rs)
+# 预设方法：风格 `style_*`、背景音 `bg_*`、呼吸音 `blow_*`（都是 `(self) -> Self`；`blow_db(&self)` 这类不算）
+PRESETS = re.findall(r"pub fn ((?:style|bg|blow)_\w+)\((?:mut )?self\)", params_rs)
 STYLES = [p for p in PRESETS if p.startswith("style_")]
 
 gui = read("auto-asmr/src/gui.rs")

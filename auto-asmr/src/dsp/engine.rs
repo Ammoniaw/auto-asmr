@@ -2,6 +2,7 @@
 //! 实时模式和文件模式用的是同一个引擎；文件模式多了约 1 秒的"预读"，并把响度归一化留到第二遍做。
 
 use super::ambience::{AmbienceSeparator, AMBIENCE_DELAY};
+use super::breath::{Breath, BreathSetup};
 use super::analysis::{Analyzer, Features};
 use super::direct::{DirectRenderer, BASE_DELAY};
 use super::dynamics::{KWeight, Leveler, Limiter};
@@ -54,6 +55,8 @@ pub struct Derived {
     pub pref: f32,
     /// 背景音（雨声）的设置；音量为 0 时 None。
     pub rain: Option<Arc<RainSetup>>,
+    /// 呼吸音（自动生成的耳边呼吸 / 吹气）的设置；音量为 0 时 None。
+    pub breath: Option<Arc<BreathSetup>>,
     /// 音色校正（见 [`tone`]）：[一个声源, 立体声对]。声源不固定、强度为 0、或用不着时 None。
     pub tone: [Option<Arc<ToneEq>>; 2],
     /// 这个位置的渲染让响度变化多少 dB（[一个声源, 立体声对]，音色校正已算在内）："和原声一样响"从它的相反数起步。
@@ -162,6 +165,7 @@ impl EngineConfig {
         };
         let pinna = pinnas().index(&params.pinna);
         let rain = if same_pb && same(&|q| q.bg_same(&params)) { pd.unwrap().rain.clone() } else { RainSetup::new(&params, playback.as_deref().map(|v| v.as_slice())).map(Arc::new) };
+        let breath = if same_pb && same(&|q| q.blow_same(&params)) { pd.unwrap().breath.clone() } else { BreathSetup::new(&params, playback.as_deref().map(|v| v.as_slice())).map(Arc::new) };
         let tone_used = |q: &Params| q.tone > 0.0 || q.level_match || q.stereo_width > 0.0;
         let (tone, level_gain_db) = if !tone_used(&params) {
             // 听歌那一组都没开（人声的风格）：用不着，不算
@@ -181,7 +185,7 @@ impl EngineConfig {
             let (g1, t1) = if params.stereo_width > 0.0 { one(Some(params.stereo_width)) } else { (g0, None) };
             ([t0, t1], [g0, g1])
         };
-        EngineConfig { params, derived: Derived { ear_eq, playback, soft, far_eq, soft_near, muffle, inear_gain, pinna, room_gain, room_ratio, pref, rain, tone, level_gain_db } }
+        EngineConfig { params, derived: Derived { ear_eq, playback, soft, far_eq, soft_near, muffle, inear_gain, pinna, room_gain, room_ratio, pref, rain, breath, tone, level_gain_db } }
     }
 }
 
@@ -197,6 +201,44 @@ pub fn sync_rain(rain: &mut Option<Rain>, cfg: &EngineConfig) {
         (None, Some(r)) => r.set_off(),
         (None, None) => {}
     }
+}
+
+/// 实时模式的呼吸音跟着配置走，做法同 [`sync_rain`]。
+pub fn sync_breath(breath: &mut Option<Breath>, cfg: &EngineConfig) {
+    match (&cfg.derived.breath, breath.as_mut()) {
+        (Some(s), Some(b)) => {
+            b.set_setup(s.clone());
+            b.set_playback(cfg.derived.playback.as_ref());
+        }
+        (Some(s), None) => *breath = Some(Breath::new(s.clone(), cfg.params.seed, cfg.derived.playback.as_ref())),
+        (None, Some(b)) => b.set_off(),
+        (None, None) => {}
+    }
+}
+
+/// 背景音和呼吸音这一块的样本：先写雨声（没有就清零），再把呼吸音加上去；两样都没有时返回 false（缓冲不动）。
+/// 淡完的顺手丢掉。引擎和多音频合成共用。
+pub fn render_extras(rain: &mut Option<Rain>, breath: &mut Option<Breath>, ref_lufs: f32, l: &mut [f32], r: &mut [f32]) -> bool {
+    if rain.is_none() && breath.is_none() {
+        return false;
+    }
+    match rain {
+        Some(x) => x.render(ref_lufs, l, r),
+        None => {
+            l.fill(0.0);
+            r.fill(0.0);
+        }
+    }
+    if let Some(b) = breath {
+        b.render_add(ref_lufs, l, r);
+    }
+    if rain.as_ref().map_or(false, |x| x.silent()) {
+        *rain = None;
+    }
+    if breath.as_ref().map_or(false, |b| b.silent()) {
+        *breath = None;
+    }
+    true
 }
 
 /// 给界面显示用的实时状态。
@@ -428,6 +470,8 @@ pub struct Engine {
     pause_s: f32,
     /// 背景音（实时模式才有；文件模式在第二遍里加）。
     rain: Option<Rain>,
+    /// 呼吸音（自动生成的耳边呼吸 / 吹气；`breath` 是人声自己的气声增强，两回事）。
+    blow: Option<Breath>,
     rain_l: [f32; CTRL],
     rain_r: [f32; CTRL],
     /// 音色校正：带状态的滤波器、现在用的是哪一组系数、用没用过（没用过时整段跳过，输出与加入它之前逐样本相同）。
@@ -520,6 +564,7 @@ impl Engine {
             live: false,
             pause_s: 0.0,
             rain: None,
+            blow: None,
             rain_l: [0.0; CTRL],
             rain_r: [0.0; CTRL],
             tone: [Biquad::default(); N_TONE],
@@ -626,6 +671,7 @@ impl Engine {
         }
         if self.post == PostMode::Realtime {
             sync_rain(&mut self.rain, &cfg);
+            sync_breath(&mut self.blow, &cfg);
         }
         if cfg.params.room_lowcut_hz != self.cfg.params.room_lowcut_hz {
             for (f, n) in self.room_hp.iter_mut().zip(room_lowcut(&cfg.params)) {
@@ -1012,17 +1058,8 @@ impl Engine {
         let speaking = self.feats.act > 0.5;
         let gain = db_to_lin(p.out_gain_db);
         let ceiling = db_to_lin(p.ceiling_db - 0.1);
-        // 背景音：比人声的目标响度低"音量"那么多，加在自动响度之后、限制器之前（只有实时模式在这里加）
-        let rain_on = match &mut self.rain {
-            Some(rain) => {
-                rain.render(p.target_lufs, &mut self.rain_l[..m], &mut self.rain_r[..m]);
-                true
-            }
-            None => false,
-        };
-        if self.rain.as_ref().map_or(false, |r| r.silent()) {
-            self.rain = None;
-        }
+        // 背景音、呼吸音：比人声的目标响度低"音量"那么多，加在自动响度之后、限制器之前（只有实时模式在这里加）
+        let rain_on = render_extras(&mut self.rain, &mut self.blow, p.target_lufs, &mut self.rain_l[..m], &mut self.rain_r[..m]);
         for i in 0..m {
             let (mut l, mut r) = (self.dl[i], self.dr[i]);
             if bed[i] != 0.0 || self.fixed_ambience.tail != 0 {
@@ -1156,6 +1193,43 @@ mod tests {
         }
         let (l, r) = levels(2100, 2700);
         assert!(l - r > 10.0, "开头底声固定后，左侧人声仍需清楚定位：{l:.1}/{r:.1} dB");
+    }
+
+    /// 呼吸音（自动生成）：实时引擎在人声之外加上（没有人声时也在）；拖到 0 淡出后完全消失，换设置时接着呼吸、
+    /// 不重来；文件模式的引擎不加（在第二遍里加）。
+    #[test]
+    fn realtime_engine_adds_generated_breathing_and_removes_it_when_turned_off() {
+        let p = Params { blow_side: -100.0, blow_random: 0.0, blow_rate: 12.0, auto_level: false, ..Params::default().blow_pillow() };
+        let mut eng = Engine::new(Arc::new(EngineConfig::new(p.clone(), None)), PostMode::Realtime, 0.0);
+        let x = vec![0f32; 20 * 48_000];
+        let (mut l, mut r) = (vec![0f32; x.len()], vec![0f32; x.len()]);
+        for (i, c) in x.chunks(64).enumerate() {
+            eng.process(c, &mut l[i * 64..i * 64 + c.len()], &mut r[i * 64..i * 64 + c.len()]);
+        }
+        let e = |a: &[f32]| 10.0 * (a.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / a.len() as f64).max(1e-30).log10();
+        assert!(e(&l) > -50.0 && e(&l) - e(&r) > 15.0, "左耳 {:.1} dB，右耳 {:.1} dB", e(&l), e(&r));
+        let ceiling = db_to_lin(p.ceiling_db);
+        assert!(l.iter().chain(&r).all(|v| v.abs() <= ceiling));
+        assert_eq!(eng.blow.as_ref().unwrap().n_breaths, 4);
+        // 换设置（音色、频率）：同一个发生器接着呼吸
+        let cfg1 = Arc::new(EngineConfig::new(Params { blow_timbre: crate::dsp::params::BlowTimbre::Pant, blow_rate: 20.0, ..p.clone() }, None));
+        eng.set_config(cfg1);
+        let (mut a, mut b) = (vec![0f32; 64], vec![0f32; 64]);
+        for _ in 0..(6 * 48_000 / 64) {
+            eng.process(&[0.0; 64], &mut a, &mut b);
+        }
+        assert!(eng.blow.as_ref().unwrap().n_breaths >= 6);
+        // 关掉：淡出，之后输出是 0，引擎里的呼吸音被丢掉
+        eng.set_config(Arc::new(EngineConfig::new(Params { blow_level: 0.0, ..p.clone() }, None)));
+        for _ in 0..(2 * 48_000 / 64) {
+            eng.process(&[0.0; 64], &mut a, &mut b);
+        }
+        assert!(eng.blow.is_none());
+        eng.process(&[0.0; 64], &mut a, &mut b);
+        assert!(a.iter().chain(&b).all(|v| v.abs() < 1e-6));
+        // 文件模式的引擎不加呼吸音
+        let (lo, ro) = render(p, &x[..48_000 * 4]);
+        assert!(lo.iter().chain(&ro).all(|&v| v == 0.0));
     }
 
     /// 背景音：实时引擎在人声之外加上雨声（没有人声时也在），比目标响度低"音量"那么多；拖到 0 淡出后完全消失，

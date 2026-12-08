@@ -495,7 +495,7 @@ KU100 实录风格现在把「气声增强」从 10 调到 **12 dB**，「强辅
 | `--room real` | 用 TH Köln 以同一个 KU100 在真实房间实测的双耳房间脉冲响应（12 个方向，去掉直达声，混响时间按频段缩短到卧室水平约 0.35 s），电平按 KU100 贴耳录音实测定：贴耳时远耳听到的房间声比近耳低约 28 dB，且两耳不相关 | 真实 KU100 贴耳录音里远耳并不安静：比近耳低 23–35 dB，主要是房间声（本项目实测）；Larsson、Västfjäll、Kleiner 2008：房间线索提升临场感与头外感；Werner 等：房间声学与预期不符会降低头外感 |
 | `--soft-voice 1` | 轻声化：按 ANSI S3.5 不同说话力度的标准频谱，把嗓音均衡到"压低声音说话"（中频略收、低频更饱满、最高频气声略多），只做均衡 | Brungart & Scott 2001（JASA）：说话声的距离感主要取决于说话力度，力度每增加 15 dB 听起来远一倍，播放音量几乎不影响；耳语 / 轻声听起来最近 |
 
-`--style ku100` 默认就带 `--room real`。人为合成的底噪、吸气声、气音、气流声（用噪声合成的那几种）听起来不真实，已从程序中删除；现在的 `--breath` / `--puff` 是另一回事，只用嗓音自己的气声，见上面"贴耳气声与耳甲共鸣"。
+`--style ku100` 默认就带 `--room real`。人为合成的底噪、吸气声、气音、气流声（用噪声合成的那几种）听起来不真实，已从程序中删除；现在的 `--breath` / `--puff` 是另一回事，只用嗓音自己的气声，见上面"贴耳气声与耳甲共鸣"。后来另做的[自动生成的呼吸音](#呼吸音自动生成的耳边呼吸--吹气--blow-pillow)（`--blow`）是按三段实录逐项标定的，和当时那几种不是一个做法。
 
 数据来源：`data/room_audiolab_ku100.npz` 提取自 Lübeck, Arend, Pörschmann (2021) "A High-Resolution Spatial Room Impulse Response Database"（[Zenodo 5031335](https://zenodo.org/records/5031335)，BRIR_Audiolab_LSC_KU100_P1，CC BY 4.0），去掉了直达声并缩短了混响时间。
 
@@ -633,6 +633,106 @@ KU100 实录风格现在把「气声增强」从 10 调到 **12 dB**，「强辅
 - Välimäki、Lehtonen、Takanen 2013, *A perceptual study on velvet noise and its variants at different pulse densities*（IEEE TASLP 21）
 - 雷声：Few 1969, *Power spectrum of thunder*（JGR 74）；Holmes、Brook、Krehbiel、McCrory 1971, *On the power spectrum and mechanism of thunder*（JGR 76）；Hill 1968, *Analysis of irregular paths of lightning channels*（JGR 73）；Ribner & Roy 1982, *Acoustics of thunder: a quasilinear model for tortuous lightning*（JASA 72）；ISO 9613-1（大气吸收）
 - Reiss、Tez、Selfridge 2021, *A comparative perceptual evaluation of thunder synthesis techniques*（AES 150th）；Fineberg、Walters、Reiss 2022, [Advances in Thunder Sound Synthesis](https://arxiv.org/abs/2204.08026)（AES 152nd）
+
+## 呼吸音：自动生成的耳边呼吸 / 吹气（`--blow pillow`）
+
+只有 Rust 版有（安卓版、浏览器插件用的是同一份代码）。它是可选的：音量为 0 时完全不参与，输出逐字节不变；人声本身一点不动。呼吸音不用录音素材，一口气一口气地现算：嘴和声道里的湍流声（气声）按 KU100 近场 HRIR 放在耳边，呼气时气流打在耳朵上的低频"呼呼"声（气流）直接加在被吹的那只耳朵里。实时（主播）、试听和文件转换用的是同一套代码（`auto-asmr/src/dsp/breath.rs`）。用法见[界面使用说明 · 呼吸音](app-usage.md#呼吸音自动生成)。
+
+和风格里的[呼吸音预设](#呼吸音预设)不是一回事：那个处理的是已经录好的呼吸声，这里是凭空生成。早先用滤波噪声合成的吸气声、气流声听起来不真实，删掉了（见"真实感"一节）；这一版的不同在于每一项都对着实录量过再做：频谱按实录拟合，包络、节律、起伏的统计量和气流的谱形都和实录逐项对过（下面"和实录对照"）。
+
+### 三段参考实录
+
+三段都是 B 站上的 KU100 呼吸音视频（48 kHz 解码的 AAC 音轨）。每段先按 250 Hz–4 kHz 的电平切出一口一口的气，再按"近耳 20–60 Hz 的气流有没有"分成吸气和呼气，只统计贴着一只耳朵的那些（两耳差 15 dB 以上）。
+
+| | [枕边女友系列 · 绝赞呼吸音](https://www.bilibili.com/video/BV1ZndxYSE4Z) | [瑟涩呼吸音](https://www.bilibili.com/video/BV1Rb9yBSEhq) | [好瑟的呼吸音](https://www.bilibili.com/video/BV1988qzpEVz) |
+|---|---|---|---|
+| 对应的音色 | 枕边 | 喘息 | 吹气 |
+| 时长、码率 | 31.5 分钟，110 kbps | 18.4 分钟，199 kbps | 25.5 分钟，57 kbps |
+| 统计的口数（吸 / 呼） | 229 / 203 | 242 / 291 | 162 / 312 |
+| 一轮（吸气起点到下一次吸气起点，中位） | 7.05 s（每分钟 8.5 轮），很匀 | 3.13 s（每分钟 19 轮）；四分之一的间隔明显更长 | 3.84 s（每分钟 16 轮）；四分之一的间隔明显更长 |
+| 吸气 / 呼气的时长（中位） | 1.94 s / 2.21 s | 0.75 s / 1.09 s | 0.70 s / 0.57 s |
+| 吸气后 / 呼气后的间隔（中位） | 1.08 s / 2.04 s | 0.28 s / 0.70 s | 0.73 s / 0.84 s |
+| 近耳比远耳高（250 Hz–4 kHz） | 28 dB（远耳已经是底噪） | 27–29 dB | 22–25 dB |
+| 吸气的谱（近耳） | 160 Hz–1.85 kHz 一片平台，1.04 kHz 一个高 9 dB 的峰（Q≈6），2 kHz 以上陡降；2–8 kHz 比 250 Hz–1 kHz 低 17 dB | 峰在 1.1 和 1.76 kHz（最强），2.6 kHz 以上才陡降；2–8 kHz 和 250 Hz–1 kHz 一样高 | 140–400 Hz 一片平台，峰在 1.57 kHz；2–8 kHz 低 8 dB |
+| 呼气的气声 | 更低沉：130–430 Hz 的一团，1 kHz 的峰矮 12 dB | 900 Hz 以下全被气流盖住；1.1–1.8 kHz 比吸气低 17 dB | 700 Hz 以下被气流盖住；1.6 kHz 的峰矮 11 dB，0.7–1.4 kHz 和吸气差不多 |
+| 气流：呼气时近耳 15–150 Hz 的均方根（中位） | −27 dBFS，比呼气的气声高 25 dB（四分位 −33…−21） | −15 dBFS，高 34 dB | −17 dBFS，高 32 dB |
+| 气流的谱 | 45 Hz 以下平坦，往上每倍频程 −12 dB（转折 44.5 Hz；强的一半 49 Hz、弱的一半 37 Hz） | 转折 64 Hz，250 Hz 以上再陡一点 | 转折 67 Hz，往上每倍频程约 −16 dB |
+| 吸气时的气流 | 没有（近耳低频就是底噪） | 很弱（比呼气低 28 dB） | 很弱（比呼气低 32 dB） |
+| 500 Hz–2 kHz 的波形峰度（吸 / 呼；平稳高斯噪声是 3） | 4.05 / 8.85 | 3.41 / 6.43 | 3.35 / 呼气里有咔嗒声 |
+| 每一口的响度起伏（标准差，吸 / 呼）、相邻两口的相关 | 4.8 / 3.6 dB，0.47 / 0.53 | 5.1 / 3.3 dB，0.57 / 0.43 | 4.8 / 3.8 dB，0.36 / 0.07 |
+
+三段共有的几点决定了做法：
+
+- **贴耳的呼吸是暗的**。枕边那段 2 kHz 以上基本没有东西，最亮的喘息也只到 2.6 kHz；"嘶嘶"的高频气声不是耳边呼吸的声音。
+- **吸气和呼气是两种声音**。吸气是 1–2 kHz 的共振峰（文献：吸气时声门大开，声道连着气管像一根长管，女声的共振在 1020、1490、1820 Hz——Hanna 等 2018；换气声的主峰在 1.6–1.85 kHz——Werner 等 2024、Nakano 等 2008）；呼气低沉得多（贴近话筒时呼气的能量集中在 180 Hz 以下、(500–2500 Hz)/(0–500 Hz) 的幅度比吸气是 2.3、呼气只有 0.15——Alshaer 等 2011）。
+- **呼气的主角是气流**。呼出的气直接打在耳朵里的话筒上，低频比气声高 25–34 dB，而且只在被吹的那只耳朵里（近耳和远耳的相干度 0.1–0.2，就是估计的下限；文献：风噪在相距 2 cm 的两只话筒之间相干度不到 0.01——Nelke & Vary 2014）。谱形是"转折频率以下平坦、以上每倍频程 −12 dB 上下"，转折频率随流速上移（van den Berg 2006：fc ≈ V / 3D；吹得猛的两段转折频率是 64–67 Hz，慢慢呼的那段是 45 Hz）。
+- **不是平稳的噪声**。气声的包络在 2–250 Hz 的各个时间尺度上都比同频带的平稳高斯噪声起伏更大（2–4 Hz 多 14 dB，8–16 Hz 多 7 dB，64–128 Hz 多 3.6 dB），波形峰度 3.4–9；只把频谱做对的噪声认不出是什么（McDermott & Simoncelli 2011）。
+
+### 做法和依据
+
+| 部分 | 做法 | 依据 |
+|---|---|---|
+| 节律 | 一轮 = 吸气 → 停 → 呼气 → 停，各段占一轮的比例按音色取（枕边 27 % / 17 % / 31 %，喘息 26.5 % / 9 % / 40 %，吹气 24 % / 22 % / 21 %），一轮多长由「呼吸频率」定。每一口的长短是对数正态的（变异系数约 16 %），相邻两轮的快慢有相关（一阶自回归 0.75）。喘息、吹气每一轮之后有两成多的机会多停 0.5–2 轮那么久 | 三段实录的时长分布（上表）；实录的时长变异系数 15–18 %、相邻相关 0.2–0.6。静息呼吸逐次的变异系数：频率 21 %、潮气量 33 %（Tobin 等 1988），相邻有相关（Modarreszadeh 等 1990）并带弱的长程相关（Peng 等 2002） |
+| 深浅 | 每一口比平均响多少 dB：一个慢慢漂的公共部分（一阶自回归 0.8，标准差 3.6 dB）加每一口自己的（吸气 2.2 dB、呼气 1.5 dB）；长的那一口也响一点；响的那一口也亮一点（每响 1 dB 高频多 0.3 dB） | 实录：响度标准差 4.8 / 3.6 dB、相邻相关约 0.5、呼气的时长和响度相关 0.55、吸气的响度和谱重心相关 0.34；吸得越快越响、谱重心越高（Werner 等 2021） |
+| 叹气 | 平均五分多钟一次（「不规则」50 时）：吸得更深更长（时长 ×1.45，+4 dB），呼得更长（×1.35，+3 dB），之后多停一会儿 | 静息时每几分钟叹一口气（Vlemincx 等 2010，Severs 等 2022） |
+| 一口气的包络 | 功率包络（dB，相对峰值）在峰值之前按 (1 − u/u₀)^p 起、之后按 ((u − u₀)/(1 − u₀))^q 落；五个参数按实录两百多口气的中位包络拟合。枕边：吸气慢慢起、中间最响、慢慢落，呼气起得快、前三分之一最响、拖一个长尾；喘息：两头陡、中间平；吹气：吸气越吸越响、戛然而止。每一口的峰值位置和陡缓再随机变一点 | 实录的中位包络；合成结果和它的平均偏差 0.3–1.2 dB |
+| 气声的频谱 | 白噪声过 10 个双二阶滤波器（高通、7 个峰值均衡、2 个低通），吸气、呼气各一套；系数用最小二乘拟合实录近耳的 1/12 倍频程中位谱，拟合前先除掉这个位置近耳 HRTF 的起伏（之后要按 HRIR 渲染）。每一口共振峰的频率（±6 %）和高度（±2 dB）随机偏一点 | 拟合的均方根误差：枕边 1.6 / 1.3 dB（吸 / 呼），喘息 1.4 / 1.0 dB，吹气 2.2 / 0.6 dB；实录里枕边 1 kHz 峰的位置在 870–1100 Hz 之间变 |
+| 气声的起伏 | 幅度乘上四个时间尺度（250、60、15、4 ms）的随机起伏：对数幅度上的 Ornstein–Uhlenbeck 过程，标准差 0.12–0.16 奈培（呼气 0.20–0.24），各音色再乘一个倍数 | 实录的包络调制谱和峰度；合成结果的调制谱和实录相差 1.5 dB 以内，峰度 4.3 / 7.0（实录 4.05 / 8.85） |
+| 音色随气流变 | 一口气的开头和结尾（气流小）低频相对留得多、后半口高频掉得更多：两个搁架滤波器的增益跟着包络走 | 实录：一口气的尾巴上，吸气的 300 Hz 比 1 kHz 少掉约 4 dB、2 kHz 多掉约 4 dB。湍流声的谱峰频率和流速成正比（St ≈ 0.2） |
+| 气流 | 每只耳朵各一路互不相关的白噪声，过 20 Hz 高通、二阶低通（转折频率和 Q 按音色取：44.5 Hz / 64 Hz / 67 Hz）和一个一阶低通，不经过 HRTF，直接加到那只耳朵上。功率跟着呼气气声包络的 0.7 次方走，每一口再有"吹得准不准"的随机（对数正态，7 dB）；吹得越强转折频率越高（每 37 dB 一个倍频程）。只有呼气有 | 实录的气流谱（上表；合成结果的谱形和实录相差 1.0–1.8 dB）；实录里气声掉 18 dB 时气流掉约 13 dB。风噪 ∝ 流速的 4.7 次方（van den Berg 2006）、湍流声 ∝ 流速的 6 次方（Stevens 1971），比值也是 0.7 上下 |
+| 气流的起伏 | 再乘两个时间尺度（250、60 ms）的随机起伏，标准差各 0.17 奈培 | 实录的低频包络在 1–8 Hz 比平稳噪声多 6 dB 起伏、波形峰度 3.4；合成结果 7 / 6 / 5 dB、峰度 3.9 |
+| 气流随距离 | 嘴离那只耳朵 6 cm 以内不变，再远按 (6 cm / 距离)^2.33 衰减；嘴不在这只耳朵这一侧时吹不到 | 圆射流的势核约 5 倍口径，之后中心线流速 ∝ 1/距离（Hussein 等 1994）；口部开口约 1.2 cm²（Abkarian 等 2020）；风噪功率 ∝ 流速的 4.67 次方 |
+| 气流太强时收住 | 气流的均方根最高到"人声的目标响度 − 2 dB"（dBFS），接近时平滑地压（压的是响度，不是削波形） | 实录归一到 −26 LUFS 时气流的均方根中位约 −22 dBFS、峰值已经到满刻度；程序把人声拉到 −16 LUFS，气流按实录的比例放会让限制器把人声一起压低 |
+| 位置 | 气声是一个点声源，按 KU100 近场 HRIR 放在耳边（方位 92°，默认离耳 2 cm：近耳比远耳高约 27 dB），方位、高度、距离各有一点慢慢的晃动（时间常数 2.5–4 s） | 实录的两耳差 22–29 dB；表里离耳 1.75 cm 时是 30.7 dB |
+| 换耳 | 按「移动频率」累计，到了就在这一轮呼完之后、下一轮吸气之前走过去：0.5–1.4 秒，七成从脸前、三成从脑后绕，中间离头中心 20 cm。「左右」偏向哪边，那边待得久 | 实录里是几分钟才换一次边（换边时常夹着说话声）；这里给成可调的 |
+| 响度 | 增益按期望功率解析地算：滤波器频响 × 这个位置的 HRIR × 回放补偿 × K 加权 × 包络的平均，吸气和呼气里以响的那一路为准。呼吸着的时候气声的响度 = 人声的目标响度 + 音量（dB） | 完全规律时实测和标称相差 1.5 dB 以内；默认的不规则程度下 4 dB 以内（一口气短于 1 秒时响度计的读数偏低约 2 dB，听起来并不更轻，没有去补） |
+
+五种音色：枕边、喘息、吹气各按上表的一段实录标定；**低沉**是把枕边的全部共振频率乘 0.86（Hanna 等 2018：吸气时男 / 女声的共振约 880 / 1020 Hz、1335 / 1490 Hz）；**鼻息**没有对应的实录，按文献搭的（鼻呼气声的能量在 1.3 和 2.3 kHz 两处——Seren 2005），低频少、气流弱 8 dB、起伏小。
+
+### 和实录对照
+
+三种预设各生成 15 分钟（只在右耳、KU100 原机音色），加上和实录一样高的底噪，用分析实录的同一套脚本统计：
+
+| | 枕边：实录 → 合成 | 喘息：实录 → 合成 | 吹气：实录 → 合成 |
+|---|---|---|---|
+| 一轮（中位） | 7.05 → 7.18 s | 3.13 → 3.20 s | 3.84 → 3.64 s |
+| 吸气 / 呼气的时长 | 1.94 / 2.21 → 1.98 / 2.21 s | 0.75 / 1.09 → 0.74 / 1.09 s | 0.71 / 0.57 → 0.69 / 0.59 s |
+| 吸气后 / 呼气后的间隔 | 1.08 / 2.04 → 1.13 / 1.79 s | 0.28 / 0.70 → 0.26 / 0.88 s | 0.73 / 0.84 → 0.70 / 1.22 s |
+| 近耳比远耳高（吸气） | 28.3 → 26.5 dB | 28.8 → 25.0 dB | 22.2 → 21.0 dB |
+| 2–8 kHz 相对 250 Hz–1 kHz（吸 / 呼） | −16.6 / −28.9 → −15.1 / −27.9 dB | +1.3 / −13.2 → +1.5 / −15.6 dB | −8.1 / −12.1 → −9.1 / −15.0 dB |
+| 吸气谱的偏差（1/12 倍频程，对齐电平后的均方根） | 1.7 dB（160 Hz–5 kHz） | 1.5 dB（140 Hz–5 kHz） | 2.4 dB（140 Hz–5 kHz） |
+| 呼气气声谱的偏差 | 2.8 dB（500 Hz–5 kHz） | 1.0 dB（900 Hz–5 kHz） | 2.4 dB（700 Hz–5 kHz） |
+| 气流谱形的偏差（30–270 Hz） | 1.8 dB | 1.0 dB | 1.1 dB |
+| 呼气时低频比 250 Hz–4 kHz 高 | 26.2 → 20.8 dB | 24.8 → 24.5 dB | 26.6 → 22.6 dB |
+| 包络和实录中位包络的平均偏差（吸 / 呼） | 1.2 / 1.1 dB | 0.3 / 0.5 dB | 1.0 / 3.6 dB |
+| 每一口响度的标准差（吸气） | 4.8 → 5.6 dB | 5.1 → 4.7 dB | 4.8 → 3.9 dB |
+
+试听文件在 `~/Downloads/ASMR_KU100测试/`：`呼吸音_1…3` 是三种预设各 90 秒，旁边的 `…对照…` 是同一音色的实录片段（响度对齐）；`呼吸音_4、5` 是鼻息和低沉；`呼吸音_6、7` 是人声加呼吸音。
+
+### 还没做到的
+
+- 这些对照都是量出来的，**还没有人听过**；真不真最后要靠耳朵定。
+- 只有气，没有嗓音：实录里夹着的轻哼、吞咽、嘴唇和口水的"啧"声都没有做（吹气那段实录的呼气里有不少咔嗒声）。
+- 喘息、吹气的呼气气声在 900 / 700 Hz 以下被气流盖住，量不到，那一段按平的算。
+- 参考是有损压缩的音轨（吹气那段只有 57 kbps），电平很低的高频细节可能已经被编码器丢掉；5 kHz 以上没有拟合。
+- 鼻息、低沉没有对应的实录。
+- 气流太强时会被收住（见上表），所以音量开大以后「气流」滑块 60 以上变化不大；想要实录那样"气流远大于气声"的比例，把音量调低。
+- 默认音量是 50（气声比人声低 20 dB）：只有呼吸音时整轨约 −26…−28 LUFS，和几段枕边呼吸实录的整轨响度相当（换气声比同一段录音里的语音低约 27 dB——Werner 等 2021，说的是说话之间的换气，耳边呼吸比那个响）。
+
+### 文献
+
+- Werner、Fuchs、Trouvain、Kürbis、Möbius、Birkholz 2024, *Acoustics of breath noises in human speech: descriptive and three-dimensional modeling approaches*（JSLHR 67，[doi:10.1044/2023_JSLHR-23-00112](https://doi.org/10.1044/2023_JSLHR-23-00112)）；Werner、Fuchs、Trouvain、Möbius 2021, [Inhalations in speech: acoustic and physiological characteristics](https://www.coli.uni-saarland.de/~trouvain/docs/Werner_et_al_2021b.pdf)（Interspeech）
+- Nakano、Ogata、Goto、Hiraga 2008, *Analysis and automatic detection of breath sounds in unaccompanied singing voice*（ICMPC 10；数字转引自 Werner 等 2024）
+- Hanna、Smith、Wolfe 2018, *How the acoustic resonances of the subglottal tract affect the impedance spectrum measured through the lips*（JASA 143，[doi:10.1121/1.5033330](https://doi.org/10.1121/1.5033330)；共振表转引自 Werner 等 2024）
+- Alshaer、Fernie、Bradley 2011, *Monitoring of breathing phases using a bioacoustic method in healthy awake subjects*（J. Clin. Monit. Comput. 25，[doi:10.1007/s10877-011-9307-z](https://doi.org/10.1007/s10877-011-9307-z)）；Seren 2005, *Frequency spectra of normal expiratory nasal sound*（Am. J. Rhinol. 19）
+- Gavriely & Cugell 1996, *Airflow effects on amplitude and spectral content of normal breath sounds*（J. Appl. Physiol. 80，[doi:10.1152/jappl.1996.80.1.5](https://doi.org/10.1152/jappl.1996.80.1.5)）；Stevens 1971, *Airflow and turbulence noise for fricative and stop consonants*（JASA 50，[doi:10.1121/1.1912751](https://doi.org/10.1121/1.1912751)）
+- 节律：Tobin 等 1988, *Variability of resting respiratory drive and timing in healthy subjects*（J. Appl. Physiol. 65）；Modarreszadeh、Bruce、Gothe 1990, *Nonrandom variability in respiratory cycle parameters of humans during stage 2 sleep*（J. Appl. Physiol. 69）；Peng 等 2002, *Quantifying fractal dynamics of human respiration*（Ann. Biomed. Eng. 30）；Motamedi-Fakhr 等 2017（Physiol. Rep. 5:e13124：静息 14 次/分，吸气 1.7 s，呼气 2.5 s）
+- 叹气：Vlemincx 等 2010, *Respiratory variability preceding and following sighs*（Biol. Psychol. 84）；Severs、Vlemincx、Ramirez 2022（Biol. Psychol. 170）
+- 风噪：van den Berg 2006, [The sound of high winds](https://pure.rug.nl/ws/portalfiles/portal/14548137/17_thesis.pdf) 第 VIII 章（同 JASA 119:824）；Strasberg 1988, *Dimensional analysis of windscreen noise*（JASA 83，[doi:10.1121/1.396148](https://doi.org/10.1121/1.396148)）；Morgan & Raspet 1992（JASA 92）；Nelke & Vary 2014, [Measurement, analysis and simulation of wind noise signals for mobile communication devices](https://www.iks.rwth-aachen.de/fileadmin/publications/nelke14a.pdf)（IWAENC）；Zakis 2011（JASA 129：KEMAR 耳边 3 m/s 的风约 85 dB SPL）
+- 呼出的气流：Abkarian 等 2020, [Speech can produce jet-like transport relevant to asymptomatic spreading of virus](https://arxiv.org/abs/2006.10671)（PNAS：呼吸 0.5–2 m/s，口部开口约 1.2 cm²，射流张角约 20°）；Tang 等 2013, *Airflow dynamics of human jets: sneezing and breathing*（PLoS ONE，[doi:10.1371/journal.pone.0059970](https://doi.org/10.1371/journal.pone.0059970)）；Hussein、Capp、George 1994（J. Fluid Mech. 258：圆射流中心线流速 ≈ 5.8·d/x）
+- 喷麦：Shiota 等 2015, *Voice liveness detection algorithms based on pop noise caused by human breath*（Interspeech：20–100 ms 的突发，能量在极低频）
+- 近场：Brungart & Rabinowitz 1999, *Auditory localization of nearby sources. Head-related transfer functions*（JASA 106，[doi:10.1121/1.427180](https://doi.org/10.1121/1.427180)）
+- 纹理：McDermott & Simoncelli 2011（见上面雨声的文献）；Farnell 2010, *Designing Sound*, Practical 18: Wind
 
 ## 和参考视频（BV1KPJDzHEVV）的区别
 

@@ -214,15 +214,15 @@ internal object EngineCore {
         syncRain()
     }
 
-    /** 参数换过之后：记下背景音音量（决定雨声开不开）；导入整份配置时连原声开关一起用配置里的。 */
+    /** 参数换过之后：记下背景音和呼吸音里较大的音量（决定那条输出流开不开）；导入整份配置时连原声开关一起用配置里的。 */
     private fun readParams(applyDry: Boolean = false) {
         val p = Engine.getParamsJson()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
-        bgLevel = p.optDouble("bg_level", 0.0)
+        bgLevel = maxOf(p.optDouble("bg_level", 0.0), p.optDouble("blow_level", 0.0))
         if (applyDry) setDry(p.optBoolean("dry", false)) else syncRain()
     }
 
     /**
-     * 雨声：在拦截、不是原声、背景音音量 > 0 时开（和安卓版一样，监听原声时没有效果也没有雨声）。
+     * 雨声和呼吸音：在拦截、不是原声、两样里有音量 > 0 的时开（和安卓版一样，监听原声时没有效果也没有这两样）。
      * 主播模式在返听时不开：麦克风那一路的引擎里已经带着雨声（和人声一起送出去、一起返听），再放一份就响两份。
      */
     private fun syncRain() {

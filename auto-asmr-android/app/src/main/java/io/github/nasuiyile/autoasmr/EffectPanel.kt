@@ -271,8 +271,8 @@ private fun LinkRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title
     }
 }
 
-fun statusLine(tele: FloatArray, audibleTitle: String?, rain: Boolean = false): String {
-    if (tele.isEmpty() || tele[0] <= 0f) return if (audibleTitle != null) "等待声音：$audibleTitle" else if (rain) "雨声 · 没有正在出声的网页" else "没有正在出声的网页"
+fun statusLine(tele: FloatArray, audibleTitle: String?, rain: Boolean = false, bgName: String = "雨声"): String {
+    if (tele.isEmpty() || tele[0] <= 0f) return if (audibleTitle != null) "等待声音：$audibleTitle" else if (rain) "$bgName · 没有正在出声的网页" else "没有正在出声的网页"
     val rate = if (tele[8] >= 44000f && tele[8] < 45000f) "44.1 kHz" else String.format(Locale.ROOT, "%.0f kHz", tele[8] / 1000f)
     val err = if (tele[10] > 0f) " · 引擎出错，已改原声" else ""
     return String.format(Locale.ROOT, "正在处理%s · %s · 延迟 %.1f ms · 占用 %.1f%%%s", audibleTitle?.let { "：$it" } ?: "", rate, tele[6], tele[5], err)

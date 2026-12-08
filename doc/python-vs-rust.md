@@ -14,4 +14,6 @@ Rust 版多出来的：实时模式（含"话少时也一直在动"）、试听�
 
 Rust 版的「固定原声底噪」在实时和文件模式、安卓与 Chromium 上使用同一套分离器。Python 脚本仍把整个输入声道送入移动声源。
 
+背景音（雨声、雷声）和自动生成的呼吸音（`--blow`，耳边呼吸 / 吹气）只有 Rust 版有：它们是实时发生器，Python 脚本没有对应的部分，也没有移植。
+
 Rust 版没有移植的：合成房间（treated / bedroom / living）、爆破音气团、`phrase` / `pingpong` / `wander` / `path` 运动模式。需要这些请用 Python 版。

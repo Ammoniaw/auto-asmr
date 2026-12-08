@@ -1,9 +1,9 @@
 //! 命令行：不带参数启动图形界面；`convert` 转换文件；`align` 看几段音频怎么对齐；`bg` 只生成背景音（雨声）；
-//! `devices` 列出音频设备；`bench` 测处理速度。
+//! `breath` 只生成呼吸音；`devices` 列出音频设备；`bench` 测处理速度。
 
 use crate::dsp::engine::{Engine, EngineConfig, PostMode};
 use crate::dsp::mix::{self, Voice, MAX_VOICES, PRESETS};
-use crate::dsp::params::{MotionMode, Params, Playback, Via};
+use crate::dsp::params::{BlowTimbre, MotionMode, Params, Playback, Via};
 use crate::dsp::tables::tables;
 use crate::dsp::{FS, FS_USIZE, R_MAX, R_MIN};
 use crate::offline::{convert, convert_mix, default_mix_output, default_output, Channel, ConvertOptions, Duo, MixInput, MixOptions};
@@ -20,6 +20,8 @@ pub const HELP: &str = "auto-asmr —— KU100 双耳 ASMR 空间化（纯 CPU�
   auto-asmr convert <输入1> <输入2> --mix [选项]   多音频合成：2–4 个音频各放一个位置（默认一左一右），合成一个文件
   auto-asmr align <输入1> <输入2> … [--channel …]   只看自动对齐的结果：每段从哪里开始用、裁掉多少（不输出音频）
   auto-asmr bg -o <文件> [--duration 秒] [--lufs L] [背景音选项]   只生成背景音（雨声），按 --lufs（默认 −20）定响度
+  auto-asmr breath -o <文件> [--duration 秒] [--lufs L] [呼吸音选项]   只生成呼吸音（耳边呼吸 / 吹气）：和转换时加在人声旁边的
+                                     一样响，--lufs 是人声的目标响度（默认 −16）；默认枕边呼吸预设
   auto-asmr devices                  列出本机的音频输入 / 输出设备
   auto-asmr bench                    测试处理速度
 
@@ -77,6 +79,24 @@ convert 的选项（括号里是默认值）：
   --rain-drip <0–100>     屋檐滴水「嗒」：越大越快、地方越多（最多 3 处），0 = 没有（0）
   --thunder <0–100>       雷声（可选）：0 = 没有；越大越近、越频繁、越响——1 ≈ 4 分钟一次、8 km 外的闷雷，
                           50 ≈ 77 秒、3.5 km，100 ≈ 25 秒、1.5 km；打开后 3–10 秒内来第一声（0）
+ 呼吸音（实时生成的耳边呼吸 / 吹气，不用录音素材；人声不受影响，没有人声的地方也在。界面里叫「呼吸音」）
+  --blow pillow|pant|ear|off   三个预设各照一段 KU100 实录：pillow = 枕边呼吸（每分钟 8 次，慢慢地吸、慢慢地呼，
+                          呼气时气流吹在耳朵上）；pant = 急促喘息（每分钟 20 次，吸气短而响亮，紧接着一口气流很足的呼气）；
+                          ear = 耳边吹气（每分钟 18 次，轻轻吸一口，然后一小口很强的气流吹在耳朵上）。都贴着一只耳朵、
+                          不定时换边，气声比人声低 20 dB；后面写的呼吸音选项再覆盖它
+  --blow-level <0–100>    音量（0 = 关）：1–100 对应气声比人声的目标响度低 40 … 0 dB（预设 50 = 低 20 dB）；气流在气声之上
+  --blow-timbre pillow|pant|blow|nose|deep   音色（一个人、一种呼吸的方式）：pillow = 枕边（慢而暗）；pant = 喘息（快而亮）；
+                          blow = 吹气（气流最猛）——这三种各按一段实录标定；nose = 鼻息（轻而细，按文献推算）；
+                          deep = 低沉（枕边降到男声的共振）（pillow）
+  --blow-rate <次/分>     呼吸频率：连着呼吸时一分钟几次，一吸一呼算一次；8 = 枕边呼吸的实录，平静时的自然呼吸是 12–16，
+                          喘息 / 吹气的实录是 18–20（这两种音色时不时还会停一下）（8）
+  --blow-air <0–100>      气流：呼气时气流直接吹到耳朵上的低频「呼呼」声，0 = 没有，75 ≈ 参考实录，100 = 实录里最强的（75）
+  --blow-inhale <0–100>   吸气声：0 = 吸气没有声音，50 = 和参考实录一样，100 = 比它响 10 dB（50）
+  --blow-tone <0–100>     明暗：50 = 这种音色本来的样子，往 0 更闷，往 100 更亮（50）
+  --blow-random <0–100>   不规则：每一口的长短、深浅、停顿、换耳的时机有多随机；0 = 像节拍器，50 ≈ 参考实录（50）
+  --blow-dist <厘米>      离耳距离：0.8–15，越近两耳差别越大、气流越足（2）
+  --blow-move <次/分>     移动频率：平均每分钟换几次耳朵（不定时，在两口气之间换），0 = 不换（1）
+  --blow-side <−100–100>  左右：−100 只在左耳、0 两边一样、100 只在右耳，中间的值偏向那一边（0）
  贴耳感
   --dist <米>             贴耳时嘴到头中心的距离（0.105，即离耳约 1.7 cm）
   --isolation <dB>        远耳额外压低（32）      --presence <dB>     近耳临场感（3）
@@ -141,6 +161,29 @@ fn parse_bg_preset(p: Params, v: Option<&str>) -> Result<Params, String> {
     }
 }
 
+/// `--blow` 的预设：pillow（枕边呼吸）、ear（耳边吹气）或 off。
+fn parse_blow_preset(p: Params, v: Option<&str>) -> Result<Params, String> {
+    match v {
+        Some("pillow") | Some("枕边呼吸") | Some("breath") => Ok(p.blow_pillow()),
+        Some("pant") | Some("急促喘息") => Ok(p.blow_pant()),
+        Some("ear") | Some("耳边吹气") | Some("blow") => Ok(p.blow_ear()),
+        Some("off") | Some("关") => Ok(Params { blow_level: 0.0, ..p }),
+        _ => Err("--blow 只能是 pillow、pant、ear 或 off".into()),
+    }
+}
+
+/// `--blow-timbre` 的取值。
+fn parse_blow_timbre(v: Option<&String>) -> Result<BlowTimbre, String> {
+    match v.map(|s| s.to_lowercase()).as_deref() {
+        Some("pillow" | "枕边") => Ok(BlowTimbre::Pillow),
+        Some("pant" | "喘息") => Ok(BlowTimbre::Pant),
+        Some("blow" | "吹气") => Ok(BlowTimbre::Blow),
+        Some("nose" | "鼻息") => Ok(BlowTimbre::Nose),
+        Some("deep" | "低沉") => Ok(BlowTimbre::Deep),
+        _ => Err("--blow-timbre 只能是 pillow、pant、blow、nose 或 deep".into()),
+    }
+}
+
 fn parse_on_off(value: Option<&String>, name: &str) -> Result<bool, String> {
     match value.map(String::as_str) {
         Some("on") => Ok(true),
@@ -163,13 +206,26 @@ fn realtime_breath_options(p: &mut Params, args: &[String]) -> Result<(), String
     Ok(())
 }
 
-/// 背景音的选项（convert 和 bg 共用）；是背景音选项时返回 true。
+/// 背景音和呼吸音的选项（convert、bg、breath 共用）；是这两组里的选项时返回 true。
 fn parse_bg_option(p: &mut Params, name: &str, it: &mut std::iter::Peekable<std::slice::Iter<String>>) -> Result<bool, String> {
+    if name == "--blow-timbre" {
+        p.blow_timbre = parse_blow_timbre(it.next())?;
+        return Ok(true);
+    }
     let mut f = |lo: f32, hi: f32| parse_f(it.next(), name).map(|v| v.clamp(lo, hi));
     match name {
-        "--bg" => {
+        "--bg" | "--blow" => {
             it.next();
         }
+        "--blow-level" => p.blow_level = f(0.0, 100.0)?,
+        "--blow-rate" => p.blow_rate = f(3.0, 30.0)?,
+        "--blow-air" => p.blow_air = f(0.0, 100.0)?,
+        "--blow-inhale" => p.blow_inhale = f(0.0, 100.0)?,
+        "--blow-tone" => p.blow_tone = f(0.0, 100.0)?,
+        "--blow-random" => p.blow_random = f(0.0, 100.0)?,
+        "--blow-dist" => p.blow_dist = f(0.8, 15.0)?,
+        "--blow-move" => p.blow_move = f(0.0, 12.0)?,
+        "--blow-side" => p.blow_side = f(-100.0, 100.0)?,
         "--bg-level" => p.bg_level = f(0.0, 100.0)?,
         "--rain" => p.rain = f(0.0, 100.0)?,
         "--bg-pan" => p.bg_pan = f(-100.0, 100.0)?,
@@ -261,6 +317,87 @@ fn run_bg(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `breath`：只生成呼吸音，写成双耳 WAV。默认枕边呼吸预设；响度和转换时加在人声旁边的一样
+/// （`--lufs` 是人声的目标响度，默认 −16），开头 1 秒淡入、结尾 2 秒淡出。
+fn run_breath(args: &[String]) -> Result<(), String> {
+    use crate::dsp::breath::Breath;
+    use crate::dsp::dynamics::{Limiter, LoudnessMeter};
+    let mut p = Params::default().blow_pillow();
+    if let Some(i) = args.iter().position(|a| a == "--blow") {
+        p = parse_blow_preset(p, args.get(i + 1).map(|s| s.as_str()))?;
+    }
+    let (mut out, mut secs, mut lufs, mut bits) = (PathBuf::from("breath.wav"), 60.0f32, -16.0f32, 24u16);
+    let mut it = args.iter().peekable();
+    while let Some(a) = it.next() {
+        let name = a.as_str();
+        if parse_bg_option(&mut p, name, &mut it)? {
+            continue;
+        }
+        match name {
+            "-o" | "--output" => out = PathBuf::from(it.next().ok_or("-o 后面缺少文件名")?),
+            "--duration" => secs = parse_f(it.next(), name)?.max(1.0),
+            "--lufs" => lufs = parse_f(it.next(), name)?,
+            "--bits" => bits = if parse_f(it.next(), name)? as u16 == 16 { 16 } else { 24 },
+            "--seed" => p.seed = parse_f(it.next(), name)? as u64,
+            "--headphone" => {
+                p.playback = match it.next().map(|s| s.to_lowercase()).as_deref() {
+                    Some("native" | "none" | "ku100") => Playback::Native,
+                    Some("diffuse" | "df") => Playback::Diffuse,
+                    _ => return Err("breath 的 --headphone 只能是 diffuse 或 native".into()),
+                }
+            }
+            _ => return Err(format!("breath 不认识的选项 {name}")),
+        }
+    }
+    let cfg = EngineConfig::new(p.clone(), None);
+    let setup = cfg.derived.breath.clone().ok_or("呼吸音是关着的（--blow off 或 --blow-level 0）")?;
+    let mut breath = Breath::new(setup, p.seed, cfg.derived.playback.as_ref());
+    breath.prime_gain(lufs);
+    let n = (secs * FS) as usize;
+    let spec = hound::WavSpec { channels: 2, sample_rate: FS_USIZE as u32, bits_per_sample: bits, sample_format: hound::SampleFormat::Int };
+    let mut wav = hound::WavWriter::create(&out, spec).map_err(|e| format!("无法写入 {}：{e}", out.display()))?;
+    let full = if bits == 16 { 32767.0 } else { 8_388_607.0 };
+    let mut lim = Limiter::new(6.0, 40.0);
+    let ld = lim.delay();
+    let ceiling = 10f32.powf(-1.0 / 20.0) * 0.97;
+    let mut meter = LoudnessMeter::new();
+    let (mut l, mut r) = (vec![0f32; 4096], vec![0f32; 4096]);
+    let (fi, fo) = (FS_USIZE.min(n / 4), (2 * FS_USIZE).min(n / 3));
+    let t0 = std::time::Instant::now();
+    let mut i = 0;
+    while i < n + ld {
+        let m = 4096.min(n + ld - i);
+        l[..m].fill(0.0);
+        r[..m].fill(0.0);
+        breath.render_add(lufs, &mut l[..m], &mut r[..m]);
+        for k in 0..m {
+            let j = i + k;
+            let a = if j < fi { 0.5 - 0.5 * (std::f32::consts::PI * j as f32 / fi as f32).cos() } else { 1.0 };
+            let left = n.saturating_sub(j);
+            let b = if left < fo { 0.5 - 0.5 * (std::f32::consts::PI * left as f32 / fo as f32).cos() } else { 1.0 };
+            let (x, y) = lim.process(l[k] * a * b, r[k] * a * b, ceiling);
+            if j >= ld {
+                meter.push(x, y);
+                wav.write_sample((x.clamp(-1.0, 1.0) * full).round() as i32).map_err(|e| e.to_string())?;
+                wav.write_sample((y.clamp(-1.0, 1.0) * full).round() as i32).map_err(|e| e.to_string())?;
+            }
+        }
+        i += m;
+    }
+    wav.finalize().map_err(|e| e.to_string())?;
+    println!("{}", crate::dsp::breath::describe(&p, false));
+    println!(
+        "完成：{}  ({secs:.1} s，{:.1} LUFS；呼吸 {} 轮，换耳 {} 次，叹气 {} 次；生成用时 {:.2} s)",
+        out.display(),
+        meter.integrated(),
+        breath.n_breaths,
+        breath.n_moves,
+        breath.n_sighs,
+        t0.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 fn parse_f(v: Option<&String>, name: &str) -> Result<f32, String> {
     v.ok_or(format!("{name} 后面缺少数值"))?.parse::<f32>().map_err(|_| format!("{name} 的值不是数字"))
 }
@@ -311,6 +448,13 @@ pub fn run(args: Vec<String>) -> i32 {
             }
         },
         "bg" => match run_bg(&args[1..]) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("错误：{e}");
+                2
+            }
+        },
+        "breath" => match run_breath(&args[1..]) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("错误：{e}");
@@ -421,6 +565,10 @@ fn run_convert(args: &[String]) -> Result<(), String> {
     // 背景音的预设也先生效，后面的背景音选项再覆盖
     if let Some(i) = args.iter().position(|a| a == "--bg") {
         p = parse_bg_preset(p, args.get(i + 1).map(|s| s.as_str()))?;
+    }
+    // 呼吸音的预设同理
+    if let Some(i) = args.iter().position(|a| a == "--blow") {
+        p = parse_blow_preset(p, args.get(i + 1).map(|s| s.as_str()))?;
     }
     let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
@@ -861,12 +1009,20 @@ fn run_convert(args: &[String]) -> Result<(), String> {
 /// 打印走位统计；可以模拟小音量麦克风（--gain）、底噪（--noise）、说得少（--sparse）、开头静音（--lead）。
 ///   auto-asmr rt-sim <音频> [--duration 秒] [--gain dB] [--noise dBFS] [--sparse 说秒/停秒] [--lead 秒]
 ///                    [--style ku100] [--mode …] [--pause-motion x] [--denoise [dB]] [--no-level]
+///                    [--bg rain-night] [--blow pillow|pant|ear]
 ///                    [--manual "秒:方位角,距离,高度;…;秒:auto"] [-o 输出.wav]
 fn run_rt_sim(args: &[String]) -> Result<(), String> {
     let (mut p, _) = style_from_args(args)?;
     let get = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
     let getf = |name: &str| get(name).and_then(|v| v.parse::<f32>().ok());
     realtime_breath_options(&mut p, args)?;
+    // 背景音、呼吸音的预设（主播模式里它们和人声一起出）
+    if let Some(v) = get("--bg") {
+        p = parse_bg_preset(p, Some(v.as_str()))?;
+    }
+    if let Some(v) = get("--blow") {
+        p = parse_blow_preset(p, Some(v.as_str()))?;
+    }
     let input = PathBuf::from(args.first().ok_or("缺少输入文件")?);
     let mut opts = ConvertOptions::new(input);
     opts.duration = getf("--duration").map(|v| v as f64);

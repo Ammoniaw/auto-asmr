@@ -213,7 +213,7 @@ pub extern "C" fn asmr_doc_text() -> i32 {
 
 /// 界面要显示的内容（JSON）：`params`（全部参数，字段名同配置文件）、`dry`、
 /// `derived`（界面上的换算值：`ear_cm` 贴耳距离、`manual_cm` 手动摆位的离头距离、`moves_per_min` 移动频率、
-/// `denoise` 降噪滑条、`bg_db` 雨声比人声低多少 dB，关闭时为 null；`style` 选中的风格，编号同 `style`，
+/// `denoise` 降噪滑条、`bg_db` 雨声比人声低多少 dB、`blow_db` 呼吸音的气声比人声低多少 dB，关闭时为 null；`style` 选中的风格，编号同 `style`，
 /// 参数和哪个风格都对不上时为 null）、
 /// `doc`（配置文件里 `params` 之外、和桌面版共用的左右双人设置：`duo_ms`、`mix_follow`、`mix_balance`）。
 /// 插件风格按钮的编号（`style` 0..4）对应的风格名（[`Params::STYLES`]）。
@@ -233,6 +233,7 @@ pub extern "C" fn asmr_doc_ui() -> i32 {
                     "moves_per_min": p.moves_per_min(),
                     "denoise": p.denoise_slider(),
                     "bg_db": p.bg_db(),
+                    "blow_db": p.blow_db(),
                     "style": p.active_style().and_then(|n| STYLE_ORDER.iter().position(|x| *x == n)),
                 },
                 "doc": {
@@ -253,6 +254,7 @@ pub extern "C" fn asmr_doc_ui() -> i32 {
 /// - `dry`：true = 监听原声，false = 输出效果
 /// - `style`：0 = 贴耳加强，1 = KU100 实录，2 = 掏耳，3 = 呼吸音，4 = 听歌（同桌面版的风格按钮，只改风格相关的参数）
 /// - `bg_preset`：`"rain_night"` = 雨夜，`"off"` = 关掉背景音
+/// - `blow_preset`：`"pillow"` = 枕边呼吸，`"pant"` = 急促喘息，`"ear"` = 耳边吹气，`"off"` = 关掉呼吸音
 /// - `ear_cm`、`manual_cm`、`moves_per_min`、`denoise`：界面上的换算值（见 `asmr_doc_ui`）
 /// - `mode`：换左右移动的方式，「响度随位置变化」跟着换成这个方式的默认值（同桌面版）
 /// - `duo_ms`（0–300，0 = 关）、`mix_follow`（true = 一起移动）、`mix_balance`（0–100）：左右双人（同桌面版配置文件）
@@ -302,6 +304,13 @@ fn set_field(doc: &mut Saved, key: &str, v: serde_json::Value) -> Result<(), Str
             Some("rain_night") => *p = p.clone().bg_rain_night(),
             Some("off") => p.bg_level = 0.0,
             _ => return Err("bg_preset 只能是 \"rain_night\" 或 \"off\"".into()),
+        },
+        "blow_preset" => match v.as_str() {
+            Some("pillow") => *p = p.clone().blow_pillow(),
+            Some("pant") => *p = p.clone().blow_pant(),
+            Some("ear") => *p = p.clone().blow_ear(),
+            Some("off") => p.blow_level = 0.0,
+            _ => return Err("blow_preset 只能是 \"pillow\"、\"pant\"、\"ear\" 或 \"off\"".into()),
         },
         "ear_cm" => p.set_ear_cm(num()?),
         "manual_cm" => p.set_manual_cm(num()?),
@@ -435,7 +444,8 @@ impl Processor {
 
     /// 现在是不是因为输入静音太久而没跑引擎（[`IDLE_AFTER`]）。
     pub fn idle(&self) -> bool {
-        self.quiet >= IDLE_AFTER && self.solo.config().params.bg_level <= 0.0
+        let p = &self.solo.config().params;
+        self.quiet >= IDLE_AFTER && p.bg_level <= 0.0 && p.blow_level <= 0.0
     }
 
     /// 配置换过了就换上（只换 `Arc`）。左右双人开 / 关、换排布时重新建一份（会分配内存，只在用户改这两项的那一下）。
@@ -721,6 +731,20 @@ mod tests {
         assert!(ui()["derived"]["bg_db"].as_f64().is_some());
         assert_eq!(set("bg_preset", "\"off\""), 0);
         assert!(ui()["derived"]["bg_db"].is_null());
+        // 呼吸音的预设和音色：同桌面版的同名方法
+        assert!(ui()["derived"]["blow_db"].is_null());
+        for (name, timbre, rate) in [("pillow", "Pillow", 8.0), ("pant", "Pant", 20.0), ("ear", "Blow", 18.0)] {
+            assert_eq!(set("blow_preset", &format!("\"{name}\"")), 0);
+            let u = ui();
+            assert_eq!(u["derived"]["blow_db"], -20.0);
+            assert!(u["params"]["blow_timbre"] == timbre && u["params"]["blow_rate"] == rate, "{name}");
+        }
+        assert_eq!(set("blow_timbre", "\"Nose\""), 0);
+        assert_eq!(ui()["params"]["blow_timbre"], "Nose");
+        assert_eq!(set("blow_timbre", "\"Nope\""), -1);
+        assert_eq!(set("blow_preset", "\"x\""), -1);
+        assert_eq!(set("blow_preset", "\"off\""), 0);
+        assert!(ui()["derived"]["blow_db"].is_null() && ui()["params"]["blow_timbre"] == "Nose");
 
         assert!(asmr_lists() > 0);
         let l: serde_json::Value = serde_json::from_str(&out()).unwrap();
@@ -902,6 +926,15 @@ mod tests {
         feed(&mut p, &mut i, 1.0, true);
         let (sub, e) = feed(&mut p, &mut i, 5.0, false);
         assert!(!p.idle() && e > 0.1 && sub == 0, "雨声时静音也要一直有雨：能量 {e}，非规格化 {sub}");
+        // 开着呼吸音：静音时也一直跑（呼吸不断）
+        asmr_doc_reset_params();
+        assert_eq!(set("blow_preset", "\"pant\""), 0);
+        asmr_engine_apply();
+        let mut p = Processor::new();
+        let mut i = 0;
+        feed(&mut p, &mut i, 1.0, true);
+        let (sub, e) = feed(&mut p, &mut i, 8.0, false);
+        assert!(!p.idle() && e > 0.01 && sub == 0, "呼吸音时静音也要一直有呼吸：能量 {e}，非规格化 {sub}");
         asmr_doc_reset_params();
     }
 

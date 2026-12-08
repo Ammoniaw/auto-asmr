@@ -4,6 +4,7 @@
 pub mod align;
 pub mod ambience;
 pub mod balance;
+pub mod breath;
 pub mod analysis;
 pub mod direct;
 pub mod dynamics;

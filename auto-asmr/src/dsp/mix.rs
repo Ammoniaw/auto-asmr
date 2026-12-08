@@ -17,7 +17,8 @@
 
 use super::balance::{BalanceData, Balancer, LiveLevels};
 use super::dynamics::{KWeight, Leveler, Limiter, LoudnessMeter};
-use super::engine::{sync_rain, Engine, EngineConfig, PostMode, Telemetry};
+use super::breath::Breath;
+use super::engine::{render_extras, sync_breath, sync_rain, Engine, EngineConfig, PostMode, Telemetry};
 use super::rain::Rain;
 use super::filters::ema_coef;
 use super::params::{MotionMode, Params};
@@ -309,6 +310,8 @@ pub struct Mixer {
     out_pk: f32,
     /// 背景音（实时模式才有，相加之后加一份；文件模式在第二遍里加）。
     rain: Option<Rain>,
+    /// 呼吸音（同上）。
+    breath: Option<Breath>,
     rain_buf: [Vec<f32>; 2],
     /// 给界面显示的合成状态：输入取各音源中最大的，输出、限幅、自动响度是相加之后的；位置是第 0 个音源的
     /// （立体声对：两个声源的正中间）。
@@ -353,6 +356,7 @@ impl Mixer {
             delays: delay_array(&setup.delays),
             out_pk: 0.0,
             rain: None,
+            breath: None,
             rain_buf: [Vec::new(), Vec::new()],
             tele: Telemetry::default(),
             pair,
@@ -365,6 +369,7 @@ impl Mixer {
     fn with_rain(mut self) -> Self {
         if self.post == PostMode::Realtime {
             sync_rain(&mut self.rain, &self.cfg);
+            sync_breath(&mut self.breath, &self.cfg);
             if self.cfg.params.match_on() {
                 self.leveler.seed_start(-self.level_gain_db());
             }
@@ -485,6 +490,7 @@ impl Mixer {
             return;
         }
         sync_rain(&mut self.rain, &self.cfg);
+        sync_breath(&mut self.breath, &self.cfg);
         if self.cfg.params.match_on() {
             if was_match {
                 self.leveler.bump(old_gain - self.level_gain_db());
@@ -631,19 +637,17 @@ impl Mixer {
                     }
                 }
             }
-            // 背景音：相加之后加一份，和单个音源的引擎一样在自动响度之后、限制器之前
-            let rain_on = match &mut self.rain {
-                Some(rain) => {
-                    for b in self.rain_buf.iter_mut() {
-                        if b.len() < m {
-                            b.resize(SCRATCH, 0.0);
-                        }
+            // 背景音、呼吸音：相加之后加一份，和单个音源的引擎一样在自动响度之后、限制器之前
+            let rain_on = if self.rain.is_some() || self.breath.is_some() {
+                for b in self.rain_buf.iter_mut() {
+                    if b.len() < m {
+                        b.resize(SCRATCH, 0.0);
                     }
-                    let [bl, br] = &mut self.rain_buf;
-                    rain.render(p.target_lufs, &mut bl[..m], &mut br[..m]);
-                    true
                 }
-                None => false,
+                let [bl, br] = &mut self.rain_buf;
+                render_extras(&mut self.rain, &mut self.breath, p.target_lufs, &mut bl[..m], &mut br[..m])
+            } else {
+                false
             };
             for i in 0..m {
                 let (l, r) = (out_l[i], out_r[i]);
@@ -661,9 +665,6 @@ impl Mixer {
                 };
                 out_l[i] = a;
                 out_r[i] = b;
-            }
-            if self.rain.as_ref().map_or(false, |r| r.silent()) {
-                self.rain = None;
             }
         }
         let pk = out_l.iter().chain(out_r.iter()).fold(0f32, |a, &v| a.max(v.abs()));

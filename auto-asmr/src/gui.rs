@@ -518,6 +518,15 @@ impl App {
                 app.s.params = app.s.params.clone().bg_rain_night();
                 app.s.params.bg_level = v.clamp(0.0, 100.0);
             }
+            // AUTO_ASMR_SHOT_BLOW=pillow|pant|ear：呼吸音按这个预设打开
+            if let Ok(v) = std::env::var("AUTO_ASMR_SHOT_BLOW") {
+                let q = app.s.params.clone();
+                app.s.params = match v.trim() {
+                    "pant" => q.blow_pant(),
+                    "ear" => q.blow_ear(),
+                    _ => q.blow_pillow(),
+                };
+            }
             // AUTO_ASMR_SHOT_DUO=<毫秒>：左右双人
             if let Some(v) = std::env::var("AUTO_ASMR_SHOT_DUO").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
                 app.s.duo_ms = v.clamp(0.0, DUO_MAX_MS);
@@ -3159,6 +3168,79 @@ impl App {
         });
     }
 
+    /// 呼吸音（实时生成的耳边呼吸 / 吹气）：关着时折叠成一行；三个预设一键打开。音量为 0 就是关闭。
+    fn params_blow(ui: &mut egui::Ui, p: &mut Params) {
+        use crate::dsp::params::BlowTimbre;
+        let on = p.blow_level > 0.0;
+        let title = match p.blow_db() {
+            Some(db) if ENGLISH.load(Ordering::Relaxed) => format!("Breathing (ear blowing)  ·  {:.0} dB below the voice", -db),
+            Some(db) => format!("呼吸音（耳边吹气）  ·  比人声低 {:.0} dB", -db),
+            None => format!("{}  ·  {}", t("呼吸音（耳边吹气）", "Breathing (ear blowing)"), t("关", "off")),
+        };
+        egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(if on { "blow_on" } else { "blow_off" }).default_open(on).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(t("枕边呼吸", "Pillow breathing")).on_hover_text(t(
+                    "照一段 KU100 枕边呼吸实录：每分钟 8 次，慢慢地吸、慢慢地呼，呼气时气流吹在耳朵上；贴着一只耳朵（离耳 2 cm），平均一分钟换一次边；气声比人声低 20 dB。只改呼吸音这几项",
+                    "After a KU100 pillow-breathing recording: 8 slow breaths a minute, the exhale blowing on your ear; right at one ear (2 cm away), changing sides about once a minute; 20 dB below the voice. Only changes the breathing settings",
+                )).clicked() {
+                    *p = p.clone().blow_pillow();
+                }
+                if ui.button(t("急促喘息", "Panting")).on_hover_text(t(
+                    "照另一段 KU100 实录：每分钟 20 次（时不时停一下），吸气短而响亮，紧接着一口气流很足的呼气。只改呼吸音这几项",
+                    "After another KU100 recording: 20 breaths a minute (with a pause now and then), short bright inhales, each followed by an exhale with plenty of airflow. Only changes the breathing settings",
+                )).clicked() {
+                    *p = p.clone().blow_pant();
+                }
+                if ui.button(t("耳边吹气", "Ear blowing")).on_hover_text(t(
+                    "照第三段 KU100 实录：轻轻吸一口，然后一小口很强的气流吹在耳朵上，每分钟 18 次（时不时停一下），平均一分钟换两次边。只改呼吸音这几项",
+                    "After a third KU100 recording: a soft inhale, then a short, strong puff of air on your ear, 18 times a minute (with a pause now and then), changing sides about twice a minute. Only changes the breathing settings",
+                )).clicked() {
+                    *p = p.clone().blow_ear();
+                }
+                if on && ui.button(t("关", "Off")).clicked() {
+                    p.blow_level = 0.0;
+                }
+            });
+            ui.add(egui::Label::new(RichText::new(t("实时生成，不是录音；人声不受影响，没有人声时也在。和风格里的「呼吸音」不是一回事（那个是处理已经录好的呼吸声）", "Generated live, not a recording; the voice is untouched and the breathing continues when nobody speaks. Not the same as the Breath style (that one processes breathing you have already recorded)")).small().weak()).wrap());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("音色", "Timbre")).on_hover_text(t(
+                    "一个人、一种呼吸的方式：气声的频谱、一轮里各段的长短、气流的强弱。枕边 / 喘息 / 吹气各按一段 KU100 实录标定；鼻息按文献推算；低沉是把枕边的共振降到男声的位置",
+                    "One person, one way of breathing: the spectrum of the breath noise, the timing within a breath, and how hard the air hits. Pillow / Panting / Blowing are each calibrated on a KU100 recording; Nose is derived from the literature; Deep is Pillow with its resonances lowered to a male voice",
+                ));
+                for (v, tip_zh, tip_en) in [
+                    (BlowTimbre::Pillow, "慢而暗的枕边呼吸（女声）：吸气的共振峰在 1 kHz，2 kHz 以上很暗", "Slow, dark pillow breathing (female): inhale resonance at 1 kHz, very dark above 2 kHz"),
+                    (BlowTimbre::Pant, "快而亮：吸气短而响（1.1 和 1.8 kHz），紧接着呼气，呼气几乎全是打在耳朵上的气流", "Fast and bright: short loud inhales (1.1 and 1.8 kHz), each followed at once by an exhale that is almost all airflow on the ear"),
+                    (BlowTimbre::Blow, "吸气轻，然后一小口很强的气流吹在耳朵上", "A soft inhale, then a short, strong puff of air on the ear"),
+                    (BlowTimbre::Nose, "闭着嘴用鼻子呼吸：轻而细，低频少，气流弱（按文献推算，没有对应的实录）", "Breathing through the nose: light and thin, little low end, weak airflow (derived from the literature, no matching recording)"),
+                    (BlowTimbre::Deep, "把「枕边」的共振整体降到男声的位置", "Pillow with its resonances lowered to a male voice"),
+                ] {
+                    ui.selectable_value(&mut p.blow_timbre, v, crate::dsp::breath::timbre_name(v, ENGLISH.load(Ordering::Relaxed))).on_hover_text(t(tip_zh, tip_en));
+                }
+            });
+            let slider = |ui: &mut egui::Ui, label: &str, tip: &str, v: &mut f32, lo: f32, fmt: &dyn Fn(f64) -> String| {
+                ui.label(label).on_hover_text(tip);
+                let s = egui::Slider::new(v, lo..=100.0)
+                    .step_by(1.0)
+                    .fixed_decimals(0)
+                    .custom_formatter(|x, _| fmt(x))
+                    .custom_parser(|s| s.trim().split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '−')).find(|w| !w.is_empty() && *w != "-").and_then(|w| w.replace('−', "-").parse::<f64>().ok()));
+                ui.add(s).on_hover_text(tip);
+                ui.end_row();
+            };
+            egui::Grid::new("gblow").num_columns(2).min_col_width(COL).spacing([10.0, 6.0]).show(ui, |ui| {
+                slider(ui, t("音量", "Volume"), t("气声（听得见的那口气）比人声的目标响度低多少：1 = 低 40 dB，100 = 一样响；0 = 关闭。气流在它之上，按「气流」定比例；太响时自动收住", "How far below the voice's target loudness the breath noise sits: 1 = 40 dB below, 100 = as loud; 0 = off. The airflow sits on top of it in the proportion set by Airflow, and is held back when it would get too loud"), &mut p.blow_level, 0.0, &|x| if x < 0.5 { t("0 关", "0 off").to_string() } else { format!("{x:.0} · −{:.0} dB", 40.0 - 0.4 * x) });
+                row(ui, t("呼吸频率", "Breaths per minute"), t("连着呼吸时一分钟几次（一吸一呼算一次）。8 = 枕边呼吸的实录，平静时的自然呼吸是 12–16，喘息 / 吹气的实录是 18–20（这两种音色时不时还会停一下）", "Breaths per minute while breathing steadily (one in + one out). 8 = the pillow recording, natural quiet breathing is 12–16, the panting / blowing recordings are 18–20 (those two timbres also pause now and then)"), egui::Slider::new(&mut p.blow_rate, 3.0..=30.0).suffix(t(" 次/分", " /min")).fixed_decimals(0));
+                slider(ui, t("气流", "Airflow"), t("呼气时气流直接吹到耳朵上的低频「呼呼」声（只在被吹的那只耳朵里）有多强：0 = 没有，75 = 和这种音色的实录一样，每格 0.4 dB。离耳朵远了很快消失", "How strong the low-frequency rush of the exhaled air hitting your ear is (only in the ear being blown on): 0 = none, 75 = like the recording behind this timbre, 0.4 dB per step. It fades quickly as the mouth moves away from the ear"), &mut p.blow_air, 0.0, &|x| if x < 0.5 { t("0 无", "0 none").to_string() } else { format!("{x:.0} · {:+.0} dB", 0.4 * (x - 75.0)) });
+                slider(ui, t("吸气声", "Inhale"), t("吸气有多响：0 = 吸气没有声音（只剩一下一下的呼气 / 吹气），50 = 和实录一样，100 = 比它响 10 dB", "How loud the inhale is: 0 = silent (only the exhales / puffs remain), 50 = like the recording, 100 = 10 dB louder"), &mut p.blow_inhale, 0.0, &|x| if x < 0.5 { t("0 无", "0 none").to_string() } else { format!("{x:.0}") });
+                slider(ui, t("明暗", "Tone"), t("50 = 这种音色本来的样子；往 0 更闷，往 100 更亮、更「嘶」（高频那一段整体上移，最多两个倍频程）", "50 = the timbre as it is; towards 0 darker, towards 100 brighter and hissier (the high end moves up by as much as two octaves)"), &mut p.blow_tone, 0.0, &|x| format!("{x:.0}"));
+                slider(ui, t("不规则", "Irregularity"), t("每一口的长短、深浅、停顿、吹得准不准、换耳朵的时机有多随机：0 = 像节拍器，50 ≈ 实录；越大越常叹气、停顿", "How random each breath's length, depth, pauses, aim and the ear changes are: 0 = like a metronome, 50 ≈ the recordings; higher brings more sighs and pauses"), &mut p.blow_random, 0.0, &|x| if x < 0.5 { t("0 规律", "0 regular").to_string() } else { format!("{x:.0}") });
+                row(ui, t("离耳距离", "Distance from ear"), t("嘴离耳朵多远。越近，两只耳朵的差别越大、气流越足；6 cm 以外气流很快散掉", "How far the mouth is from the ear. Closer = a bigger difference between the ears and more airflow; beyond 6 cm the airflow dies away quickly"), egui::Slider::new(&mut p.blow_dist, 0.8..=15.0).logarithmic(true).suffix(" cm").fixed_decimals(1));
+                row(ui, t("移动频率", "Ear changes per minute"), t("平均每分钟换几次耳朵：不定时，在两口气之间从脸前（有时从脑后）绕过去；0 = 不换。「不规则」越大，换的时机越没准", "Ear changes per minute on average: at irregular moments, between two breaths, passing in front of your face (sometimes behind your head); 0 = never. More Irregularity makes the timing less predictable"), egui::Slider::new(&mut p.blow_move, 0.0..=12.0).suffix(t(" 次/分", " /min")).fixed_decimals(1));
+                slider(ui, t("左右", "Left / right"), t("在哪只耳朵边：−100 = 只在左耳，0 = 两边一样，100 = 只在右耳；中间的值 = 偏向那一边、待得久一些", "Which ear: −100 = left only, 0 = both equally, 100 = right only; values in between lean to that side and stay there longer"), &mut p.blow_side, -100.0, &|x| if x.abs() < 0.5 { t("中", "center").to_string() } else if x < 0.0 { format!("{} {:.0}", t("左", "L"), -x) } else { format!("{} {x:.0}", t("右", "R")) });
+            });
+        });
+    }
+
     /// 右侧第二栏：左右移动、忽远忽近、上下。`mix`：多音频合成中时是 Some(是否一起移动)——各自固定时左右移动不起作用，
     /// 一起移动时几个音频按这里的方式一起走；各自固定时手动摆位不起作用，忽远忽近、上下照常。
     fn params_middle(ui: &mut egui::Ui, p: &mut Params, mix: Option<bool>) {
@@ -3212,10 +3294,11 @@ impl App {
         });
     }
 
-    /// 右侧第三栏：背景音、KU100 临场感、听歌、人声处理、输出。
+    /// 右侧第三栏：背景音、呼吸音、KU100 临场感、听歌、人声处理、输出。
     fn params_right(ui: &mut egui::Ui, p: &mut Params) {
         fit_sliders(ui);
         Self::params_bg(ui, p);
+        Self::params_blow(ui, p);
         egui::CollapsingHeader::new(RichText::new(t("KU100 临场感", "KU100 presence")).strong()).default_open(true).show(ui, |ui| {
             ui.checkbox(&mut p.room, t("真实房间（KU100 实测，远耳听到的是房间声而不是寂静）", "Real room (measured with a KU100: the far ear hears the room, not silence)"));
             ui.checkbox(&mut p.static_ambience, t("固定原声底噪", "Keep recorded ambience stationary"))

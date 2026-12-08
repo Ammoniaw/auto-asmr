@@ -182,7 +182,8 @@ pub extern "C" fn asmr_set_style(style: c_int) -> c_int {
     report(catch_unwind(|| settings::run_action(name)))
 }
 
-/// 按钮：`style_ear` / `style_ku100` / `style_earclean` / `style_breath` / `style_music` / `reset` / `bg_rain_night` / `bg_off`。返回 0 = 成功。
+/// 按钮：`style_ear` / `style_ku100` / `style_earclean` / `style_breath` / `style_music` / `reset` / `bg_rain_night` / `bg_off` /
+/// `blow_pillow` / `blow_pant` / `blow_ear` / `blow_off`。返回 0 = 成功。
 ///
 /// # Safety
 /// `name` 是 NUL 结尾的 UTF-8 字符串。
@@ -1152,6 +1153,51 @@ mod tests {
         .unwrap();
     }
 
+    /// 单独输出的那条流里也有呼吸音（没开雨声时只有呼吸音）：贴着一只耳朵，关掉后淡出、停下；
+    /// 网页声音的配置里没有它，网页没有声音时处理器输出静音。
+    #[test]
+    fn standalone_stream_carries_the_breathing_and_web_audio_never_gets_it() {
+        let _g = settings::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        settings::provide_repo_data();
+        update_params(|p| {
+            *p = Params { blow_side: 100.0, blow_random: 0.0, blow_rate: 12.0, ..Params::default().blow_pillow() };
+            Ok(())
+        })
+        .unwrap();
+        assert!(current_cfg().derived.breath.is_none() && current_cfg().derived.rain.is_none(), "网页声音的配置里不该有呼吸音");
+        assert!(settings::full_cfg().derived.breath.is_some());
+        let mut web = Processor::new(48_000);
+        let mut buf = vec![0f32; 2 * 48_000 * 2];
+        for c in buf.chunks_mut(2 * 960) {
+            c.fill(0.0);
+            web.process(c);
+        }
+        assert!(buf.iter().fold(0f32, |m, v| m.max(v.abs())) < 1e-4, "网页没有声音时不该有呼吸音");
+        let mut r = rain::RainOut::new();
+        let mut buf = vec![0f32; 48_000 * 2 * 12];
+        for c in buf.chunks_mut(4360 * 2) {
+            assert!(r.render(c));
+        }
+        let (l, rr): (Vec<f32>, Vec<f32>) = buf.chunks(2).map(|x| (x[0], x[1])).unzip();
+        let e = |a: &[f32]| 10.0 * (a.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / a.len() as f64).max(1e-30).log10();
+        assert!(e(&rr) > -50.0 && e(&rr) - e(&l) > 15.0, "右耳 {:.1} dB，左耳 {:.1} dB", e(&rr), e(&l));
+        rain::set_wanted(false);
+        let mut alive = true;
+        for _ in 0..200 {
+            let mut c = vec![0f32; 960 * 2];
+            alive = r.render(&mut c);
+            if !alive {
+                break;
+            }
+        }
+        assert!(!alive, "关掉后应当淡完停下");
+        update_params(|p| {
+            *p = Params::default();
+            Ok(())
+        })
+        .unwrap();
+    }
+
     /// 主播模式的处理器（麦克风）：单声道的输入变成双耳（两耳不一样）；「立体声宽度」大于 0 时仍是一个声源；
     /// 左右双人只认实时页的 `rt_duo_ms`（文件 / 网页的 `duo_ms` 不管它，反过来也一样），风格按钮把它关掉；
     /// 配置里有背景音时没人说话也有雨声（和人声一起送出去），网页声音的处理器这时是静音。
@@ -1229,6 +1275,20 @@ mod tests {
         let (pm, pw) = (silent(&mut mic), silent(&mut web));
         assert!(pm > 1e-3, "麦克风没有声音时应当有雨声：{pm}");
         assert!(pw < 1e-4, "网页没有声音时不该有雨声：{pw}");
+        // 呼吸音也一样：麦克风那一路带着（和人声一起送出去），网页那一路没有
+        update_params(|q| {
+            *q = Params::default().blow_pant();
+            Ok(())
+        })
+        .unwrap();
+        let (pm, pw) = (silent(&mut mic), silent(&mut web));
+        assert!(pm > 1e-3, "麦克风没有声音时应当有呼吸音：{pm}");
+        assert!(pw < 1e-4, "网页没有声音时不该有呼吸音：{pw}");
+        update_params(|q| {
+            *q = Params { bg_level: 80.0, ..Params::default() };
+            Ok(())
+        })
+        .unwrap();
         // 原声：不进引擎，输入原样出来（只晚限制器的那一点）
         asmr_set_dry(1);
         let x = run(&mut mic, 1.0);

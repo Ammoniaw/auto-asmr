@@ -53,10 +53,14 @@ object Settings {
     private var autoMode = "Sweep"
     private var autoLevelFollow = 0.2
 
-    /** 背景雨声在不在开（音量 > 0 且不是原声）。 */
+    /** 背景音那条输出流（雨声、呼吸音）在不在开（两样里有音量 > 0 的，且不是原声）。 */
     var rainOn by mutableStateOf(false)
         private set
     private var rainSent: Boolean? = null
+
+    /** 这条输出流里现在有什么（状态栏用）：「雨声」「呼吸音」或「雨声 + 呼吸音」。 */
+    var bgName by mutableStateOf("雨声")
+        private set
 
     /** 启动时的加载做完了没有：导入要等它做完，免得导入的配置被启动时读的旧配置盖掉。 */
     private val loaded = CountDownLatch(1)
@@ -192,12 +196,15 @@ object Settings {
     }
 
     /**
-     * 雨声单独一条输出流：背景音音量 > 0、而且不是原声时打开（和电脑版一样，监听原声时没有效果也没有雨声）。
+     * 雨声和呼吸音单独一条输出流：背景音或呼吸音的音量 > 0、而且不是原声时打开（和电脑版一样，监听原声时没有效果也没有这两样）。
      * 全局模式在拦截时雨声由服务进程放，这里关掉，免得响两份。从通知栏退出后也关掉。
      * 主播模式在返听时也关掉：麦克风那一路的引擎里带着雨声（和人声一起送出去、一起返听）。
      */
     private fun syncRain(p: JSONObject) {
-        val want = p.optDouble("bg_level", 0.0) > 0 && !p.optBoolean("dry") && !Playback.pausedByUser && !Controller.intercepting && !Controller.micMonitoring && !Playback.exited
+        val (rain, blow) = (p.optDouble("bg_level", 0.0) > 0) to (p.optDouble("blow_level", 0.0) > 0)
+        val name = if (rain && blow) "雨声 + 呼吸音" else if (blow) "呼吸音" else "雨声"
+        if (name != bgName) main.post { bgName = name }
+        val want = (rain || blow) && !p.optBoolean("dry") && !Playback.pausedByUser && !Controller.intercepting && !Controller.micMonitoring && !Playback.exited
         if (want != rainSent) {
             rainSent = want
             NativeHook.setRain(want)

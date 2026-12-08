@@ -12,6 +12,7 @@ use crate::dsp::dynamics::{Limiter, LoudnessMeter, TruePeak};
 use crate::dsp::engine::{Engine, EngineConfig, PostMode};
 use crate::dsp::mix::{self, MixSetup, Mixer, Voice, MAX_VOICES};
 use crate::dsp::params::Params;
+use crate::dsp::breath::{self, Breath};
 use crate::dsp::rain::{self, Rain};
 use crate::dsp::resample::Resampler;
 use crate::dsp::{db_to_lin, FS, FS_USIZE};
@@ -479,6 +480,11 @@ impl Drop for TempFile {
 /// 第一遍每次处理多少样本。
 const CH: usize = 4096;
 
+/// 完成说明里背景音、呼吸音各一行（关着的不写）。
+fn bg_note(params: &Params) -> String {
+    [rain::describe(params, false), breath::describe(params, false)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
 /// 第一遍的产物：临时文件里是去掉开头时延之后的交错 f32 立体声，外加测好的积分响度和采样峰值。
 struct Rendered {
     tmp: TempFile,
@@ -566,14 +572,20 @@ fn finish(opts: &ConvertOptions, r: Rendered, n_sig: usize, cfg: Option<&EngineC
             gain *= db_to_lin(-(need - opts.max_gr_db));
         }
     }
-    // 背景音按人声实际的响度定（峰值太高、人声整体降低了时跟着降）
+    // 背景音、呼吸音按人声实际的响度定（峰值太高、人声整体降低了时跟着降）
     let rain_ref = opts.lufs + 20.0 * (gain / g0).max(1e-9).log10();
     let mut rain = cfg.and_then(|c| c.derived.rain.as_ref().map(|s| (c, s))).map(|(cfg, s)| {
         let mut r = Rain::new(s.clone(), cfg.params.seed, cfg.derived.playback.as_ref());
         r.prime_gain(rain_ref);
         r
     });
-    let (mut rain_l, mut rain_r) = if rain.is_some() { (vec![0f32; CH], vec![0f32; CH]) } else { (Vec::new(), Vec::new()) };
+    let mut blow = cfg.and_then(|c| c.derived.breath.as_ref().map(|s| (c, s))).map(|(cfg, s)| {
+        let mut b = Breath::new(s.clone(), cfg.params.seed, cfg.derived.playback.as_ref());
+        b.prime_gain(rain_ref);
+        b
+    });
+    let extras = rain.is_some() || blow.is_some();
+    let (mut rain_l, mut rain_r) = if extras { (vec![0f32; CH], vec![0f32; CH]) } else { (Vec::new(), Vec::new()) };
     let fade_in = (FS_USIZE).min(n_out / 4).max(1);
     let fade_out = (2 * FS_USIZE).min(n_out / 3).max(1);
     let fade = |i: usize| -> f32 {
@@ -604,21 +616,28 @@ fn finish(opts: &ConvertOptions, r: Rendered, n_sig: usize, cfg: Option<&EngineC
             if avail > 0 {
                 rd.read_exact(&mut buf[..avail * 8]).map_err(|e| e.to_string())?;
             }
-            if let Some(r) = &mut rain {
-                if avail > 0 {
-                    r.render(rain_ref, &mut rain_l[..avail], &mut rain_r[..avail]);
-                    for i in 0..avail {
-                        let f = fade(fed + i);
-                        rain_l[i] *= f;
-                        rain_r[i] *= f;
+            if extras && avail > 0 {
+                match &mut rain {
+                    Some(r) => r.render(rain_ref, &mut rain_l[..avail], &mut rain_r[..avail]),
+                    None => {
+                        rain_l[..avail].fill(0.0);
+                        rain_r[..avail].fill(0.0);
                     }
+                }
+                if let Some(b) = &mut blow {
+                    b.render_add(rain_ref, &mut rain_l[..avail], &mut rain_r[..avail]);
+                }
+                for i in 0..avail {
+                    let f = fade(fed + i);
+                    rain_l[i] *= f;
+                    rain_r[i] *= f;
                 }
             }
             for i in 0..m {
                 let (l, r) = if i < avail {
                     let o = i * 8;
                     let (l, r) = (f32::from_le_bytes(buf[o..o + 4].try_into().unwrap()) * gain, f32::from_le_bytes(buf[o + 4..o + 8].try_into().unwrap()) * gain);
-                    if rain.is_some() {
+                    if extras {
                         (l + rain_l[i], r + rain_r[i])
                     } else {
                         (l, r)
@@ -706,7 +725,7 @@ pub fn convert(opts: &ConvertOptions, params: &Params, cancel: Arc<AtomicBool>, 
         lufs: fin.lufs,
         true_peak_db: fin.true_peak_db,
         max_gr_db: fin.max_gr_db,
-        bg_note: rain::describe(params, false),
+        bg_note: bg_note(params),
         level_note,
         channel_note: note,
         align_note: String::new(),
@@ -800,7 +819,7 @@ fn convert_pair(opts: &ConvertOptions, params: &Params, left: Vec<f32>, right: V
         lufs: fin.lufs,
         true_peak_db: fin.true_peak_db,
         max_gr_db: fin.max_gr_db,
-        bg_note: rain::describe(params, false),
+        bg_note: bg_note(params),
         level_note,
         channel_note: note,
         align_note: String::new(),
@@ -993,7 +1012,7 @@ pub fn convert_mix(opts: &ConvertOptions, inputs: &[MixInput], params: &Params, 
         align_note,
         balance_note,
         duo_note: String::new(),
-        bg_note: rain::describe(params, false),
+        bg_note: bg_note(params),
         level_note,
         n_moves: t.n_moves,
         n_sways: t.n_sways,
@@ -1263,6 +1282,42 @@ mod tests {
         // 开头 1 秒淡入：前 50 ms 的雨声比 0.75–0.95 s 轻得多（这两段都没有人声）
         assert!(e(&l[..2400]) < 0.05 * e(&l[36_000..45_600]), "开头没有淡入");
         assert!(e(&l0[..45_600]) == 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 呼吸音（自动生成）：文件转换时加在人声旁边，没有人声的地方也在；音量为 0 时输出逐字节不变。
+    #[test]
+    fn generated_breathing_is_added_to_the_file_and_off_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("auto_asmr_blow_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 第 1–4 秒说话，前 1 秒和后 16 秒静音
+        let v = test_voice(20.0);
+        let x: Vec<f32> = v.iter().enumerate().map(|(i, &s)| if (FS_USIZE..4 * FS_USIZE).contains(&i) { s } else { 0.0 }).collect();
+        let pa = dir.join("a.wav");
+        write_wav(&pa, &x);
+        let run = |p: &Params, name: &str| {
+            let mut opts = ConvertOptions::new(pa.clone());
+            opts.output = dir.join(name);
+            let rep = convert(&opts, p, Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
+            (rep, read_stereo(&opts.output), opts.output)
+        };
+        // 音量为 0：呼吸音的其它设置怎么改，输出都逐字节相同
+        let (r0, (l0, r0s), o0) = run(&Params::default(), "plain.wav");
+        let (r1, _, o1) = run(&Params { blow_level: 0.0, ..Params::default().blow_ear() }, "off.wav");
+        assert_eq!(std::fs::read(&o0).unwrap(), std::fs::read(&o1).unwrap());
+        assert!(r0.bg_note.is_empty() && r1.bg_note.is_empty());
+        // 打开：只在右耳、完全规律、每分钟 12 次——静音的那 16 秒里有三口气，右耳比左耳响得多，人声那一段基本不变
+        let p = Params { blow_side: 100.0, blow_random: 0.0, blow_rate: 12.0, ..Params::default().blow_pillow() };
+        let (rep, (l, r), _) = run(&p, "blow.wav");
+        assert!(rep.bg_note.starts_with("呼吸音：枕边，比人声低 20 dB"), "{}", rep.bg_note);
+        let e = |a: &[f32]| 10.0 * (a.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / a.len() as f64).max(1e-30).log10();
+        let tail = 5 * FS_USIZE..18 * FS_USIZE;
+        assert!(e(&l0[tail.clone()]) < -200.0 && e(&r0s[tail.clone()]) < -200.0);
+        assert!(e(&r[tail.clone()]) > -50.0, "静音处没有呼吸音：{:.1} dB", e(&r[tail.clone()]));
+        assert!(e(&r[tail.clone()]) - e(&l[tail.clone()]) > 15.0, "呼吸音应当在右耳");
+        // 雨声和呼吸音一起开：两行说明
+        let (rep, _, _) = run(&p.clone().bg_rain_night(), "both.wav");
+        assert!(rep.bg_note.starts_with("背景音：雨声") && rep.bg_note.contains("\n呼吸音：枕边"), "{}", rep.bg_note);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -195,6 +195,7 @@ const BUILDERS = { check: checkRow, choice: choiceRow, buttons: buttonsRow, pinn
 const GROUP_ON = [
   ['入耳', (s) => s.params.inear_cm > 0],
   ['背景音', (s) => s.params.bg_level > 0],
+  ['呼吸音', (s) => s.params.blow_level > 0],
   ['左右双人', (s) => s.doc.duo_ms > 0],
   ['听歌', (s) => s.params.stereo_width > 0 || s.params.tone > 0],
 ];

@@ -2,7 +2,7 @@
 
 不带参数启动是图形界面；带子命令时在终端运行。
 
-文件转换加 `--dry` 可以保持原声输出：跳过全部 ASMR 效果、降噪和背景音，保留原音量，只按 `--peak` 做峰值保护；`--lufs` 和 `--level-match` 不参与处理。默认 `--channel auto` 保留立体声；`left` / `right` / `mix` 把所选声道同时送到左右耳。仍支持 `--start`、`--duration`、`--bits` 和批量输出，统一保存为 48 kHz WAV；不能与 `--mix`、`--duo`、`--save-trajectory` 同用。
+文件转换加 `--dry` 可以保持原声输出：跳过全部 ASMR 效果、降噪、背景音和呼吸音，保留原音量，只按 `--peak` 做峰值保护；`--lufs` 和 `--level-match` 不参与处理。默认 `--channel auto` 保留立体声；`left` / `right` / `mix` 把所选声道同时送到左右耳。仍支持 `--start`、`--duration`、`--bits` 和批量输出，统一保存为 48 kHz WAV；不能与 `--mix`、`--duo`、`--save-trajectory` 同用。
 
 ```bash
 auto-asmr convert 输入.flac --dry -o 原声.wav
@@ -99,6 +99,23 @@ auto-asmr bg -o 雨夜.wav --duration 60
 auto-asmr bg -o 大雨.wav --duration 60 --rain 85
 auto-asmr bg -o 屋檐.wav --duration 60 --rain-land 40 --rain-drip 35
 auto-asmr bg -o 雷雨.wav --duration 60 --rain 60 --thunder 70
+```
+
+呼吸音（自动生成的耳边呼吸 / 吹气，见[界面使用说明 · 呼吸音](app-usage.md#呼吸音自动生成)）：`--blow pillow`（枕边呼吸）、`--blow pant`（急促喘息）、`--blow ear`（耳边吹气）打开预设，后面再写 `--blow-level`（音量，0–100）、`--blow-timbre pillow|pant|blow|nose|deep`（音色）、`--blow-rate`（呼吸频率，次/分）、`--blow-air`（气流）、`--blow-inhale`（吸气声）、`--blow-tone`（明暗）、`--blow-random`（不规则）、`--blow-dist`（离耳距离，厘米）、`--blow-move`（移动频率，次/分）、`--blow-side`（左右，−100…100）覆盖；`--blow off` 或 `--blow-level 0` 关掉。可以和 `--bg` 一起用，批量、合成、左右双人时也是加一份在最后。
+
+```bash
+auto-asmr convert 人声.m4a --blow pillow --duration 60
+auto-asmr convert 人声.m4a --blow pant --blow-level 40 --blow-side -100 -o 左耳喘息.wav
+auto-asmr convert 人声.m4a --blow ear --blow-move 4 --bg rain-night -o 雨夜吹气.wav
+```
+
+只生成呼吸音本身（不要人声）：响度和转换时加在人声旁边的一样，`--lufs` 是"人声的目标响度"（默认 −16，这时整轨约 −26…−28 LUFS）；默认枕边呼吸，呼吸音选项一样能用，另有 `--seed`（换一套呼吸）、`--bits`、`--headphone diffuse|native`（回放补偿，默认通用扩散场；`native` = KU100 原机音色，和实录对比时用）：
+
+```bash
+auto-asmr breath -o 枕边呼吸.wav --duration 600
+auto-asmr breath -o 喘息.wav --blow pant --duration 120
+auto-asmr breath -o 只吹右耳.wav --blow ear --blow-side 100 --blow-inhale 0 --duration 60
+auto-asmr breath -o 鼻息.wav --blow-timbre nose --blow-rate 12 --blow-random 30 --duration 300
 ```
 
 只想先看怎么对齐、不输出音频：

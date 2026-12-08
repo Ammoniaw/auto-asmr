@@ -53,6 +53,10 @@ uv run asmr_binaural.py 输入.m4a -o 输出.wav --mode wander  # 在你身边�
 - `--start` / `--duration`：只处理一段，方便试听。
 - `--save-trajectory 轨迹.csv`：导出实际走位，格式为 时间, 方位角, 距离, 仰角。
 
+## 只有 Rust 版有的
+
+背景音（雨声）、自动生成的呼吸音（耳边呼吸 / 吹气，`--blow`）、掏耳 / 呼吸音 / 听歌风格、实时模式等只有 Rust 版有，这个脚本没有对应的选项，见 [Python 版与 Rust 版的关系](python-vs-rust.md)。
+
 ## 建议
 
 - 输入越干净越好。程序不会添加底噪，但输入自带的底噪会跟着人声一起移动，可以先用 DeepFilterNet 降噪（`~/ai/qwenasr/DeepFilterNet3/deep-filter`）。

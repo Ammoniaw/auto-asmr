@@ -48,9 +48,9 @@ fn mic_duo_for(s: &Saved, base: &Arc<EngineConfig>, prev: Option<&MixSetup>) -> 
     (s.rt_duo_ms > 0.0).then(|| Arc::new(mix::duo_setup(base, &DUO_VOICES, s.rt_duo_ms, s.mix_follow, s.mix_balance / 100.0, prev)))
 }
 
-/// 网页声音用的参数：背景音关掉，其余一样。
+/// 网页声音用的参数：背景音、呼吸音关掉（这两样走单独的一条输出流），其余一样。
 fn voice_params(p: &Params) -> Params {
-    Params { bg_level: 0.0, ..p.clone() }
+    Params { bg_level: 0.0, blow_level: 0.0, ..p.clone() }
 }
 
 pub static GLOBAL: Mutex<Option<Global>> = Mutex::new(None);
@@ -195,6 +195,9 @@ pub fn describe_config(text: &str) -> Result<String, ConfigError> {
     if let Some(db) = p.bg_db() {
         parts.push(format!("背景雨声（比人声低 {:.0} dB）", -db));
     }
+    if let Some(db) = p.blow_db() {
+        parts.push(format!("呼吸音（{}，比人声低 {:.0} dB）", auto_asmr::dsp::breath::timbre_name(p.blow_timbre, false), -db));
+    }
     if s.duo_ms > 0.0 {
         parts.push(format!("左右双人（第 2 个声音晚 {:.0} ms）", s.duo_ms));
     }
@@ -214,16 +217,10 @@ pub fn export_config() -> Result<String, String> {
 /// 界面上的换算量：读写都走库里 `Params` 的同名方法（和桌面版界面一样）。
 pub const VIRTUAL: [&str; 4] = ["ear_cm", "manual_cm", "moves_per_min", "denoise_slider"];
 
-<<<<<<< HEAD
 /// 配置文件里 `params` 之外、界面也按字段读写的设置（和桌面版共用）：左右双人（排布、自动平衡也是多音频合成的；
-/// `rt_duo_ms` 是主播模式的延迟，同桌面版实时页），以及文件转换页的设置（多音频合成、自动对齐、目标响度、取哪个声道、
-/// 位深、同时转换几个）。
-pub const DOC_KEYS: [&str; 10] = ["duo_ms", "rt_duo_ms", "mix_follow", "mix_balance", "mix", "mix_align", "file_lufs", "file_channel", "bits", "jobs"];
-=======
-/// 配置文件里 `params` 之外、界面也按字段读写的设置（和桌面版共用）：左右双人（排布、自动平衡也是多音频合成的），
-/// 以及文件转换页的设置（多音频合成、自动对齐、目标响度、取哪个声道、位深、同时转换几个）。
-pub const DOC_KEYS: [&str; 10] = ["duo_ms", "mix_follow", "mix_balance", "mix", "mix_align", "file_dry", "file_lufs", "file_channel", "bits", "jobs"];
->>>>>>> b7043346a6aef798dde7b2fe7154687c409993f3
+/// `rt_duo_ms` 是主播模式的延迟，同桌面版实时页），以及文件转换页的设置（多音频合成、自动对齐、保持原声、目标响度、
+/// 取哪个声道、位深、同时转换几个）。
+pub const DOC_KEYS: [&str; 11] = ["duo_ms", "rt_duo_ms", "mix_follow", "mix_balance", "mix", "mix_align", "file_dry", "file_lufs", "file_channel", "bits", "jobs"];
 
 /// 改 [`DOC_KEYS`] 里的一项。范围和桌面版界面一样：延迟 0–300 ms（0 = 关），自动平衡 0–100 %，声道 0 自动 / 1 左 /
 /// 2 右 / 3 混合，位深 16 / 24，同时转换 0 = 自动（逻辑核数）。
@@ -310,7 +307,7 @@ pub fn set_field(p: &mut Params, key: &str, v: Value) -> Result<(), String> {
     Ok(())
 }
 
-/// 按钮：风格（同桌面版）、恢复默认、雨夜、关雨声。
+/// 按钮：风格（同桌面版）、恢复默认、雨夜、关雨声、呼吸音的三个预设、关呼吸音。
 pub fn action(p: &mut Params, name: &str) -> Result<(), String> {
     *p = match name {
         "style_ear" => p.clone().style_ear(),
@@ -321,6 +318,10 @@ pub fn action(p: &mut Params, name: &str) -> Result<(), String> {
         "reset" => Params::default(),
         "bg_rain_night" => p.clone().bg_rain_night(),
         "bg_off" => Params { bg_level: 0.0, ..p.clone() },
+        "blow_pillow" => p.clone().blow_pillow(),
+        "blow_pant" => p.clone().blow_pant(),
+        "blow_ear" => p.clone().blow_ear(),
+        "blow_off" => Params { blow_level: 0.0, ..p.clone() },
         _ => return Err(format!("没有这个操作：{name}")),
     };
     Ok(())
@@ -487,6 +488,18 @@ mod tests {
         assert!(p.bg_level > 0.0);
         action(&mut p, "bg_off").unwrap();
         assert_eq!(p.bg_level, 0.0);
+        // 呼吸音的三个预设和关：同桌面版的同名方法，只动呼吸音那一组
+        for (name, want) in [("blow_pillow", before.clone().blow_pillow()), ("blow_pant", before.clone().blow_pant()), ("blow_ear", before.clone().blow_ear())] {
+            let mut q = before.clone();
+            action(&mut q, name).unwrap();
+            assert_eq!(q, want, "{name}");
+            assert!(q.blow_level > 0.0);
+            action(&mut q, "blow_off").unwrap();
+            assert!(q.blow_level == 0.0 && q.blow_timbre == want.blow_timbre);
+        }
+        set_field(&mut p, "blow_timbre", json!("Pant")).unwrap();
+        assert_eq!(p.blow_timbre, auto_asmr::dsp::params::BlowTimbre::Pant);
+        assert!(set_field(&mut p, "blow_timbre", json!("Nope")).is_err());
         action(&mut p, "reset").unwrap();
         assert_eq!(p, Params::default());
     }
@@ -552,6 +565,9 @@ mod tests {
         let desk = Saved { dry: true, params: Params { bg_level: 55.0, ..Params::default().style_ku100() }, ..Saved::default() };
         let d = describe_config(&config::to_text(&desk).unwrap()).unwrap();
         assert!(d.contains("风格：KU100 实录") && d.contains("随机走位") && d.contains("真实房间") && d.contains("比人声低 18 dB") && d.contains("原声"), "{d}");
+        assert!(!d.contains("呼吸音（"), "{d}");
+        let d = describe_config(&config::to_text(&Saved { params: Params::default().blow_ear(), ..Saved::default() }).unwrap()).unwrap();
+        assert!(d.contains("风格：贴耳加强") && d.contains("呼吸音（吹气，比人声低 20 dB）"), "{d}");
         let d = describe_config(&config::to_text(&Saved { params: Params::default().style_earclean(), ..Saved::default() }).unwrap()).unwrap();
         assert!(d.contains("风格：掏耳") && d.contains("入耳"), "{d}");
         let d = describe_config(&config::to_text(&Saved { params: Params::default().style_breath(), ..Saved::default() }).unwrap()).unwrap();

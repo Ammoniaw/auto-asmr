@@ -49,6 +49,9 @@ object SpecUi {
             val d = 8.0 * (1.5 / 8.0).pow(v / 100)
             if (i >= 90) f("%.0f · %.0f 分钟 · %.1f km", v, i / 60, d) else f("%.0f · %.0f s · %.1f km", v, i, d)
         }
+        "blow_air" -> if (v < 0.5) "0 无" else f("%.0f · %+.0f dB", v, 0.4 * (v - 75))
+        "zero_none" -> if (v < 0.5) "0 无" else f("%.0f", v)
+        "zero_regular" -> if (v < 0.5) "0 规律" else f("%.0f", v)
         "plain" -> f("%.0f", v)
         "duo" -> if (v < 0.5) "0 关" else f("%.0f ms", v)
         "balance" -> if (v < 0.5) "0 关" else f("%.0f%%", v)
@@ -63,11 +66,15 @@ object SpecUi {
         }
     }
 
-    /** 分组标题（背景音的标题带上「比人声低多少 dB」）。 */
+    /** 分组标题（背景音、呼吸音的标题带上「比人声低多少 dB」）。 */
     fun groupTitle(g: JSONObject, p: JSONObject): String {
         val t = str(g, "title")
-        if (g.optString("title_fmt") != "bg_title") return t
-        val lvl = p.optDouble("bg_level", 0.0)
+        val key = when (g.optString("title_fmt")) {
+            "bg_title" -> "bg_level"
+            "blow_title" -> "blow_level"
+            else -> return t
+        }
+        val lvl = p.optDouble(key, 0.0)
         return if (lvl > 0) f("%s · 比人声低 %.0f dB", t, 40 - 0.4 * lvl.coerceAtMost(100.0)) else "$t · 关"
     }
 

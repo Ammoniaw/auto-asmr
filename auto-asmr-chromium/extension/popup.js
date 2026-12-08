@@ -190,6 +190,8 @@ function render() {
   for (const b of document.querySelectorAll('[data-style]')) b.classList.toggle('on', state.derived.style === +b.dataset.style);
   if (document.activeElement !== $('rain')) $('rain').value = state.params.bg_level;
   $('rain-on').classList.toggle('on', state.params.bg_level > 0);
+  if (document.activeElement !== $('blow')) $('blow').value = state.params.blow_level;
+  $('blow-on').classList.toggle('on', state.params.blow_level > 0);
   if (document.activeElement !== $('duo')) $('duo').value = state.doc.duo_ms;
   $('duo-on').classList.toggle('on', state.doc.duo_ms > 0);
   $('duo-on').title = state.doc.duo_ms > 0 ? `第 2 个声音晚 ${state.doc.duo_ms.toFixed(0)} ms；再点一下关闭` : '同一个声音一个在左耳、一个在右耳，第 2 个晚 80 ms';
@@ -213,6 +215,9 @@ for (const b of document.querySelectorAll('[data-style]')) b.addEventListener('c
 for (const b of document.querySelectorAll('#mode button')) b.addEventListener('click', () => change('mode', b.dataset.mode));
 $('rain-on').addEventListener('click', () => change('bg_preset', state.params.bg_level > 0 ? 'off' : 'rain_night'));
 $('rain').addEventListener('change', () => change('bg_level', +$('rain').value));
+// 呼吸音：按钮开（枕边呼吸预设）/ 关，滑条调音量
+$('blow-on').addEventListener('click', () => change('blow_preset', state.params.blow_level > 0 ? 'off' : 'pillow'));
+$('blow').addEventListener('change', () => change('blow_level', +$('blow').value));
 // 左右双人：按钮开（80 ms，同桌面版命令行的默认值）/ 关，滑条调第 2 个声音晚多少毫秒
 $('duo-on').addEventListener('click', () => change('duo_ms', state.doc.duo_ms > 0 ? 0 : 80));
 $('duo').addEventListener('change', () => change('duo_ms', +$('duo').value));

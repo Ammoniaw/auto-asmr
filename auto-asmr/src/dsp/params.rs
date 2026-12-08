@@ -42,6 +42,31 @@ pub enum Via {
     Random,
 }
 
+/// 呼吸音（自动生成）的音色：一个人、一种呼吸的方式（气声的频谱、一轮里各段的长短、气流的强弱）。
+/// 各种音色的来历见 [`crate::dsp::breath`]。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BlowTimbre {
+    /// 枕边：慢而暗的枕边呼吸（按 KU100 实录标定；女声，吸气的峰在 1 kHz）。
+    Pillow,
+    /// 喘息：快而亮，吸气短而响，紧接着一口气流很足的呼气（按 KU100 实录标定）。
+    Pant,
+    /// 吹气：吸气轻，然后一小口很强的气流吹在耳朵上（按 KU100 实录标定）。
+    Blow,
+    /// 鼻息：闭着嘴用鼻子呼吸，轻而细（按文献推算，没有对应的实录）。
+    Nose,
+    /// 低沉：把「枕边」的共振整体降到男声的位置。
+    Deep,
+}
+
+impl BlowTimbre {
+    pub const ALL: [BlowTimbre; 5] = [BlowTimbre::Pillow, BlowTimbre::Pant, BlowTimbre::Blow, BlowTimbre::Nose, BlowTimbre::Deep];
+
+    /// 在 [`BlowTimbre::ALL`] 里的序号。
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&t| t == self).unwrap_or(0)
+    }
+}
+
 /// 回放端补偿。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Playback {
@@ -238,6 +263,29 @@ pub struct Params {
     pub rain_drip: f32,
     /// 雷声，0–100：0 = 没有（默认）；越大雷越近、越频繁、越响（1 ≈ 4 分钟一次、8 km 外，100 ≈ 25 秒、1.5 km）。
     pub bg_thunder: f32,
+
+    // ---- 呼吸音（实时生成的耳边呼吸 / 吹气，见 [`crate::dsp::breath`]；音量为 0 时关闭，人声不受影响）
+    /// 呼吸音音量，0–100：0 = 关闭；1–100 对应气声比人声的目标响度低 40 … 0 dB（见 [`Params::blow_db`]）。
+    pub blow_level: f32,
+    /// 音色：嘴形 / 嗓子。
+    pub blow_timbre: BlowTimbre,
+    /// 呼吸频率（次/分）：连着呼吸时一分钟几次，一吸一呼算一次。8 = 枕边呼吸的实录，平静时的自然呼吸是 12–16，
+    /// 喘息 / 吹气的实录是 18–20（这两种音色时不时还会停一下）。
+    pub blow_rate: f32,
+    /// 气流，0–100：呼气时气流直接吹到耳朵上的低频"呼呼"声有多强。0 = 没有，75 ≈ 参考实录，100 = 实录里最强的那些。
+    pub blow_air: f32,
+    /// 吸气声，0–100：0 = 吸气没有声音（只剩一下一下的吹气），50 = 和参考实录一样，100 = 比它响 10 dB。
+    pub blow_inhale: f32,
+    /// 明暗，0–100：50 = 这种音色本来的样子，往 0 更闷，往 100 更亮、更"嘶"。
+    pub blow_tone: f32,
+    /// 不规则，0–100：每一口的长短、深浅、停顿、吹得准不准、换耳朵的时机有多随机。0 = 像节拍器，50 ≈ 参考实录。
+    pub blow_random: f32,
+    /// 离耳距离（厘米）：嘴离耳朵多远。越近两耳差别越大、气流越足。
+    pub blow_dist: f32,
+    /// 移动频率（次/分）：平均每分钟换几次耳朵（不定时，在两口气之间换）；0 = 不换。
+    pub blow_move: f32,
+    /// 左右，−100…100：−100 = 只在左耳，0 = 两边一样，100 = 只在右耳；中间的值 = 偏向那一边、待得久一些。
+    pub blow_side: f32,
 }
 
 impl Default for Params {
@@ -324,6 +372,16 @@ impl Default for Params {
             rain_near: 30.0,
             rain_drip: 0.0,
             bg_thunder: 0.0,
+            blow_level: 0.0,
+            blow_timbre: BlowTimbre::Pillow,
+            blow_rate: 8.0,
+            blow_air: 75.0,
+            blow_inhale: 50.0,
+            blow_tone: 50.0,
+            blow_random: 50.0,
+            blow_dist: 2.0,
+            blow_move: 1.0,
+            blow_side: 0.0,
         }
     }
 }
@@ -529,6 +587,47 @@ impl Params {
         self
     }
 
+    /// "枕边呼吸"：照一段 KU100 枕边呼吸实录——每分钟 8 次，慢慢地吸、慢慢地呼，呼气时气流吹在耳朵上；
+    /// 贴着一只耳朵（离耳 2 cm），平均一分钟换一次边；气声比人声低 20 dB（只有呼吸音时整体约 −26 LUFS，
+    /// 和几段枕边呼吸实录的整轨响度相当）。只改呼吸音这几项。
+    pub fn blow_pillow(mut self) -> Self {
+        let d = Params::default();
+        (self.blow_timbre, self.blow_rate, self.blow_air, self.blow_inhale, self.blow_tone) = (d.blow_timbre, d.blow_rate, d.blow_air, d.blow_inhale, d.blow_tone);
+        (self.blow_random, self.blow_dist, self.blow_move, self.blow_side) = (d.blow_random, d.blow_dist, d.blow_move, d.blow_side);
+        self.blow_level = 50.0;
+        self
+    }
+
+    /// "急促喘息"：照另一段 KU100 实录——每分钟 20 次（时不时停一下），吸气短而响亮，紧接着一口气流很足的呼气。
+    /// 只改呼吸音这几项。
+    pub fn blow_pant(self) -> Self {
+        let mut p = self.blow_pillow();
+        p.blow_timbre = BlowTimbre::Pant;
+        p.blow_rate = 20.0;
+        p
+    }
+
+    /// "耳边吹气"：照第三段 KU100 实录——轻轻吸一口，然后一小口很强的气流吹在耳朵上，每分钟 18 次（时不时停一下），
+    /// 平均一分钟换两次边。只改呼吸音这几项。
+    pub fn blow_ear(self) -> Self {
+        let mut p = self.blow_pillow();
+        p.blow_timbre = BlowTimbre::Blow;
+        p.blow_rate = 18.0;
+        p.blow_move = 2.0;
+        p
+    }
+
+    /// 呼吸音的气声比人声的目标响度低多少 dB（音量 1 → −40 dB，100 → 0 dB）；音量为 0（关闭）时 None。
+    pub fn blow_db(&self) -> Option<f32> {
+        (self.blow_level > 0.0).then(|| -40.0 + 0.4 * self.blow_level.min(100.0))
+    }
+
+    /// 呼吸音的几项是否和 `o` 相同。
+    pub fn blow_same(&self, o: &Params) -> bool {
+        (self.blow_level, self.blow_timbre, self.blow_rate, self.blow_air, self.blow_inhale, self.blow_tone, self.blow_random, self.blow_dist, self.blow_move, self.blow_side)
+            == (o.blow_level, o.blow_timbre, o.blow_rate, o.blow_air, o.blow_inhale, o.blow_tone, o.blow_random, o.blow_dist, o.blow_move, o.blow_side)
+    }
+
     /// "和原声一样响"是否生效：自动响度开着，并且勾了它。
     pub fn match_on(&self) -> bool {
         self.auto_level && self.level_match
@@ -717,6 +816,49 @@ mod tests {
         let e = Params::default().style_earclean();
         assert_eq!(ron::from_str::<Params>(&ron::to_string(&e).unwrap()).unwrap(), e);
     }
+    #[test]
+    fn breathing_presets_only_touch_the_breathing_settings() {
+        let d = Params::default();
+        // 默认关着
+        assert!(d.blow_level == 0.0 && d.blow_db().is_none());
+        let mine = Params { denoise: true, bg_level: 55.0, ear_dist: 0.12, seed: 9, ..d.clone().style_ku100() };
+        for (q, timbre, rate) in [(mine.clone().blow_pillow(), BlowTimbre::Pillow, 8.0), (mine.clone().blow_pant(), BlowTimbre::Pant, 20.0), (mine.clone().blow_ear(), BlowTimbre::Blow, 18.0)] {
+            assert!(q.blow_db() == Some(-20.0) && q.blow_timbre == timbre && q.blow_rate == rate);
+            assert!(!q.blow_same(&mine));
+            // 别的都没动
+            let back = Params {
+                blow_level: mine.blow_level,
+                blow_timbre: mine.blow_timbre,
+                blow_rate: mine.blow_rate,
+                blow_air: mine.blow_air,
+                blow_inhale: mine.blow_inhale,
+                blow_tone: mine.blow_tone,
+                blow_random: mine.blow_random,
+                blow_dist: mine.blow_dist,
+                blow_move: mine.blow_move,
+                blow_side: mine.blow_side,
+                ..q.clone()
+            };
+            assert_eq!(back, mine);
+        }
+        // 先按哪个预设都一样
+        assert_eq!(d.clone().blow_ear().blow_pillow(), d.clone().blow_pillow());
+        assert_eq!(d.clone().blow_pillow().blow_pant().blow_ear(), d.clone().blow_ear());
+        // 风格不管呼吸音：换风格不动它，开着呼吸音也照样认得出当前的风格
+        let b = Params { blow_air: 40.0, blow_side: -50.0, ..d.clone().blow_pant() };
+        for name in Params::STYLES {
+            let q = b.clone().with_style(name).unwrap();
+            assert!(q.blow_same(&b), "{name}");
+            assert_eq!(q.active_style(), Some(name), "{name}");
+        }
+        // 旧配置文件里没有这一组：读进来是关着的；带着这一组的配置存取不变
+        let p: Params = ron::from_str("(ear_dist:0.15,bg_level:30.0)").unwrap();
+        assert!(p.blow_level == 0.0 && p.blow_timbre == BlowTimbre::Pillow && p.blow_rate == 8.0 && p.blow_air == 75.0);
+        let e = d.clone().blow_ear();
+        assert_eq!(ron::from_str::<Params>(&ron::to_string(&e).unwrap()).unwrap(), e);
+        assert_eq!(BlowTimbre::ALL.map(|t| t.index()), [0, 1, 2, 3, 4]);
+    }
+
     #[test]
     fn ui_conversions_round_trip() {
         let mut p = Params::default();

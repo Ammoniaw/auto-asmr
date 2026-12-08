@@ -1,0 +1,1245 @@
+//! 呼吸音：实时生成的耳边呼吸 / 吹气。不用录音素材，按一口气的气流现算；实时（主播）、试听和文件转换
+//! 用的是同一套代码。音量为 0 时整个模块不参与，输出与没有这个模块时逐样本相同。人声本身一点不动。
+//!
+//! 组成（做法、实测和文献见 doc/effects.md「呼吸音（自动生成）」）：
+//!
+//! 1. **节律**。一轮 = 吸气 → 停 → 呼气 → 停。参考的 KU100 枕边呼吸实录约每分钟 8 轮：吸气约 2.0 s、
+//!    呼气约 2.3 s，各占一轮的 27 % 和 31 %。每一口的长短、深浅、停顿都带随机：相邻两口的深浅有相关
+//!    （实录的一阶自相关约 0.5），偶尔来一次更深更长的叹气——真人的呼吸不是节拍器。
+//! 2. **一口气的包络**。吸气慢慢起、中间最响、再慢慢落；呼气起得快、前三分之一最响、拖一个长尾。
+//!    形状按实录两百多口气的中位包络拟合，每一口的峰值位置和陡缓再随机变一点。
+//! 3. **气声**（嘴和声道里的湍流声）。白噪声过一串双二阶滤波器，频响按实录近耳的谱拟合：吸气以 1 kHz
+//!    的共振峰为主，呼气更低沉（150–450 Hz 的一团），两者在 2 kHz 以上都掉得很快——贴着耳朵的呼吸是"暗"的。
+//!    湍流声不是平稳的噪声：实录的包络在 2–250 Hz 的各个时间尺度上都比平稳高斯噪声起伏更大，
+//!    这里用四个时间尺度的随机起伏（对数幅度上的 Ornstein–Uhlenbeck 过程）乘上去。气流小的时候（一口气的
+//!    开头和结尾）高频掉得更多。只把频谱做对的平稳噪声听起来是"沙沙的噪声"，不是呼吸。
+//! 4. **气流**（吹气感）。呼气时气流直接打在耳朵里的话筒上，是很强的低频"呼呼"声：45 Hz 以下平坦、
+//!    往上每倍频程掉约 12 dB，比气声高 25 dB 上下，带 1–10 Hz 的阵阵起伏，并且只在被吹的那只耳朵里
+//!    （两耳之间不相关）。它不是声波，所以不经过 HRTF，直接加到近耳；离耳朵远了按射流的速度衰减很快消失。
+//! 5. **位置**。气声当作一个点声源，按 KU100 近场 HRIR 放在耳边（默认离耳 2 cm，近耳比远耳高约 30 dB），
+//!    带一点慢慢的晃动；按「移动频率」不定时地在两口气之间换到另一只耳朵（从脸前或脑后绕过去）。
+//! 6. **音色**（[`BlowTimbre`]）。每种音色是一个人、一种呼吸的方式：吸气 / 呼气各自的频谱、一轮里各段的长短、
+//!    包络的形状、气流的强弱和频谱。「枕边」「喘息」「吹气」各按一段 KU100 实录标定：
+//!    - 枕边：慢而暗，每分钟约 8 轮，吸气的峰在 1 kHz，2 kHz 以上掉得很快；
+//!    - 喘息：快而亮，连着呼吸时每分钟约 20 轮（时不时停一下），吸气短而响（峰在 1.1 和 1.8 kHz，2.6 kHz 以上才掉），紧接着呼气，
+//!      呼气几乎全是打在耳朵上的气流（比气声高 34 dB，转折频率 64 Hz）；
+//!    - 吹气：连着呼吸时每分钟约 18 轮（时不时停一下），吸气轻，然后一小口很强的气流吹在耳朵上（转折频率 67 Hz，往上掉得更陡）。
+//!    吸气的峰在 1–1.1 kHz 和 1.6–1.8 kHz 两处，和文献一致（Hanna 等 2018：吸气时声门大开，声道连着气管像一根
+//!    长管，女声的共振在 1020、1490、1820 Hz；Werner 等 2024、Nakano 等 2008：换气声的主峰在 1.6–1.85 kHz）。
+//!    「低沉」是把「枕边」的共振整体降到男声的位置（Hanna 等 2018：880 / 1020 ≈ 0.86）；「鼻息」没有对应的实录，
+//!    按鼻呼吸声的文献搭的（Seren 2005：能量在 1.3 和 2.3 kHz 两处），低频少、气流弱。
+//! 7. **响度**。按气声的期望功率（滤波器频响 × 这个位置的 HRIR × 回放补偿 × K 加权 × 包络的平均）解析地算出
+//!    增益：呼吸着的时候气声的响度 = 人声的目标响度 + 音量（dB）。气流在它之上，按「气流」滑块定比例；
+//!    太响时自动收住，免得限制器把人声一起压低。
+
+use super::direct::{DirectRenderer, BASE_DELAY};
+use super::dynamics::KWeight;
+use super::filters::{Biquad, Fir, BUTTER_Q};
+use super::params::{BlowTimbre, Params};
+use super::rng::Rng;
+use super::tables::{tables, Hrir, Tables};
+use super::{db_to_lin, C, CTRL, CTRL_DT, FS, HEAD_A, NTAP, R_MIN};
+use std::f32::consts::PI;
+use std::sync::Arc;
+
+// ---------------------------------------------------------------- 气声的频谱
+
+/// 一个峰值均衡：中心频率（Hz）、Q、增益（dB）。
+#[derive(Clone, Copy)]
+struct Peak(f32, f32, f32);
+
+const N_PEAK: usize = 7;
+/// 一路气声的滤波器个数：高通 + 峰值均衡 + 两个低通。
+const N_SEC: usize = 1 + N_PEAK + 2;
+
+/// 一种气声（吸气 / 呼气）的频谱：白噪声过这一串滤波器，贴耳（离耳 1.75 cm）渲染后和实录近耳的谱一致
+/// （100 Hz–5 kHz 的均方根误差 1.3–1.6 dB；拟合时已除去这个位置近耳 HRTF 的起伏）。
+struct Shape {
+    gain_db: f32,
+    hp: f32,
+    pk: [Peak; N_PEAK],
+    lp: [(f32, f32); 2],
+    /// 嘴 / 声道的共振峰是哪几个（每一口随机偏一点）。
+    res: [usize; 2],
+    /// 低频的那一团是哪个（没有时 None；「明暗」调它）。
+    hump: Option<usize>,
+}
+
+/// 一口气的功率包络（dB，相对峰值）：`u` = 0…1 是实录里"听得出"的那一段（两头比平均低约 18 dB），
+/// 峰值在 `up`；之前按 (1 − u/up)^p 起，之后按 ((u − up)/(1 − up))^q 落。u < 0 和 u > 1 接着同一条曲线淡到听不见。
+#[derive(Clone, Copy)]
+struct EnvShape {
+    up: f32,
+    a: f32,
+    p: f32,
+    b: f32,
+    q: f32,
+}
+
+/// 一种音色：一个人、一种呼吸的方式。
+struct Timbre {
+    /// 吸气、呼气的气声频谱。
+    shapes: [Shape; 2],
+    /// 吸气的气声比呼气响多少 dB（K 加权、基准位置）；None = 就用两套频谱自己的增益（按实录拟合的那些）。
+    balance_db: Option<f32>,
+    /// 所有频率整体乘上这个数（「低沉」用）。
+    scale: f32,
+    /// 吸气、呼气各占一轮的比例，吸气后的停顿占多少（其余是呼气后的停顿）。
+    frac: [f32; 2],
+    gap1: f32,
+    /// 吸气、呼气的包络。
+    env: [EnvShape; 2],
+    /// 气流：「气流」75 时比呼气的气声高 25 dB，再加这么多；转折频率（Hz）和 Q；再往上多一个一阶低通（Hz）。
+    wind_db: f32,
+    wind_fc: f32,
+    wind_q: f32,
+    wind_lp1: f32,
+    /// 气声起伏的幅度倍数：[吸气, 呼气]。
+    rough: [f32; 2],
+    /// 连着呼吸几口就停一下：「不规则」50 时每一轮之后多停一会儿的概率（多停 0.5–2 轮那么久）。
+    /// 「枕边」的实录一口接一口、很匀；「喘息」「吹气」的实录里四分之一的间隔明显更长。
+    pause: f32,
+}
+
+/// 枕边：按实录拟合（吸气 229 口、呼气里气流弱的那一半，近耳，1/12 倍频程的中位谱）。
+const PILLOW: [Shape; 2] = [
+    Shape {
+        gain_db: -0.06,
+        hp: 95.0,
+        pk: [Peak(368.0, 1.31, 3.7), Peak(520.0, 6.92, -2.4), Peak(913.0, 2.30, 9.4), Peak(1072.0, 7.29, 9.0), Peak(1719.0, 4.35, 10.0), Peak(2145.0, 8.17, -8.0), Peak(4294.0, 4.92, 9.9)],
+        lp: [(1200.0, 0.40), (1988.0, 2.15)],
+        res: [2, 3],
+        hump: None,
+    },
+    Shape {
+        gain_db: -5.99,
+        hp: 110.0,
+        pk: [Peak(155.0, 0.40, 19.5), Peak(366.0, 2.24, 4.3), Peak(629.0, 9.0, 4.0), Peak(1002.0, 5.46, 8.6), Peak(1663.0, 3.15, 11.6), Peak(2113.0, 7.19, -5.0), Peak(4387.0, 5.04, 7.8)],
+        lp: [(3211.0, 0.40), (1200.0, 0.40)],
+        res: [2, 3],
+        hump: Some(0),
+    },
+];
+
+/// 喘息：按实录拟合（吸气 242 口；呼气 291 口里 900 Hz 以下全被气流盖住，那一段按平的算）。
+const PANT: [Shape; 2] = [
+    Shape {
+        gain_db: 0.0,
+        hp: 100.0,
+        pk: [Peak(169.2, 0.40, 9.5), Peak(454.6, 2.72, -7.7), Peak(1117.7, 9.0, 3.1), Peak(1346.1, 4.96, -7.8), Peak(1795.0, 2.27, 15.8), Peak(2500.1, 5.64, 13.3), Peak(5212.1, 1.96, 16.0)],
+        lp: [(1670.1, 1.50), (2862.1, 0.40)],
+        res: [2, 4],
+        hump: Some(0),
+    },
+    Shape {
+        gain_db: -5.78,
+        hp: 110.0,
+        pk: [Peak(279.5, 0.46, -2.7), Peak(780.0, 1.88, 2.1), Peak(988.6, 9.0, -2.1), Peak(1227.3, 9.0, -1.4), Peak(1714.1, 1.59, 16.0), Peak(2429.4, 4.17, 15.7), Peak(5720.0, 2.03, 16.0)],
+        lp: [(1500.0, 0.40), (2155.3, 0.40)],
+        res: [1, 4],
+        hump: None,
+    },
+];
+
+/// 吹气：按实录拟合（吸气 162 口；呼气 312 口里 700 Hz 以下全被气流盖住，那一段按平的算）。
+const BLOW: [Shape; 2] = [
+    Shape {
+        gain_db: 0.0,
+        hp: 100.0,
+        pk: [Peak(206.9, 1.67, -3.1), Peak(561.4, 3.01, -9.8), Peak(849.0, 8.83, 2.1), Peak(1228.1, 3.92, -7.8), Peak(1611.1, 3.69, 16.0), Peak(2345.9, 9.0, 6.7), Peak(4974.4, 2.04, 16.0)],
+        lp: [(1500.0, 0.40), (1984.0, 0.40)],
+        res: [2, 4],
+        hump: None,
+    },
+    Shape {
+        gain_db: -6.09,
+        hp: 110.0,
+        pk: [Peak(230.8, 0.89, -1.1), Peak(583.5, 0.70, 3.9), Peak(843.6, 1.58, 8.2), Peak(1625.0, 0.40, -16.0), Peak(1614.7, 1.91, 14.6), Peak(2438.8, 2.92, 8.3), Peak(4146.4, 5.02, 8.3)],
+        lp: [(1500.3, 0.40), (6000.0, 0.70)],
+        res: [2, 4],
+        hump: None,
+    },
+];
+
+/// 鼻息：闭着嘴（没有实录，按文献搭的）。低频少，能量在 1.3 和 2.3 kHz 两处，细而轻。
+const NOSE: [Shape; 2] = [
+    Shape {
+        gain_db: 0.0,
+        hp: 160.0,
+        pk: [Peak(300.0, 1.5, 2.0), Peak(1000.0, 3.0, 2.0), Peak(1300.0, 2.0, 6.0), Peak(2300.0, 2.5, 7.0), Peak(3500.0, 3.0, 3.0), Peak(4500.0, 3.0, 1.0), Peak(6000.0, 2.0, 0.0)],
+        lp: [(3400.0, 0.60), (7000.0, 0.70)],
+        res: [2, 3],
+        hump: None,
+    },
+    Shape {
+        gain_db: 0.0,
+        hp: 140.0,
+        pk: [Peak(180.0, 0.60, 7.0), Peak(300.0, 1.5, 3.0), Peak(1250.0, 2.0, 5.0), Peak(2250.0, 2.5, 6.0), Peak(3400.0, 3.0, 2.0), Peak(4500.0, 3.0, 1.0), Peak(6000.0, 2.0, 0.0)],
+        lp: [(2800.0, 0.55), (6000.0, 0.70)],
+        res: [2, 3],
+        hump: Some(0),
+    },
+];
+
+/// 实录的中位包络。枕边：吸气慢慢起、中间最响、慢慢落，呼气起得快、前三分之一最响、拖一个长尾；
+/// 喘息：两头陡、中间平；吹气：吸气越吸越响、戛然而止。
+const ENV_PILLOW: [EnvShape; 2] = [EnvShape { up: 0.45, a: 20.4, p: 5.4, b: 22.0, q: 2.3 }, EnvShape { up: 0.33, a: 18.7, p: 6.3, b: 19.8, q: 2.1 }];
+const ENV_PANT: [EnvShape; 2] = [EnvShape { up: 0.49, a: 18.8, p: 5.8, b: 21.1, q: 3.9 }, EnvShape { up: 0.30, a: 13.8, p: 4.1, b: 15.5, q: 3.8 }];
+const ENV_BLOW: [EnvShape; 2] = [EnvShape { up: 0.62, a: 20.0, p: 4.5, b: 21.0, q: 4.0 }, EnvShape { up: 0.45, a: 16.0, p: 4.0, b: 18.0, q: 3.0 }];
+
+static TIMBRES: [Timbre; 5] = [
+    // 枕边：一轮 7.5 s，吸气 2.0 s、停 1.3 s、呼气 2.3 s；气流 45 Hz 以下平坦、往上每倍频程 −12 dB
+    Timbre { shapes: PILLOW, balance_db: None, scale: 1.0, frac: [0.27, 0.31], gap1: 0.17, env: ENV_PILLOW, wind_db: 0.0, wind_fc: 44.5, wind_q: 0.74, wind_lp1: 4000.0, rough: [1.0, 1.0], pause: 0.0 },
+    // 喘息：连着呼吸时一轮约 2.9 s，吸气 0.75 s、停 0.28 s、呼气 1.1 s；气流比呼气的气声高 34 dB，转折频率 64 Hz
+    Timbre { shapes: PANT, balance_db: None, scale: 1.0, frac: [0.265, 0.40], gap1: 0.09, env: ENV_PANT, wind_db: 9.0, wind_fc: 63.9, wind_q: 0.88, wind_lp1: 312.0, rough: [0.65, 0.9], pause: 0.22 },
+    // 吹气：连着呼吸时一轮约 3.3 s，吸气 0.8 s、停 0.7 s、一口约 0.7 s 的气；气流比气声高 32 dB，转折频率 67 Hz，往上更陡
+    Timbre { shapes: BLOW, balance_db: None, scale: 1.0, frac: [0.24, 0.21], gap1: 0.22, env: ENV_BLOW, wind_db: 7.0, wind_fc: 67.3, wind_q: 0.91, wind_lp1: 145.0, rough: [0.62, 1.0], pause: 0.28 },
+    Timbre { shapes: NOSE, balance_db: Some(1.0), scale: 1.0, frac: [0.27, 0.31], gap1: 0.17, env: ENV_PILLOW, wind_db: -8.0, wind_fc: 36.0, wind_q: 0.74, wind_lp1: 4000.0, rough: [0.7, 0.7], pause: 0.0 },
+    // 低沉：「枕边」的频谱整体降到男声的共振位置
+    Timbre { shapes: PILLOW, balance_db: None, scale: 0.86, frac: [0.27, 0.31], gap1: 0.17, env: ENV_PILLOW, wind_db: 0.0, wind_fc: 44.5, wind_q: 0.74, wind_lp1: 4000.0, rough: [1.0, 1.0], pause: 0.0 },
+];
+
+fn timbre(t: BlowTimbre) -> &'static Timbre {
+    &TIMBRES[t.index()]
+}
+
+/// 「明暗」（0–1，0.5 = 这种音色本来的样子）换成高频那一段整体上移多少个倍频程：最亮 +2（「枕边」2 kHz 的陡降移到 8 kHz），最暗 −0.8。
+fn tone_oct(tone: f32) -> f32 {
+    let d = 2.0 * (tone.clamp(0.0, 1.0) - 0.5);
+    if d >= 0.0 {
+        2.0 * d
+    } else {
+        0.8 * d
+    }
+}
+
+/// 按音色的频率倍数 `scale`、「明暗」和这一口的随机偏移（共振峰频率倍数 `fj`、增益偏移 `gj` dB）
+/// 算出一路气声的滤波器和增益。
+fn sections(shape: &Shape, scale: f32, tone: f32, fj: f32, gj: f32) -> ([Biquad; N_SEC], f32) {
+    let k = tone_oct(tone);
+    let hf = 2f32.powf(k);
+    let bright = (k / 2.0).max(0.0);
+    let mut s = [Biquad::default(); N_SEC];
+    s[0] = Biquad::highpass(shape.hp * scale, BUTTER_Q);
+    for (i, pk) in shape.pk.iter().enumerate() {
+        let (mut fc, mut g) = (pk.0 * scale, pk.2);
+        if pk.0 >= 1500.0 {
+            fc *= hf;
+        }
+        if shape.res.contains(&i) {
+            fc *= fj;
+            g += gj;
+        }
+        if shape.hump == Some(i) {
+            // 亮的时候低频那一团收一点，暗的时候再鼓一点
+            g -= if k >= 0.0 { 3.0 * k } else { 3.75 * k };
+        }
+        s[1 + i] = Biquad::peaking(fc.clamp(40.0, 18_000.0), pk.1, g);
+    }
+    for (j, &(fc, q)) in shape.lp.iter().enumerate() {
+        // 陡降处的那个共振（q > 1）在实录里是 1.7–1.9 kHz 的一个小峰；移到高处时收掉，不然成了刺耳的"嘶"
+        let q = if q > 1.0 { q - (q - 0.8) * bright } else { q };
+        s[1 + N_PEAK + j] = Biquad::lowpass((fc * scale * hf).min(16_000.0), q);
+    }
+    (s, db_to_lin(shape.gain_db))
+}
+
+/// 搁架滤波器（RBJ，斜率 1）：`high` = 高搁架，否则低搁架。
+fn shelf(fc: f32, gain_db: f32, high: bool) -> Biquad {
+    let a = 10f32.powf(gain_db / 40.0);
+    let w0 = 2.0 * PI * fc / FS;
+    let (s, c) = w0.sin_cos();
+    let al = s / 2.0 * std::f32::consts::SQRT_2;
+    let k = 2.0 * a.sqrt() * al;
+    if high {
+        Biquad::from_coeffs(
+            [a * ((a + 1.0) + (a - 1.0) * c + k), -2.0 * a * ((a - 1.0) + (a + 1.0) * c), a * ((a + 1.0) + (a - 1.0) * c - k)],
+            [(a + 1.0) - (a - 1.0) * c + k, 2.0 * ((a - 1.0) - (a + 1.0) * c), (a + 1.0) - (a - 1.0) * c - k],
+        )
+    } else {
+        Biquad::from_coeffs(
+            [a * ((a + 1.0) - (a - 1.0) * c + k), 2.0 * a * ((a - 1.0) - (a + 1.0) * c), a * ((a + 1.0) - (a - 1.0) * c - k)],
+            [(a + 1.0) + (a - 1.0) * c + k, -2.0 * ((a - 1.0) + (a + 1.0) * c), (a + 1.0) + (a - 1.0) * c - k],
+        )
+    }
+}
+
+// ---------------------------------------------------------------- 一口气的包络
+
+/// 包络低到这个数（dB）就算没声了。
+const ENV_FLOOR: f32 = -60.0;
+
+impl EnvShape {
+    #[inline]
+    fn db(&self, u: f32) -> f32 {
+        if u < self.up {
+            -self.a * (1.0 - u / self.up).powf(self.p)
+        } else {
+            -self.b * ((u - self.up) / (1.0 - self.up)).powf(self.q)
+        }
+    }
+
+    /// 包络从哪个 u 开始、到哪个 u 结束（两头都是 [`ENV_FLOOR`]）。
+    fn span(&self) -> (f32, f32) {
+        let u0 = self.up * (1.0 - (-ENV_FLOOR / self.a).powf(1.0 / self.p));
+        let u1 = self.up + (1.0 - self.up) * (-ENV_FLOOR / self.b).powf(1.0 / self.q);
+        (u0, u1)
+    }
+
+    /// u = 0…1 这一段的平均功率（相对峰值）。
+    fn mean_power(&self) -> f32 {
+        const N: usize = 64;
+        (0..N).map(|i| 10f32.powf(self.db((i as f32 + 0.5) / N as f32) / 10.0)).sum::<f32>() / N as f32
+    }
+}
+
+// ---------------------------------------------------------------- 标定用的常数
+
+/// 吸气、呼气最短 / 最长多少秒（频率拉得很低时多出来的时间都算停顿）。
+const DUR_LIM: [(f32, f32); 2] = [(0.4, 3.2), (0.45, 4.2)];
+/// 平均多少秒叹一口气（「不规则」50 时）：静息时几分钟一次（Vlemincx 等 2010，Severs 等 2022）。
+const SIGH_EVERY_S: f32 = 330.0;
+/// 气声起伏的四个时间尺度（秒）和各自在对数幅度上的标准差（奈培）：[吸气, 呼气]。
+/// 实录里 500 Hz–2 kHz 的波形峰度吸气约 4、呼气约 9（平稳高斯噪声是 3），呼气更"一阵一阵"。
+const MOD_TAU: [f32; 4] = [0.25, 0.06, 0.015, 0.004];
+const MOD_SIGMA: [[f32; 4]; 2] = [[0.16, 0.14, 0.13, 0.12], [0.24, 0.22, 0.21, 0.20]];
+/// 音色随气流变：[吸气, 呼气] 各一组（低搁架的频率、包络每低 1 dB 低频相对多留多少 dB；高搁架的频率、
+/// 一口气的后半段包络每低 1 dB 高频再多掉多少 dB）。实录里一口气的尾巴上，吸气的 300 Hz 比 1 kHz 少掉约 4 dB、
+/// 2 kHz 多掉约 4 dB；呼气的 250 Hz 掉 10 dB 时 1 kHz 以上掉 15 dB。
+const TILT: [(f32, f32, f32, f32); 2] = [(700.0, 0.4, 1500.0, 0.3), (700.0, 0.0, 600.0, 0.45)];
+/// 响的那一口也亮一点：这一口每响 1 dB，高搁架多抬这么多 dB（实录里吸气的响度和谱重心相关 0.34；
+/// Werner 等 2021：吸得越快越响、谱重心越高）。
+const BRIGHT_PER_DB: f32 = 0.3;
+/// 一口气"听得出"的那一段比排的时长长一点（尾巴拖着）：排的时候先除掉，量出来的时长才和实录一样。[吸气, 呼气]
+const DUR_TRIM: [f32; 2] = [1.08, 1.27];
+
+/// 气流（风噪）：白噪声过 20 Hz 高通和各音色自己的低通。「枕边」实录的中位谱：45 Hz 以下平坦，往上每倍频程 −12 dB；
+/// 强的时候转折频率高一点（49 Hz）、弱的时候低一点（37 Hz）；吹得猛的「喘息」「吹气」在 64–67 Hz——
+/// 转折频率随流速上移（van den Berg 2006：fc ≈ V / 3D）。
+const WIND_HP: f32 = 20.0;
+/// 气流每强 37 dB 转折频率高一个倍频程（实录：强弱两半差 15.5 dB，转折频率 37 → 49 Hz）。
+const WIND_FC_DB_PER_OCT: f32 = 37.0;
+/// 「气流」滑块 → 呼气时近耳 15–150 Hz 的功率比气声（250 Hz–4 kHz）高多少 dB：1 → −4.6，75 → +25（实录的中位），100 → +35。
+fn air_ratio_db(air: f32) -> f32 {
+    -5.0 + 0.4 * air.clamp(0.0, 100.0)
+}
+/// 气流的功率跟着气声包络的这个幂次走（实录：气声掉 18 dB 时气流掉约 13 dB；
+/// 文献里风噪 ∝ 流速的 4–5 次方、湍流声 ∝ 流速的 6 次方，比值也是 0.7 上下）。
+const WIND_EXP: f32 = 0.7;
+/// 气流阵阵起伏的两个时间尺度（秒）和对数幅度上的标准差（奈培）：实录的低频包络在 1–8 Hz 比平稳噪声多 6 dB 起伏。
+const GUST_TAU: [f32; 2] = [0.25, 0.06];
+const GUST_SIGMA: [f32; 2] = [0.17, 0.17];
+/// 气流的均方根最高到"人声的目标响度 + 这么多 dB"（dBFS），再强就收住：实录归一到 −26 LUFS 时气流的均方根
+/// 中位约 −22 dBFS、最强的四分之一约 −17 dBFS，峰值已经到满刻度；这里还要给人声留余量。
+const WIND_CAP_DB: f32 = -2.0;
+/// 射流的势核长度（米）：离嘴这么远以内流速基本不变（约 5 倍口径），再远按 1/距离 衰减；
+/// 风噪功率 ∝ 流速的 4.67 次方（van den Berg 2006：低于转折频率的 1/3 倍频程级 ∝ 46.7·log V）。
+const JET_CORE: f32 = 0.06;
+const JET_EXP: f32 = 2.33;
+
+/// 换耳朵时从中间经过，离头中心至少这么远（米）。
+const PASS_R: f32 = 0.20;
+/// 贴耳时的方位角（度，顺时针，右耳一侧；左耳是 360 − 它）。
+const EAR_AZ: f32 = 92.0;
+/// 位置慢慢晃动的时间常数（秒）：方位、高度、距离。
+const WANDER_TAU: [f32; 3] = [3.0, 4.0, 2.5];
+/// 均匀分布随机数（−0.5…0.5）乘上它，方差是 1。
+const SQRT_12: f32 = 3.464_101_6;
+/// 停了这么多个样本之后不再做 HRIR 卷积（HRIR 和时延线里的尾巴都出完了）。
+const QUIET_AFTER: usize = 4 * NTAP + 1024;
+
+/// 一阶自回归的系数：时间常数 `tau` 秒、每个控制块走一步。
+fn ou_coef(tau: f32) -> f32 {
+    (-CTRL_DT / tau).exp()
+}
+
+#[inline]
+fn ou_step(x: &mut f32, a: f32, n: f32) {
+    *x = a * *x + (1.0 - a * a).sqrt() * n;
+}
+
+/// 气流滤波器（转折频率 `fc`、Q、再加一个一阶低通 `lp1`）的功率增益（白噪声方差 1 → 输出方差）。
+fn wind_power(fc: f32, q: f32, lp1: f32) -> f32 {
+    let (hp, lp, l1) = (Biquad::highpass(WIND_HP, BUTTER_Q), Biquad::lowpass(fc, q), Biquad::lowpass1(lp1));
+    let df = 2.0;
+    let mut acc = 0.0;
+    let mut f = 1.0;
+    while f < 1200.0 {
+        acc += hp.mag2(f) * lp.mag2(f) * l1.mag2(f) * df;
+        f += df;
+    }
+    acc * 2.0 / FS
+}
+
+// ---------------------------------------------------------------- 一份设置（在界面线程里算好）
+
+/// 由参数算好的呼吸音设置：节律、位置、音色的参数，和定响度用的期望功率。在界面线程里算（不到 1 ms），交给音频线程。
+pub struct BreathSetup {
+    /// 气声比人声的目标响度低多少（dB，负数）。
+    pub level_db: f32,
+    timbre: &'static Timbre,
+    rate: f32,
+    random: f32,
+    /// 气流比气声高多少 dB；「气流」为 0 时 None。
+    air_db: Option<f32>,
+    /// 两路气声各自再乘的增益（线性）：[吸气, 呼气]。
+    kind_gain: [f32; 2],
+    tone: f32,
+    /// 基准位置到头中心的距离（米）。
+    r0: f32,
+    /// 平均每分钟换几次耳朵。
+    moves: f32,
+    /// 偏向哪一边（−1 左 … 1 右）。
+    side: f32,
+    /// 气声增益 1、基准位置、呼吸着的时候（吸气和呼气里响的那一路为主，吸气声按 50 算）两耳之和的 K 加权平均功率。
+    p_unit: f32,
+    /// 同样口径下呼气的气声在近耳 250 Hz–4 kHz 的平均功率——气流按它定。
+    p_mid: f32,
+    /// 平均的一口呼气的包络功率（相对峰值）。
+    m_ex: f32,
+    /// 离远了整体轻一点（线性）。
+    trim: f32,
+}
+
+/// 一个 FIR 在频率 `f` 处的功率增益。
+fn fir_mag2(h: &[f32], f: f32) -> f32 {
+    let w = 2.0 * PI * f / FS;
+    let (mut re, mut im) = (0f32, 0f32);
+    for (n, &v) in h.iter().enumerate() {
+        let (s, c) = (w * n as f32).sin_cos();
+        re += v * c;
+        im -= v * s;
+    }
+    re * re + im * im
+}
+
+impl BreathSetup {
+    /// 音量为 0 时 None（不生成呼吸音）。`playback`：回放补偿 FIR（呼吸音和人声过同一个）。
+    pub fn new(p: &Params, playback: Option<&[f32]>) -> Option<BreathSetup> {
+        if p.blow_level <= 0.0 {
+            return None;
+        }
+        let tab = tables();
+        let tb = timbre(p.blow_timbre);
+        let tone = (p.blow_tone / 100.0).clamp(0.0, 1.0);
+        let r0 = (HEAD_A + 0.01 * p.blow_dist.clamp(0.5, 30.0)).max(R_MIN);
+        let mut h = Hrir::default();
+        tab.lookup((360.0 - EAR_AZ).rem_euclid(360.0), r0, &mut h);
+        let kw = KWeight::new();
+        let secs = [sections(&tb.shapes[0], tb.scale, tone, 1.0, 0.0), sections(&tb.shapes[1], tb.scale, tone, 1.0, 0.0)];
+        // 对数频率网格上的梯形积分：白噪声（方差 1）的单边功率谱密度是 2 / FS
+        const NF: usize = 200;
+        let (f_lo, f_hi) = (40f32, 18_000f32);
+        let step = (f_hi / f_lo).ln() / (NF - 1) as f32;
+        let mut pk = [0f32; 2];
+        let mut p_mid = 0f32;
+        for i in 0..NF {
+            let f = f_lo * (step * i as f32).exp();
+            let w = f * step * if i == 0 || i == NF - 1 { 0.5 } else { 1.0 };
+            let (near, far) = (fir_mag2(&h.h[1], f), fir_mag2(&h.h[0], f));
+            let out = kw.mag2(f) * playback.map_or(1.0, |pb| fir_mag2(pb, f));
+            for (k, (s, g)) in secs.iter().enumerate() {
+                let c = g * g * s.iter().map(|b| b.mag2(f)).product::<f32>();
+                pk[k] += w * c * (near + far) * out;
+                if k == 1 && (250.0..=4000.0).contains(&f) {
+                    p_mid += w * c * near;
+                }
+            }
+        }
+        let m = [tb.env[0].mean_power(), tb.env[1].mean_power()];
+        // 没有实录可依的音色：吸气和呼气谁响多少按给定的差值定（实录拟合的那种，两套频谱自己带着）
+        let bal = tb.balance_db.map_or(1.0, |b| (10f32.powf(b / 10.0) * pk[1] / pk[0].max(1e-30)).sqrt());
+        // 吸气和呼气按时长加权，再按各自的功率加权：两路差不多响时就是平均，一路响得多时（「喘息」的吸气比呼气
+        // 高 15 dB）以响的那一路为准——响度计的门限也是这样只算进响的那些
+        let pw = [tb.frac[0] * pk[0] * bal * bal * m[0], tb.frac[1] * pk[1] * m[1]];
+        let p_unit = (pw[0] * pw[0] / tb.frac[0] + pw[1] * pw[1] / tb.frac[1]) / (pw[0] + pw[1]).max(1e-30) * 2.0 / FS;
+        let p_mid = p_mid * m[1] * 2.0 / FS;
+        let x = p.blow_inhale.clamp(0.0, 100.0);
+        let inhale = if x < 50.0 { (x / 50.0).powi(2) } else { db_to_lin(0.2 * (x - 50.0)) };
+        let cm = (r0 - HEAD_A) * 100.0;
+        Some(BreathSetup {
+            level_db: -40.0 + 0.4 * p.blow_level.min(100.0),
+            timbre: tb,
+            rate: p.blow_rate.clamp(2.0, 60.0),
+            random: (p.blow_random / 100.0).clamp(0.0, 1.0),
+            air_db: (p.blow_air > 0.0).then(|| air_ratio_db(p.blow_air) + tb.wind_db),
+            kind_gain: [bal * inhale, 1.0],
+            tone,
+            r0,
+            moves: p.blow_move.max(0.0),
+            side: (p.blow_side / 100.0).clamp(-1.0, 1.0),
+            p_unit: p_unit.max(1e-30),
+            p_mid: p_mid.max(1e-30),
+            m_ex: m[1],
+            // 位置本身带来的响度变化已经归一掉（音量说的就是这个位置上的响度）；离远了只再轻一点点
+            trim: db_to_lin(-7.0 * (cm / 2.0).max(1.0).log10()),
+        })
+    }
+}
+
+/// 音色的名字。
+pub fn timbre_name(t: BlowTimbre, english: bool) -> &'static str {
+    match (t, english) {
+        (BlowTimbre::Pillow, false) => "枕边",
+        (BlowTimbre::Pant, false) => "喘息",
+        (BlowTimbre::Blow, false) => "吹气",
+        (BlowTimbre::Nose, false) => "鼻息",
+        (BlowTimbre::Deep, false) => "低沉",
+        (BlowTimbre::Pillow, true) => "Pillow",
+        (BlowTimbre::Pant, true) => "Panting",
+        (BlowTimbre::Blow, true) => "Blowing",
+        (BlowTimbre::Nose, true) => "Nose",
+        (BlowTimbre::Deep, true) => "Deep",
+    }
+}
+
+/// 写进文件转换完成说明里的一句话；呼吸音关着时是空串。
+pub fn describe(p: &Params, english: bool) -> String {
+    let Some(db) = p.blow_db() else { return String::new() };
+    let name = timbre_name(p.blow_timbre, english);
+    if english {
+        format!("Breathing: {name}, {:.0} dB below the voice ({:.0} breaths/min, airflow {:.0}, inhale {:.0}, tone {:.0}, irregularity {:.0}, {:.1} cm from the ear, {:.1} ear changes/min)", -db, p.blow_rate, p.blow_air, p.blow_inhale, p.blow_tone, p.blow_random, p.blow_dist, p.blow_move)
+    } else {
+        format!("呼吸音：{name}，比人声低 {:.0} dB（每分钟 {:.0} 次，气流 {:.0}，吸气声 {:.0}，明暗 {:.0}，不规则 {:.0}，离耳 {:.1} cm，每分钟换耳 {:.1} 次）", -db, p.blow_rate, p.blow_air, p.blow_inhale, p.blow_tone, p.blow_random, p.blow_dist, p.blow_move)
+    }
+}
+
+// ---------------------------------------------------------------- 运行时
+
+/// 排好的一口气。
+#[derive(Clone, Copy)]
+struct Ev {
+    /// u = 0 的时刻（样本）和 u 从 0 到 1 的时长（样本）。
+    t0: f64,
+    dur: f32,
+    /// 从哪个时刻开始出声（样本）。
+    start: f64,
+    u_end: f32,
+    env: EnvShape,
+    /// 这一口比平均响多少 dB。
+    gain_db: f32,
+    /// 共振峰的随机偏移，和这一口整体亮多少 dB。
+    fj: f32,
+    gj: f32,
+    tilt_db: f32,
+    /// 气流这一口吹得准不准（dB），和这一口气流的转折频率、滤波器的功率增益。
+    aim_db: f32,
+    wind_fc: f32,
+    wind_norm: f32,
+}
+
+/// 一路气声（吸气一路、呼气一路：一口气的尾巴和下一口的开头可以叠在一起）。
+struct Voice {
+    kind: usize,
+    /// 这一路自己的噪声源（和气流各用各的：一块里先算谁、分几次算，结果都一样）。
+    rng: Rng,
+    ev: Option<Ev>,
+    pend: Option<Ev>,
+    f: [Biquad; N_SEC],
+    lo: Biquad,
+    hi: Biquad,
+    base: f32,
+    ou: [f32; 4],
+    /// 这个控制块开头 / 结尾的幅度。
+    a0: f32,
+    a1: f32,
+    /// 这个控制块结尾的包络（dB，含这一口的深浅）；没声时远低于 [`ENV_FLOOR`]。
+    e_db: f32,
+}
+
+impl Voice {
+    fn new(kind: usize, s: &BreathSetup, seed: u64) -> Self {
+        let (f, base) = sections(&s.timbre.shapes[kind], s.timbre.scale, s.tone, 1.0, 0.0);
+        Voice { kind, rng: Rng::new(seed ^ (0x0042_5245_4154_4E30 + kind as u64)), ev: None, pend: None, f, lo: Biquad::default(), hi: Biquad::default(), base, ou: [0.0; 4], a0: 0.0, a1: 0.0, e_db: -200.0 }
+    }
+
+    #[inline]
+    fn live(&self) -> bool {
+        self.a0 != 0.0 || self.a1 != 0.0
+    }
+
+    #[inline]
+    fn sample(&mut self, w: f32) -> f32 {
+        let mut v = (self.rng.unit() - 0.5) * SQRT_12;
+        for b in self.f.iter_mut() {
+            v = b.process(v);
+        }
+        v = self.hi.process(self.lo.process(v));
+        v * (self.a0 + (self.a1 - self.a0) * w)
+    }
+}
+
+/// 一只耳朵上的气流。
+struct Wind {
+    rng: Rng,
+    hp: Biquad,
+    lp: Biquad,
+    lp1: Biquad,
+    gust: [f32; 2],
+    a0: f32,
+    a1: f32,
+}
+
+/// 换耳朵的一次移动。
+#[derive(Clone, Copy)]
+struct Move {
+    t0: f64,
+    dur: f32,
+    /// 从哪一边（±1）到哪一边，从脑后绕不绕。
+    from: f32,
+    to: f32,
+    back: bool,
+}
+
+/// 呼吸音发生器。[`Breath::render_add`] 把加了增益的呼吸音（两耳）加到给的缓冲上。
+pub struct Breath {
+    s: Arc<BreathSetup>,
+    tab: &'static Tables,
+    off: bool,
+    pos: u64,
+    /// 各用各的随机数：节律、噪声、起伏、位置——调一个滑块不会打乱别的。
+    rng: Rng,
+    rng_m: Rng,
+    rng_p: Rng,
+    voices: [Voice; 2],
+    /// 下一轮吸气 u = 0 的时刻（样本）。
+    next_cycle: f64,
+    /// 相邻两口之间有相关的那部分：深浅、快慢。
+    ar_depth: f32,
+    ar_scale: f32,
+    /// 现在在哪一边（1 = 右，−1 = 左）、排好 / 正在进行的移动、离下一次换耳还差多少。
+    side: f32,
+    mv: Option<Move>,
+    mv_acc: f32,
+    mv_thr: f32,
+    wander: [f32; 3],
+    mod_a: [f32; 4],
+    gust_a: [f32; 2],
+    wander_a: [f32; 3],
+    hr: Hrir,
+    hr_tmp: Hrir,
+    direct: DirectRenderer,
+    src: [f32; CTRL],
+    dl: [f32; CTRL],
+    dr: [f32; CTRL],
+    wind: [Wind; 2],
+    pb: Option<[Fir; 2]>,
+    pb_src: Option<Arc<Vec<f32>>>,
+    gain: f32,
+    gain_t: f32,
+    off_from: f32,
+    /// 多久没有出声了（样本）。
+    quiet: usize,
+    /// 统计：开始了多少轮呼吸、换了几次耳朵、叹了几口气。
+    pub n_breaths: u64,
+    pub n_moves: u64,
+    pub n_sighs: u64,
+    pub n_pauses: u64,
+}
+
+impl Breath {
+    pub fn new(s: Arc<BreathSetup>, seed: u64, playback: Option<&Arc<Vec<f32>>>) -> Self {
+        let mut rng = Rng::new(seed ^ 0x0042_5245_4154_4831);
+        let mut rng_p = Rng::new(seed ^ 0x0042_5245_4154_4850);
+        let side = if s.side > 0.0 {
+            1.0
+        } else if s.side < 0.0 {
+            -1.0
+        } else if rng_p.unit() < 0.5 {
+            -1.0
+        } else {
+            1.0
+        };
+        let wind = |e: u64| Wind { rng: Rng::new(seed ^ (0x0042_5245_4154_5730 + e)), hp: Biquad::highpass(WIND_HP, BUTTER_Q), lp: Biquad::lowpass(s.timbre.wind_fc, s.timbre.wind_q), lp1: Biquad::lowpass1(s.timbre.wind_lp1), gust: [0.0; 2], a0: 0.0, a1: 0.0 };
+        // 打开后一秒上下来第一口
+        let next_cycle = (rng.uniform(0.7, 1.4) * FS) as f64;
+        let mv_acc = rng_p.unit() * 0.5;
+        let mut b = Breath {
+            tab: tables(),
+            off: false,
+            pos: 0,
+            rng,
+            rng_m: Rng::new(seed ^ 0x0042_5245_4154_484D),
+            rng_p,
+            voices: [Voice::new(0, &s, seed), Voice::new(1, &s, seed)],
+            next_cycle,
+            ar_depth: 0.0,
+            ar_scale: 0.0,
+            side,
+            mv: None,
+            mv_acc,
+            mv_thr: 1.0,
+            wander: [0.0; 3],
+            mod_a: MOD_TAU.map(ou_coef),
+            gust_a: GUST_TAU.map(ou_coef),
+            wander_a: WANDER_TAU.map(ou_coef),
+            hr: Hrir::default(),
+            hr_tmp: Hrir::default(),
+            direct: DirectRenderer::new(),
+            src: [0.0; CTRL],
+            dl: [0.0; CTRL],
+            dr: [0.0; CTRL],
+            wind: [wind(0), wind(1)],
+            pb: None,
+            pb_src: None,
+            gain: 0.0,
+            gain_t: 0.0,
+            off_from: 0.0,
+            quiet: QUIET_AFTER,
+            n_breaths: 0,
+            n_moves: 0,
+            n_sighs: 0,
+            n_pauses: 0,
+            s,
+        };
+        b.set_playback(playback);
+        b
+    }
+
+    /// 换一份设置（音频线程里调用，不分配内存）：节律、音色从下一口气起按新的来，音量慢慢跟过去。
+    pub fn set_setup(&mut self, s: Arc<BreathSetup>) {
+        self.s = s;
+        self.off = false;
+    }
+
+    /// 回放补偿 FIR（与人声相同）。
+    pub fn set_playback(&mut self, pb: Option<&Arc<Vec<f32>>>) {
+        let same = match (&self.pb_src, pb) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if !same {
+            self.pb = pb.map(|h| [Fir::new(h), Fir::new(h)]);
+            self.pb_src = pb.cloned();
+        }
+    }
+
+    /// 关掉：约 0.12 秒的时间常数淡出，淡完之后 [`Breath::silent`] 为真，调用方可以丢掉它。
+    pub fn set_off(&mut self) {
+        if !self.off {
+            self.off = true;
+            self.off_from = self.gain.max(1e-12);
+        }
+    }
+
+    pub fn silent(&self) -> bool {
+        self.off && self.gain <= self.off_from * 1e-4
+    }
+
+    /// 文件转换用：增益直接取目标值（不从 0 淡入；开头和结尾的淡入淡出由调用方做）。
+    pub fn prime_gain(&mut self, ref_lufs: f32) {
+        self.gain = self.target_gain(ref_lufs);
+        self.gain_t = self.gain;
+    }
+
+    fn target_gain(&self, ref_lufs: f32) -> f32 {
+        if self.off {
+            return 0.0;
+        }
+        (10f32.powf((ref_lufs + self.s.level_db + 0.691) / 10.0) / self.s.p_unit).sqrt() * self.s.trim
+    }
+
+    /// 现在在哪一边（−1 左 … 1 右，换耳途中在中间）。
+    pub fn side(&self) -> f32 {
+        match self.mv {
+            Some(m) => m.from + (m.to - m.from) * (((self.pos as f64 - m.t0) / m.dur as f64) as f32).clamp(0.0, 1.0),
+            None => self.side,
+        }
+    }
+
+    /// 排下一轮：吸气、呼气各一口，和这一轮呼完之后要不要换耳朵。
+    fn plan(&mut self) {
+        let s = self.s.clone();
+        let tb = s.timbre;
+        let x = s.random;
+        let period = 60.0 / s.rate;
+        // 相邻两口的快慢、深浅是连着的（实录的一阶自相关：呼气时长 0.58、响度 0.5 上下）
+        let rho = 0.75f32;
+        self.ar_scale = rho * self.ar_scale + (1.0 - rho * rho).sqrt() * self.rng.normal();
+        self.ar_depth = 0.8 * self.ar_depth + 0.6 * self.rng.normal();
+        // 偶尔叹一口气：吸得更深更长，呼得更长，之后多停一会儿
+        let sigh = self.rng.unit() < period / SIGH_EVERY_S * 2.0 * x;
+        // 各个对数正态的随机量都按平均值是 1 来取（exp(σn − σ²/2)）：「不规则」怎么调，平均频率不变
+        let c = (0.26 * x * self.ar_scale - 0.034 * x * x).exp().clamp(0.6, 1.7);
+        let jit = [0.20 * x, 0.16 * x];
+        let mut dur = [0f32; 2];
+        for k in 0..2 {
+            let d = tb.frac[k] * period * c * (jit[k] * self.rng.normal()).exp() * if sigh { [1.45, 1.35][k] } else { 1.0 };
+            dur[k] = d.clamp(DUR_LIM[k].0, DUR_LIM[k].1) / DUR_TRIM[k];
+        }
+        let gap1 = (tb.gap1 * period * c * (0.6 * x * self.rng.normal() - 0.18 * x * x).exp()).max(0.12);
+        let rest = (period * c - dur[0] - dur[1] - tb.gap1 * period * c).max(0.15);
+        let mut gap2 = (rest * (0.7 * x * self.rng.normal() - 0.245 * x * x).exp() * if sigh { 1.6 } else { 1.0 }).max(0.15);
+        // 连着呼吸几口就停一下
+        if self.rng.unit() < tb.pause * 2.0 * x {
+            gap2 += self.rng.uniform(0.5, 2.0) * period;
+            self.n_pauses += 1;
+        }
+        let t_in = self.next_cycle;
+        let t_ex = t_in + ((dur[0] + gap1) * FS) as f64;
+        let t_end = t_ex + (dur[1] * FS) as f64;
+        self.next_cycle = t_end + (gap2 * FS) as f64;
+        let common = 7.2 * x * self.ar_depth;
+        let t0s = [t_in, t_ex];
+        for k in 0..2 {
+            let mut env = tb.env[k];
+            env.up = (env.up + 0.14 * x * self.rng.normal()).clamp([0.2, 0.15][k], [0.65, 0.5][k]);
+            env.p *= (0.3 * x * self.rng.normal()).exp();
+            env.q *= (0.3 * x * self.rng.normal()).exp();
+            let nominal = (tb.frac[k] * period).clamp(DUR_LIM[k].0, DUR_LIM[k].1) / DUR_TRIM[k];
+            // 长的那一口也响一点（实录里呼气的时长和响度相关 0.55，吸气 0.21）
+            let mut gain_db = common + [4.4, 3.0][k] * x * self.rng.normal() + [2.0, 10.0][k] * (dur[k] / nominal).ln().clamp(-0.6, 0.6) * (2.0 * x).min(1.0);
+            if sigh {
+                gain_db += [4.0, 3.0][k];
+            }
+            // 深浅是对数正态的：越不规则，平均功率比中位的那一口高得越多（0.115·σ² dB），响度计的门限又只留下
+            // 响的那些口（实测再高一点）。这里一起减掉，「不规则」怎么调，量出来的响度大致不变
+            let var = (7.2 * x).powi(2) + ([4.4, 3.0][k] * x).powi(2);
+            let gain_db = (gain_db - 0.14 * var).clamp(-18.0, 9.0);
+            let (u0, u1) = env.span();
+            let d = dur[k] * FS;
+            let aim_db = (14.0 * x * self.rng.normal()).clamp(-18.0, 9.0);
+            // 这一口气流的转折频率：吹得越强越高
+            let wind_fc = (tb.wind_fc * 2f32.powf((s.air_db.unwrap_or(25.0) - 25.0 - tb.wind_db + aim_db) / WIND_FC_DB_PER_OCT)).clamp(26.0, 120.0);
+            let ev = Ev {
+                t0: t0s[k],
+                dur: d,
+                start: t0s[k] + (u0 * d) as f64,
+                u_end: u1,
+                env,
+                gain_db,
+                fj: (0.12 * x * self.rng.normal()).exp().clamp(0.8, 1.25),
+                gj: (4.0 * x * self.rng.normal()).clamp(-6.0, 6.0),
+                tilt_db: (BRIGHT_PER_DB * gain_db + 3.0 * x * self.rng.normal()).clamp(-6.0, 6.0),
+                aim_db,
+                wind_fc,
+                wind_norm: if k == 1 && s.air_db.is_some() { wind_power(wind_fc, tb.wind_q, tb.wind_lp1).sqrt() } else { 1.0 },
+            };
+            self.voices[k].pend = Some(ev);
+        }
+        self.n_breaths += 1;
+        self.n_sighs += sigh as u64;
+        // 换耳朵：这一轮呼完之后、下一轮吸气之前走过去
+        let pref = s.side;
+        let go = if pref.abs() >= 0.999 {
+            self.side != pref.signum()
+        } else if s.moves > 0.0 {
+            let cycle = ((self.next_cycle - t_in) / FS as f64) as f32;
+            // 偏向的那一边待得久：离开它的机会按 (1 − 偏向) 缩小
+            self.mv_acc += s.moves * cycle / 60.0 * (1.0 - pref * self.side);
+            self.mv_acc >= self.mv_thr
+        } else {
+            false
+        };
+        if go && self.mv.is_none() {
+            self.mv_acc = 0.0;
+            self.mv_thr = (0.8 * x * self.rng_p.normal() - 0.32 * x * x).exp().clamp(0.25, 3.0);
+            let travel = (0.55 * gap2).clamp(0.5, 1.4);
+            let t0 = t_end + ((0.12 * gap2 + 0.1 * dur[1]) * FS) as f64;
+            self.mv = Some(Move { t0, dur: travel * FS, from: self.side, to: -self.side, back: self.rng_p.unit() < 0.3 });
+            self.n_moves += 1;
+        }
+    }
+
+    /// 每 64 个样本：排气、算两路气声这一块结尾的幅度和音色、位置和 HRIR、两只耳朵上的气流。
+    fn control(&mut self, ref_lufs: f32) {
+        let now = self.pos as f64;
+        self.gain_t = self.target_gain(ref_lufs);
+        if !self.off && now >= self.next_cycle - 0.6 * FS as f64 && self.voices.iter().all(|v| v.pend.is_none()) {
+            self.plan();
+        }
+        let end = now + CTRL as f64;
+        let s = self.s.clone();
+        let x = s.random;
+        let mut any = false;
+        for v in self.voices.iter_mut() {
+            v.a0 = v.a1;
+            if let Some(p) = v.pend {
+                if p.start <= end {
+                    v.ev = Some(p);
+                    v.pend = None;
+                    let (f, base) = sections(&s.timbre.shapes[v.kind], s.timbre.scale, s.tone, p.fj, p.gj);
+                    for (a, b) in v.f.iter_mut().zip(f.iter()) {
+                        a.retune(b);
+                    }
+                    v.base = base;
+                }
+            }
+            for (k, o) in v.ou.iter_mut().enumerate() {
+                ou_step(o, self.mod_a[k], self.rng_m.normal());
+            }
+            let Some(ev) = v.ev else {
+                v.a1 = 0.0;
+                v.e_db = -200.0;
+                continue;
+            };
+            let u = ((end - ev.t0) / ev.dur as f64) as f32;
+            let e = ev.env.db(u);
+            if u >= ev.u_end || (u > ev.env.up && e < ENV_FLOOR) {
+                v.ev = None;
+                v.a1 = 0.0;
+                v.e_db = -200.0;
+                continue;
+            }
+            let sg = &MOD_SIGMA[v.kind];
+            let (mut g, mut var) = (0f32, 0f32);
+            for k in 0..4 {
+                let sk = sg[k] * s.timbre.rough[v.kind];
+                g += sk * v.ou[k];
+                var += sk * sk;
+            }
+            v.e_db = e + ev.gain_db;
+            v.a1 = v.base * s.kind_gain[v.kind] * 10f32.powf(v.e_db / 20.0) * (g - var).exp();
+            // 气流小的时候低频相对留得多，后半口高频掉得更多；响的那一口整体亮一点
+            let depth = (-e).clamp(0.0, 30.0);
+            let (lo_fc, lo_k, hi_fc, hi_k) = TILT[v.kind];
+            v.lo.retune(&shelf(lo_fc * s.timbre.scale, lo_k * depth, false));
+            v.hi.retune(&shelf(hi_fc * s.timbre.scale, ev.tilt_db - if u > ev.env.up { hi_k * depth } else { 0.0 }, true));
+            any = true;
+        }
+        // 位置：贴着一只耳朵，带一点慢慢的晃动；换耳时从脸前（或脑后）绕过去，中间离远一点
+        for (k, w) in self.wander.iter_mut().enumerate() {
+            ou_step(w, self.wander_a[k], self.rng_p.normal());
+        }
+        let ear_az = |side: f32| if side > 0.0 { EAR_AZ } else { 360.0 - EAR_AZ };
+        let (mut az, mut r) = (ear_az(self.side), s.r0);
+        if let Some(m) = self.mv {
+            let t = ((end - m.t0) / m.dur as f64) as f32;
+            if t >= 1.0 {
+                self.side = m.to;
+                self.mv = None;
+                az = ear_az(self.side);
+            } else if t > 0.0 {
+                let sm = t * t * (3.0 - 2.0 * t);
+                az = if m.back {
+                    // 92° → 180° → 268°
+                    ear_az(m.from) + (ear_az(m.to) - ear_az(m.from)) * sm
+                } else {
+                    // 右耳 +92° → 脸前 0° → 左耳 −92°
+                    (EAR_AZ * (m.from + (m.to - m.from) * sm)).rem_euclid(360.0)
+                };
+                r = s.r0 + (PASS_R - s.r0).max(0.0) * (PI * t).sin();
+            }
+        }
+        az = (az + 10.0 * x * self.wander[0]).rem_euclid(360.0);
+        let el = (12.0 * x * self.wander[1]).clamp(-30.0, 30.0);
+        let r = (HEAD_A + (r - HEAD_A) * (0.36 * x * self.wander[2]).exp()).max(R_MIN);
+        // 气流：只有呼气有；吹到哪只耳朵、有多强看嘴离那只耳朵多远
+        let ex = &self.voices[1];
+        let mut wind_pow = 0f32;
+        let (mut fc, mut norm) = (s.timbre.wind_fc, 1.0);
+        if let (Some(air), Some(ev)) = (s.air_db, ex.ev) {
+            if ex.e_db > ENV_FLOOR {
+                // 相对"平均的一口呼气"的气声功率（包络的平均已经算在 p_mid 里）
+                let rel = 10f32.powf(ex.e_db / 10.0) / s.m_ex;
+                wind_pow = s.p_mid * 10f32.powf((air + ev.aim_db) / 10.0) * rel.powf(WIND_EXP);
+                (fc, norm) = (ev.wind_fc, ev.wind_norm);
+            }
+        }
+        let (sx, cy) = az.to_radians().sin_cos();
+        let (se, ce) = el.to_radians().sin_cos();
+        let (px, py, pz) = (r * sx * ce, r * cy * ce, r * se);
+        let cap = db_to_lin(ref_lufs + WIND_CAP_DB);
+        for (e, w) in self.wind.iter_mut().enumerate() {
+            w.a0 = w.a1;
+            for (k, o) in w.gust.iter_mut().enumerate() {
+                ou_step(o, self.gust_a[k], self.rng_m.normal());
+            }
+            if wind_pow <= 0.0 {
+                w.a1 = 0.0;
+                continue;
+            }
+            let sign = if e == 1 { 1.0 } else { -1.0 };
+            let d = ((px - sign * HEAD_A).powi(2) + py * py + pz * pz).sqrt().max(1e-3);
+            // 嘴在这只耳朵的这一侧才吹得到
+            let lateral = (sign * px / r).clamp(0.0, 1.0);
+            let jet = (JET_CORE / d).min(1.0).powf(JET_EXP) * lateral * lateral;
+            let (g, var) = (GUST_SIGMA[0] * w.gust[0] + GUST_SIGMA[1] * w.gust[1], GUST_SIGMA[0].powi(2) + GUST_SIGMA[1].powi(2));
+            let rms = wind_pow.sqrt() * jet;
+            // 太强时收住（收的是响度，不是把波形削平）
+            let post = self.gain_t * rms;
+            let rms = rms / (1.0 + (post / cap).powi(2)).sqrt();
+            w.a1 = rms / norm * (g - var).exp();
+            if w.a1 < 1e-9 {
+                w.a1 = 0.0;
+            } else if w.a0 == 0.0 {
+                w.lp.retune(&Biquad::lowpass(fc, s.timbre.wind_q));
+                w.lp1.retune(&Biquad::lowpass1(s.timbre.wind_lp1));
+            }
+        }
+        if any || self.voices.iter().any(|v| v.a0 != 0.0) {
+            self.quiet = 0;
+        }
+        if self.quiet < QUIET_AFTER {
+            let az_sofa = (360.0 - az).rem_euclid(360.0);
+            self.tab.lookup3(az_sofa, el, r, &mut self.hr, &mut self.hr_tmp);
+            let d = [r / C * FS + self.hr.tau[0] + BASE_DELAY, r / C * FS + self.hr.tau[1] + BASE_DELAY];
+            self.direct.set_target(&self.hr.h, d);
+        }
+    }
+
+    /// 生成 `out_l.len()` 个样本的呼吸音，**加到** `out_l` / `out_r` 上。`ref_lufs`：人声的目标响度
+    /// （气声比它低"音量"那么多 dB）。结果与每次给多长无关（内部按绝对时间每 64 个样本安排一次）。
+    pub fn render_add(&mut self, ref_lufs: f32, out_l: &mut [f32], out_r: &mut [f32]) {
+        let n = out_l.len().min(out_r.len());
+        let kg = 1.0 - (-1.0 / (if self.off { 0.12 } else { 0.25 } * FS)).exp();
+        let mut i = 0;
+        while i < n {
+            let phase = (self.pos % CTRL as u64) as usize;
+            if phase == 0 {
+                self.control(ref_lufs);
+            }
+            let m = (n - i).min(CTRL - phase);
+            if self.quiet < QUIET_AFTER {
+                let live = [self.voices[0].live(), self.voices[1].live()];
+                for k in 0..m {
+                    let w = (phase + k + 1) as f32 / CTRL as f32;
+                    let mut v = 0.0;
+                    for (vi, voice) in self.voices.iter_mut().enumerate() {
+                        if live[vi] {
+                            v += voice.sample(w);
+                        }
+                    }
+                    self.src[k] = v;
+                }
+                self.direct.process(&self.src[..m], phase, &mut self.dl[..m], &mut self.dr[..m]);
+                if !live[0] && !live[1] {
+                    self.quiet += m;
+                }
+            } else {
+                self.dl[..m].fill(0.0);
+                self.dr[..m].fill(0.0);
+            }
+            for (e, w) in self.wind.iter_mut().enumerate() {
+                if w.a0 == 0.0 && w.a1 == 0.0 {
+                    continue;
+                }
+                let d = if e == 0 { &mut self.dl } else { &mut self.dr };
+                for (k, o) in d[..m].iter_mut().enumerate() {
+                    let wk = (phase + k + 1) as f32 / CTRL as f32;
+                    let x = (w.rng.unit() - 0.5) * SQRT_12;
+                    *o += w.lp1.process(w.lp.process(w.hp.process(x))) * (w.a0 + (w.a1 - w.a0) * wk);
+                }
+            }
+            for k in 0..m {
+                let (mut l, mut r) = (self.dl[k], self.dr[k]);
+                if let Some(pb) = &mut self.pb {
+                    l = pb[0].process(l);
+                    r = pb[1].process(r);
+                }
+                self.gain += kg * (self.gain_t - self.gain);
+                out_l[i + k] += self.gain * l;
+                out_r[i + k] += self.gain * r;
+            }
+            self.pos += m as u64;
+            i += m;
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// 只生成呼吸音（每次 `chunk` 个样本），人声的目标响度按 −16 LUFS，增益直接到位。
+    pub fn render(p: &Params, secs: f32, chunk: usize) -> (Vec<f32>, Vec<f32>, Breath) {
+        let s = Arc::new(BreathSetup::new(p, None).expect("呼吸音没打开"));
+        let mut b = Breath::new(s, p.seed, None);
+        b.prime_gain(-16.0);
+        let n = (secs * FS) as usize;
+        let (mut l, mut r) = (vec![0f32; n], vec![0f32; n]);
+        let mut i = 0;
+        while i < n {
+            let m = chunk.min(n - i);
+            b.render_add(-16.0, &mut l[i..i + m], &mut r[i..i + m]);
+            i += m;
+        }
+        (l, r, b)
+    }
+
+    pub fn band_db(x: &[f32], lo: f32, hi: f32) -> f32 {
+        let (mut a, mut b) = ([Biquad::highpass(lo, BUTTER_Q); 2], [Biquad::lowpass(hi, BUTTER_Q); 2]);
+        let mut acc = 0f64;
+        for &v in x {
+            let mut y = v;
+            for f in a.iter_mut().chain(b.iter_mut()) {
+                y = f.process(y);
+            }
+            acc += (y * y) as f64;
+        }
+        10.0 * (acc / x.len().max(1) as f64).max(1e-30).log10() as f32
+    }
+
+    fn pillow() -> Params {
+        Params::default().blow_pillow()
+    }
+
+    #[test]
+    fn off_by_default_and_presets_turn_it_on() {
+        assert!(BreathSetup::new(&Params::default(), None).is_none());
+        assert!(describe(&Params::default(), false).is_empty());
+        for p in [pillow(), Params::default().blow_ear()] {
+            assert!(BreathSetup::new(&p, None).is_some());
+            assert!(describe(&p, false).starts_with("呼吸音：") && describe(&p, true).starts_with("Breathing:"));
+        }
+        assert!(BreathSetup::new(&Params { blow_level: 0.0, ..pillow() }, None).is_none());
+    }
+
+    #[test]
+    fn output_does_not_depend_on_the_chunk_size_and_follows_the_seed() {
+        let p = Params { blow_move: 6.0, ..pillow() };
+        let (l0, r0, _) = render(&p, 12.0, 64);
+        assert!(l0.iter().chain(&r0).any(|v| v.abs() > 1e-4), "应当有声音");
+        for chunk in [1000, 37, 4096] {
+            let (l, r, _) = render(&p, 12.0, chunk);
+            assert!(l == l0 && r == r0, "每次给 {chunk} 个样本时结果变了");
+        }
+        let (l1, _, _) = render(&Params { seed: 2, ..p.clone() }, 12.0, 64);
+        assert!(l1 != l0, "换了种子应当是另一套呼吸");
+    }
+
+    /// 气声的响度 = 人声的目标响度 + 音量（dB），各种音色、明暗、距离都一样（气流在它之上，这里关掉）。
+    #[test]
+    fn hiss_loudness_follows_the_volume_slider() {
+        for t in BlowTimbre::ALL {
+            // 完全规律时最准
+            for (tone, dist, level) in [(50.0, 2.0, 50.0), (90.0, 2.0, 30.0), (15.0, 1.0, 70.0)] {
+                let p = Params { blow_side: 100.0, blow_timbre: t, blow_air: 0.0, blow_tone: tone, blow_dist: dist, blow_level: level, blow_random: 0.0, ..pillow() };
+                let (l, r, _) = render(&p, 90.0, 4096);
+                let (got, want) = (crate::dsp::testsig::lufs(&l, &r), -16.0 + p.blow_db().unwrap());
+                // 一口气里音色随气流的变化没有算进标定：拉得很亮 / 很暗时误差大一点
+                let tol = if tone == 50.0 { 1.5 } else { 3.0 };
+                assert!((got - want).abs() < tol, "{t:?} 明暗 {tone} 距离 {dist}：{got:.1} LUFS，应约为 {want:.1}");
+            }
+            // 默认的不规则程度：深浅慢慢起伏（一段时间响、一段时间轻），量得久一点才稳；一口气短于 1 秒时
+            // 响度计（400 ms 一块）读数还会偏低 2 dB 上下（听起来并不更轻，所以不去补它）
+            let p = Params { blow_side: 100.0, blow_timbre: t, blow_air: 0.0, ..pillow() };
+            let (l, r, _) = render(&p, 600.0, 4096);
+            let (got, want) = (crate::dsp::testsig::lufs(&l, &r), -16.0 + p.blow_db().unwrap());
+            assert!((got - want).abs() < 4.0, "{t:?}：{got:.1} LUFS，应约为 {want:.1}");
+        }
+        // 离远了只轻一点点
+        let far = Params { blow_side: 100.0, blow_air: 0.0, blow_dist: 12.0, blow_random: 0.0, ..pillow() };
+        let (l, r, _) = render(&far, 90.0, 4096);
+        let d = crate::dsp::testsig::lufs(&l, &r) - (-16.0 + far.blow_db().unwrap());
+        assert!((-9.0..-0.5).contains(&d), "离耳 12 cm 时比标称轻 {d:.1} dB");
+    }
+
+    #[test]
+    fn sits_at_one_ear_and_changes_sides_irregularly() {
+        // 只在右耳 / 只在左耳：近耳比远耳高 20 dB 以上，不换边
+        for side in [100.0f32, -100.0] {
+            let p = Params { blow_side: side, blow_move: 6.0, ..pillow() };
+            let (l, r, b) = render(&p, 60.0, 4096);
+            let ild = band_db(&r, 250.0, 4000.0) - band_db(&l, 250.0, 4000.0);
+            assert!(ild * side.signum() > 20.0, "左右 {side}：右耳比左耳高 {ild:.1} dB");
+            assert_eq!(b.n_moves, 0);
+            assert_eq!(b.side(), side.signum());
+        }
+        // 两边一样、每分钟换 4 次：三分钟里换了十来次，两只耳朵都轮到
+        let p = Params { blow_move: 4.0, ..pillow() };
+        let (l, r, b) = render(&p, 180.0, 4096);
+        assert!((7..=18).contains(&b.n_moves), "换耳 {} 次", b.n_moves);
+        let d = band_db(&r, 250.0, 4000.0) - band_db(&l, 250.0, 4000.0);
+        assert!(d.abs() < 8.0, "两只耳朵的气声差 {d:.1} dB");
+        // 不换
+        let (_, _, b) = render(&Params { blow_move: 0.0, ..pillow() }, 180.0, 4096);
+        assert_eq!(b.n_moves, 0);
+        // 偏向右边：右耳待得久
+        let p = Params { blow_move: 4.0, blow_side: 60.0, ..pillow() };
+        let (l, r, _) = render(&p, 300.0, 4096);
+        let d = band_db(&r, 250.0, 4000.0) - band_db(&l, 250.0, 4000.0);
+        assert!(d > 2.0, "偏向右边时右耳只比左耳高 {d:.1} dB");
+    }
+
+    /// 气流只在呼气时、只在被吹的那只耳朵里，是 150 Hz 以下的低频；「气流」为 0 时没有，离远了很快消失。
+    #[test]
+    fn airflow_is_low_frequency_and_only_in_the_near_ear() {
+        // 音量调低一点：离"太强时收住"的上限远，气流和滑块是线性的
+        let base = Params { blow_side: 100.0, blow_random: 0.0, blow_level: 25.0, ..pillow() };
+        let lf = |p: &Params| {
+            let (l, r, _) = render(p, 60.0, 4096);
+            (band_db(&l, 20.0, 90.0), band_db(&r, 20.0, 90.0), band_db(&r, 250.0, 4000.0))
+        };
+        let (l0, r0, m0) = lf(&Params { blow_air: 0.0, ..base.clone() });
+        let (l1, r1, m1) = lf(&Params { blow_air: 40.0, ..base.clone() });
+        let (_, r2, _) = lf(&Params { blow_air: 60.0, ..base.clone() });
+        assert!(r1 - r0 > 15.0, "气流 40 时近耳低频只多了 {:.1} dB", r1 - r0);
+        assert!((l1 - l0).abs() < 1.0, "远耳的低频变了 {:.1} dB", l1 - l0);
+        assert!((m1 - m0).abs() < 2.5, "气声跟着变了 {:.1} dB", m1 - m0);
+        assert!((r2 - r1) > 4.0 && (r2 - r1) < 9.0, "气流 40 → 60 低频多了 {:.1} dB（每格 0.4 dB）", r2 - r1);
+        // 离耳 12 cm：射流散开，气流比贴耳时弱得多（气声只轻一点）
+        let (_, r_far, m_far) = lf(&Params { blow_air: 40.0, blow_dist: 12.0, ..base.clone() });
+        assert!((r1 - m1) - (r_far - m_far) > 8.0, "离远了气流相对气声只弱了 {:.1} dB", (r1 - m1) - (r_far - m_far));
+        // 只有呼气有气流：吸气声开到最大、关掉气流和打开气流相比，多出来的低频都在呼气那几段
+        // （完全规律时一轮 7.5 秒，吸气在前 2 秒上下）
+        let (_, r, _) = render(&Params { blow_air: 60.0, ..base.clone() }, 30.0, 4096);
+        let n = FS as usize;
+        let first_inhale = band_db(&r[(1.2 * FS) as usize..(2.6 * FS) as usize], 20.0, 90.0);
+        let whole = band_db(&r[..30 * n], 20.0, 90.0);
+        assert!(whole - first_inhale > 15.0, "吸气时也有气流：{first_inhale:.1} 对 {whole:.1}");
+    }
+
+    #[test]
+    fn rate_regularity_and_sighs() {
+        // 完全规律：每一轮一样长
+        let p = Params { blow_rate: 12.0, blow_random: 0.0, ..pillow() };
+        let (_, _, b) = render(&p, 121.0, 4096);
+        assert!((23..=25).contains(&b.n_breaths), "两分钟 {} 轮", b.n_breaths);
+        assert_eq!(b.n_sighs, 0);
+        // 不规则：平均频率差不多，偶尔叹气（半小时里有几次）
+        let p = Params { blow_rate: 12.0, blow_random: 100.0, ..pillow() };
+        let (_, _, b) = render(&p, 1800.0, 4096);
+        let per_min = b.n_breaths as f32 / 30.0;
+        assert!((10.0..14.5).contains(&per_min), "每分钟 {per_min:.1} 轮");
+        assert!((3..=30).contains(&b.n_sighs), "叹气 {} 次", b.n_sighs);
+    }
+
+    /// 音色之间确实不一样：哈气、吹气、鼻息比枕边亮，低沉比枕边暗；「明暗」往两头拉也是。
+    #[test]
+    fn timbres_and_tone_change_the_spectrum() {
+        let hf = |p: &Params| {
+            let (_, r, _) = render(&Params { blow_side: 100.0, blow_air: 0.0, blow_random: 0.0, ..p.clone() }, 40.0, 4096);
+            band_db(&r, 2000.0, 8000.0) - band_db(&r, 250.0, 1000.0)
+        };
+        let pillow_hf = hf(&pillow());
+        for t in [BlowTimbre::Pant, BlowTimbre::Nose] {
+            let v = hf(&Params { blow_timbre: t, ..pillow() });
+            assert!(v - pillow_hf > 5.0, "{t:?} 的高频只比枕边多 {:.1} dB", v - pillow_hf);
+        }
+        assert!(hf(&Params { blow_timbre: BlowTimbre::Deep, ..pillow() }) < pillow_hf - 1.0);
+        let (dark, bright) = (hf(&Params { blow_tone: 0.0, ..pillow() }), hf(&Params { blow_tone: 100.0, ..pillow() }));
+        assert!(dark < pillow_hf - 3.0 && bright > pillow_hf + 6.0, "明暗 0 / 50 / 100：{dark:.1} / {pillow_hf:.1} / {bright:.1}");
+        // 吸气声拉到 0：只剩呼气
+        let (_, r, _) = render(&Params { blow_side: 100.0, blow_air: 0.0, blow_random: 0.0, blow_inhale: 0.0, ..pillow() }, 9.0, 4096);
+        assert!(r[(1.0 * FS) as usize..(2.8 * FS) as usize].iter().all(|v| v.abs() < 1e-7), "吸气声为 0 时吸气那一段应当没有声音");
+        assert!(r.iter().any(|v| v.abs() > 1e-4));
+    }
+
+    #[test]
+    fn turning_it_off_fades_out_and_changing_settings_keeps_going() {
+        let p = pillow();
+        let mut b = Breath::new(Arc::new(BreathSetup::new(&p, None).unwrap()), 1, None);
+        let (mut l, mut r) = (vec![0f32; 4800], vec![0f32; 4800]);
+        for _ in 0..60 {
+            b.render_add(-16.0, &mut l, &mut r);
+        }
+        assert!(!b.silent() && b.n_breaths >= 1);
+        // 改设置：不重来，接着呼吸
+        let n0 = b.n_breaths;
+        b.set_setup(Arc::new(BreathSetup::new(&Params { blow_rate: 20.0, blow_timbre: BlowTimbre::Pant, ..p.clone() }, None).unwrap()));
+        for _ in 0..100 {
+            b.render_add(-16.0, &mut l, &mut r);
+        }
+        assert!(b.n_breaths > n0 + 2);
+        b.set_off();
+        for _ in 0..20 {
+            l.fill(0.0);
+            r.fill(0.0);
+            b.render_add(-16.0, &mut l, &mut r);
+        }
+        assert!(b.silent());
+        assert!(l.iter().chain(&r).all(|v| v.abs() < 1e-6));
+    }
+}
