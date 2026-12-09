@@ -23,7 +23,7 @@ object Engine {
     @JvmStatic external fun setDry(dry: Boolean)
     /** 0 = 贴耳加强，1 = KU100 实录，2 = 掏耳，3 = 呼吸音，4 = 听歌。 */
     @JvmStatic external fun setStyle(style: Int): Int
-    /** 按钮：style_ear / style_ku100 / style_earclean / style_breath / style_music / reset / bg_rain_night / bg_off / blow_pillow / blow_pant / blow_ear / blow_off / pick_swab / pick_scoop / pick_finger / pick_puff / pick_off。 */
+    /** 按钮：style_ear / style_ku100 / style_earclean / style_breath / style_music / reset / bg_rain_night / bg_off / blow_soft / blow_pillow / blow_pant / blow_ear / blow_off / pick_swab / pick_scoop / pick_finger / pick_puff / pick_off。 */
     @JvmStatic external fun action(name: String): Int
     /** 全部参数（JSON 对象，含虚拟字段和 dry）。 */
     @JvmStatic external fun getParamsJson(): String?

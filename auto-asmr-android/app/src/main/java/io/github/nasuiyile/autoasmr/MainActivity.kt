@@ -108,7 +108,7 @@ import java.io.File
  * 也可以用 adb 驱动（tools/hook_test.sh）：
  *   am start -n io.github.nasuiyile.autoasmr/.MainActivity --es url <网址>
  * 其它参数（都作用于当前标签页）：--ei mode 0-3（调试：直通 / ASMR / 左右互换 / 静音）；--ei style 0-4；
- * --es action <按钮>（style_ear / style_ku100 / style_earclean / style_breath / style_music / reset / bg_rain_night / bg_off / blow_pillow / blow_pant / blow_ear / blow_off / pick_swab / pick_scoop / pick_finger / pick_puff / pick_off）；
+ * --es action <按钮>（style_ear / style_ku100 / style_earclean / style_breath / style_music / reset / bg_rain_night / bg_off / blow_soft / blow_pillow / blow_pant / blow_ear / blow_off / pick_swab / pick_scoop / pick_finger / pick_puff / pick_off）；
  * --es params '<RON>'；--ei rec <秒>（录下处理前后的声音）；--es ua desktop|mobile；--es mute 1|0；
  * --es import <文件名> / --es export <文件名>（在 /sdcard/Android/data/<包名>/files/ 里，导入 / 导出配置）。
  * 页面：--es page web|global|mic|files。文件转换：--es files_add <文件名,…>（外部文件目录里的）；--es files_op '<JSON 命令>'。全局模式：--es launch shizuku|root；--es intercept 1|0；--es dry 1|0；--es exit 1。

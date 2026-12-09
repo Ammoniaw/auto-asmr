@@ -521,12 +521,13 @@ impl App {
                 app.s.params = app.s.params.clone().bg_rain_night();
                 app.s.params.bg_level = v.clamp(0.0, 100.0);
             }
-            // AUTO_ASMR_SHOT_BLOW=pillow|pant|ear：呼吸音按这个预设打开
+            // AUTO_ASMR_SHOT_BLOW=soft|pillow|pant|ear：呼吸音按这个预设打开
             if let Ok(v) = std::env::var("AUTO_ASMR_SHOT_BLOW") {
                 let q = app.s.params.clone();
                 app.s.params = match v.trim() {
                     "pant" => q.blow_pant(),
                     "ear" => q.blow_ear(),
+                    "soft" => q.blow_soft(),
                     _ => q.blow_pillow(),
                 };
             }
@@ -3192,6 +3193,12 @@ impl App {
         };
         egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(if on { "blow_on" } else { "blow_off" }).default_open(on).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
+                if ui.button(t("轻柔呼吸", "Soft breathing")).on_hover_text(t(
+                    "照一段贴耳的纯呼吸音：每分钟 9 次，没有吹气——听到的主要是气声本身，气流只是轻轻带一点；每一口的长短、深浅差得多。贴着一只耳朵（离耳 2 cm），平均一分钟换一次边；气声比人声低 20 dB。只改呼吸音这几项",
+                    "After a recording of pure breathing right at the ear: 9 breaths a minute, no blowing — what you hear is mostly the breath itself with only a light touch of airflow; breaths vary a lot in length and depth. Right at one ear (2 cm away), changing sides about once a minute; 20 dB below the voice. Only changes the breathing settings",
+                )).clicked() {
+                    *p = p.clone().blow_soft();
+                }
                 if ui.button(t("枕边呼吸", "Pillow breathing")).on_hover_text(t(
                     "照一段 KU100 枕边呼吸实录：每分钟 8 次，慢慢地吸、慢慢地呼，呼气时气流吹在耳朵上；贴着一只耳朵（离耳 2 cm），平均一分钟换一次边；气声比人声低 20 dB。只改呼吸音这几项",
                     "After a KU100 pillow-breathing recording: 8 slow breaths a minute, the exhale blowing on your ear; right at one ear (2 cm away), changing sides about once a minute; 20 dB below the voice. Only changes the breathing settings",
@@ -3217,10 +3224,11 @@ impl App {
             ui.add(egui::Label::new(RichText::new(t("实时生成，不是录音；人声不受影响，没有人声时也在。和风格里的「呼吸音」不是一回事（那个是处理已经录好的呼吸声）", "Generated live, not a recording; the voice is untouched and the breathing continues when nobody speaks. Not the same as the Breath style (that one processes breathing you have already recorded)")).small().weak()).wrap());
             ui.horizontal_wrapped(|ui| {
                 ui.label(t("音色", "Timbre")).on_hover_text(t(
-                    "一个人、一种呼吸的方式：气声的频谱、一轮里各段的长短、气流的强弱。枕边 / 喘息 / 吹气各按一段 KU100 实录标定；鼻息按文献推算；低沉是把枕边的共振降到男声的位置",
-                    "One person, one way of breathing: the spectrum of the breath noise, the timing within a breath, and how hard the air hits. Pillow / Panting / Blowing are each calibrated on a KU100 recording; Nose is derived from the literature; Deep is Pillow with its resonances lowered to a male voice",
+                    "一个人、一种呼吸的方式：气声的频谱、一轮里各段的长短、气流的强弱。轻柔 / 枕边 / 喘息 / 吹气各按一段实录标定；鼻息按文献推算；低沉是把枕边的共振降到男声的位置",
+                    "One person, one way of breathing: the spectrum of the breath noise, the timing within a breath, and how hard the air hits. Soft / Pillow / Panting / Blowing are each calibrated on a recording; Nose is derived from the literature; Deep is Pillow with its resonances lowered to a male voice",
                 ));
                 for (v, tip_zh, tip_en) in [
+                    (BlowTimbre::Soft, "纯粹的呼吸，没有吹气：气声为主（呼气比吸气响一点），气流很轻，每一口的长短差得多", "Pure breathing, no blowing: mostly breath noise (exhales a little louder than inhales), very light airflow, breaths of very different lengths"),
                     (BlowTimbre::Pillow, "慢而暗的枕边呼吸（女声）：吸气的共振峰在 1 kHz，2 kHz 以上很暗", "Slow, dark pillow breathing (female): inhale resonance at 1 kHz, very dark above 2 kHz"),
                     (BlowTimbre::Pant, "快而亮：吸气短而响（1.1 和 1.8 kHz），紧接着呼气，呼气几乎全是打在耳朵上的气流", "Fast and bright: short loud inhales (1.1 and 1.8 kHz), each followed at once by an exhale that is almost all airflow on the ear"),
                     (BlowTimbre::Blow, "吸气轻，然后一小口很强的气流吹在耳朵上", "A soft inhale, then a short, strong puff of air on the ear"),
