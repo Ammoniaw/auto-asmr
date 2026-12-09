@@ -451,6 +451,7 @@ pub struct Engine {
     comb_g: [(f32, f32); 2],
     comb_d: (f32, f32),
     direct: DirectRenderer,
+    mono_output: bool,
     room: Room,
     lf: [EarLf; 2],
     pb: Option<[Fir; 2]>,
@@ -552,6 +553,7 @@ impl Engine {
             comb_g: [(0.0, 0.0); 2],
             comb_d: (CanalComb::delay(CANAL_L0), CanalComb::delay(CANAL_L0)),
             direct: DirectRenderer::new(),
+            mono_output: false,
             room: Room::new(tables()),
             lf: [EarLf::new(), EarLf::new()],
             pb: None,
@@ -660,6 +662,11 @@ impl Engine {
     /// 文件转换和试听不开：动作严格跟着说话走，与 Python 版一致。
     pub fn set_live(&mut self, on: bool) {
         self.live = on;
+    }
+
+    /// 单声道回放会合并两耳。合并前对齐直达声，避免两耳的到达时间差在相加时造成梳状滤波。
+    pub(crate) fn set_mono_output(&mut self) {
+        self.mono_output = true;
     }
 
     /// 换一份配置（在控制块边界生效）。
@@ -908,6 +915,7 @@ impl Engine {
         let comb_d = CanalComb::delay(CANAL_L0 - pose.depth);
         self.contact.begin_block(if p.rumble > 0.0 { win * p.rumble } else { 0.0 });
         let d = [rc / C * FS + self.hr.tau[0] + BASE_DELAY, rc / C * FS + self.hr.tau[1] + BASE_DELAY];
+        let d = if self.mono_output { [0.5 * (d[0] + d[1]); 2] } else { d };
         self.direct.set_target(&self.hr.h, d);
 
         // 自身气息也可在近距离正面听见；气流扑耳仍只随贴耳程度渐入。
@@ -1136,6 +1144,38 @@ mod tests {
             eng.process(c, &mut l[o..o + c.len()], &mut r[o..o + c.len()]);
         }
         (l, r)
+    }
+
+    #[test]
+    fn mono_output_reduces_direct_sound_cancellation_and_keeps_room_tail() {
+        let fs = FS as usize;
+        let tone_end = fs / 5;
+        // 这个方位的两路 KU100 直达声在约 1.675 kHz 处相加时有一个明显的谷。
+        let mut input = vec![0.0; 2 * tone_end];
+        for (i, sample) in input[..tone_end].iter_mut().enumerate() {
+            *sample = 0.1 * (std::f32::consts::TAU * 1675.0 * i as f32 / FS).sin();
+        }
+        let params = Params { mode: MotionMode::Manual, manual_az: 330.0, manual_dist: 1.5, ..Params::default() };
+        let render_fold = |mono, room| {
+            let cfg = Arc::new(EngineConfig::new(Params { room, ..params.clone() }, None));
+            let mut engine = Engine::new(cfg, PostMode::Offline, 0.0);
+            if mono {
+                engine.set_mono_output();
+            }
+            let (mut left, mut right) = (vec![0.0; input.len()], vec![0.0; input.len()]);
+            engine.process(&input, &mut left, &mut right);
+            left.into_iter().zip(right).map(|(l, r)| 0.5 * (l + r)).collect::<Vec<_>>()
+        };
+        let ordinary = render_fold(false, false);
+        let aligned = render_fold(true, false);
+        let tone_db = |x: &[f32]| band_db(&x[fs / 10..tone_end], 1400.0, 2000.0);
+        assert!(tone_db(&aligned) > tone_db(&ordinary) + 6.0);
+
+        let tail_db = |x: &[f32]| band_db(&x[tone_end + fs / 25..], 500.0, 4000.0);
+        let wet_ordinary = tail_db(&render_fold(false, true));
+        let wet_aligned = tail_db(&render_fold(true, true));
+        assert!(wet_aligned > tail_db(&aligned) + 10.0);
+        assert!((wet_aligned - wet_ordinary).abs() < 0.1);
     }
 
     /// 用同一段麦克风底噪打底，先留三秒安静，再加入持续变化的发声。

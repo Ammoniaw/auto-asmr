@@ -441,6 +441,12 @@ impl Mixer {
         self.set_live_balance(on);
     }
 
+    pub(crate) fn set_mono_output(&mut self) {
+        for engine in &mut self.engines {
+            engine.set_mono_output();
+        }
+    }
+
     /// 只把自动平衡的输入响度改成边听边算（[`LiveLevels`]），动作照旧：安卓和浏览器插件的网页声音是连续的录音，
     /// 动作严格跟着说话走（同试听），但没有整段事先算好的响度。会分配内存，要在开始处理之前调用。
     pub fn set_live_balance(&mut self, on: bool) {

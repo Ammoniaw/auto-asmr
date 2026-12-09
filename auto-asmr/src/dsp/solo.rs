@@ -18,6 +18,7 @@ pub struct Solo {
     post: PostMode,
     lookahead_s: f32,
     live: bool,
+    mono_output: bool,
     mono: Vec<f32>,
     /// 上一段是不是按立体声对处理的。
     was_pair: bool,
@@ -26,7 +27,7 @@ pub struct Solo {
 impl Solo {
     /// `lookahead_s`：分析预读（实时为 0）。
     pub fn new(cfg: Arc<EngineConfig>, post: PostMode, lookahead_s: f32) -> Self {
-        Solo { one: Engine::new(cfg, post, lookahead_s), pair: None, post, lookahead_s, live: false, mono: vec![0.0; CHUNK], was_pair: false }
+        Solo { one: Engine::new(cfg, post, lookahead_s), pair: None, post, lookahead_s, live: false, mono_output: false, mono: vec![0.0; CHUNK], was_pair: false }
     }
 
     /// 事先把立体声对建好：之后在 0 和大于 0 之间切换「立体声宽度」时不再分配内存。
@@ -41,6 +42,9 @@ impl Solo {
         let mut m = Mixer::new(&pair_setup(self.one.config()), self.post, self.lookahead_s);
         m.set_live(self.live);
         m.set_live_balance(false);
+        if self.mono_output {
+            m.set_mono_output();
+        }
         m
     }
 
@@ -51,6 +55,14 @@ impl Solo {
         if let Some(m) = &mut self.pair {
             m.set_live(on);
             m.set_live_balance(false);
+        }
+    }
+
+    pub(crate) fn set_mono_output(&mut self) {
+        self.mono_output = true;
+        self.one.set_mono_output();
+        if let Some(pair) = &mut self.pair {
+            pair.set_mono_output();
         }
     }
 

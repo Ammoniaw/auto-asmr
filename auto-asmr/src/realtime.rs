@@ -17,6 +17,9 @@ use cpal::{BufferSize, FromSample, Sample, SampleFormat, SizedSample, StreamConf
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[cfg(windows)]
+mod windows_bluetooth;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceInfo {
     pub id: String,
@@ -39,6 +42,20 @@ fn host_of(id: Option<cpal::HostId>) -> cpal::Host {
     id.and_then(|h| cpal::host_from_id(h).ok()).unwrap_or_else(cpal::default_host)
 }
 
+fn device_name(device: &cpal::Device) -> Option<String> {
+    let name = device.description().ok()?.name().to_string();
+    #[cfg(windows)]
+    if let Some(bluetooth) = windows_bluetooth::endpoint(device) {
+        use windows_bluetooth::Profile;
+        let profile = match bluetooth.profile {
+            Profile::Stereo => "Stereo",
+            Profile::HandsFree => "Hands-Free",
+        };
+        return Some(format!("{name} ({profile})"));
+    }
+    Some(name)
+}
+
 /// 列出某个后端下的输入、输出设备（自动查找，给下拉框用）。
 pub fn list_devices(host: Option<cpal::HostId>) -> DeviceList {
     let host = host_of(host);
@@ -47,7 +64,7 @@ pub fn list_devices(host: Option<cpal::HostId>) -> DeviceList {
     let mut list = DeviceList::default();
     let info = |d: &cpal::Device, def: &Option<String>| -> Option<DeviceInfo> {
         let id = d.id().ok()?.to_string();
-        let name = d.description().map(|x| x.name().to_string()).unwrap_or_else(|_| id.clone());
+        let name = device_name(d).unwrap_or_else(|| id.clone());
         Some(DeviceInfo { is_default: def.as_deref() == Some(id.as_str()), id, name })
     };
     if let Ok(devs) = host.input_devices() {
@@ -125,6 +142,93 @@ pub struct RtInfo {
     pub out_rate: u32,
     pub in_channels: u16,
     pub out_channels: u16,
+    pub restart_on_input_xrun: bool,
+    pub input_fallback: bool,
+    pub output_fallback: bool,
+    /// 统一蓝牙端点即便对 WASAPI 报两个声道，启用同一副耳机的免提麦克风后也只传一路。
+    pub hands_free_output: bool,
+}
+
+impl RtInfo {
+    pub fn mono_output(&self) -> bool {
+        self.out_channels == 1 || self.hands_free_output
+    }
+}
+
+fn is_virtual_input(description: &cpal::DeviceDescription) -> bool {
+    if description.device_type() == cpal::DeviceType::Virtual
+        || (!cfg!(windows) && description.interface_type() == cpal::InterfaceType::Virtual)
+    {
+        return true;
+    }
+    // WASAPI 的 Virtual 指示也会出现在普通硬件端点上。用驱动或设备名识别虚拟音频软件。
+    [Some(description.name()), description.driver()].into_iter().flatten().any(|name| {
+        let name = name.to_lowercase();
+        ["vb-audio", "voicemeeter", "virtual audio cable", "virtual audio device", "virtual cable", "virtual microphone", "虚拟声卡"]
+            .iter()
+            .any(|marker| name.contains(marker))
+    })
+}
+
+/// 优先保留立体声。使用同一副经典蓝牙耳机录音时，播放走这副耳机的通话链路。
+#[cfg(windows)]
+fn resolve_bluetooth_route(
+    host: &cpal::Host,
+    opts: &RtOptions,
+    input: &mut Option<cpal::Device>,
+    output: &mut cpal::Device,
+    info: &mut RtInfo,
+) {
+    use windows_bluetooth::{endpoint, Profile};
+
+    // WASAPI 的默认设备句柄会跟随系统切换。对需要配对的路由，查询和启动都使用同一个实际端点。
+    let physical = |device: &cpal::Device| device.id().ok().and_then(|id| host.device_by_id(&id));
+    let Some(out_dev) = physical(output) else { return; };
+    let Some(out_bt) = endpoint(&out_dev) else { return; };
+    if let Some(in_dev) = input.as_mut() {
+        if let Some(device) = physical(in_dev) {
+            *in_dev = device;
+        }
+    }
+
+    let same_headset_mic = input.as_ref().and_then(endpoint).is_some_and(|bt| {
+        bt.profile == Profile::HandsFree && bt.address == out_bt.address
+    });
+    let output_for = |profile| {
+        host.output_devices().ok()?.find(|device| {
+            endpoint(device).is_some_and(|bt| bt.address == out_bt.address && bt.profile == profile)
+        })
+    };
+    let stereo_available = if out_bt.profile == Profile::Stereo || opts.output.is_some() {
+        None
+    } else {
+        output_for(Profile::Stereo)
+    };
+    if same_headset_mic && opts.input.is_none() && (out_bt.profile == Profile::Stereo || stereo_available.is_some()) {
+        if let Some(mic) = host.input_devices().ok().and_then(|mut devices| devices.find(|device| {
+            let Ok(description) = device.description() else { return false; };
+            matches!(description.device_type(), cpal::DeviceType::Microphone | cpal::DeviceType::Headset)
+                && description.interface_type() != cpal::InterfaceType::Bluetooth
+                && !is_virtual_input(&description)
+                && endpoint(device).is_none()
+                && device.default_input_config().is_ok()
+        })) {
+            *input = Some(mic);
+            info.input_fallback = true;
+        }
+    }
+
+    let use_headset_mic = same_headset_mic && !info.input_fallback;
+    let replacement = if use_headset_mic {
+        // 旧版 Windows 有单独的免提输出。Windows 11 还可在同一个播放端点上随麦克风切换到免提。
+        info.hands_free_output = true;
+        if out_bt.profile == Profile::Stereo { output_for(Profile::HandsFree) } else { None }
+    } else {
+        info.hands_free_output = out_bt.profile == Profile::HandsFree && stereo_available.is_none();
+        stereo_available
+    };
+    info.output_fallback = replacement.is_some();
+    *output = replacement.unwrap_or(out_dev);
 }
 
 /// 录音设备连续丢数据时该不该重新开始。
@@ -196,6 +300,8 @@ fn buffer_size(want_frames: u32, supported: &SupportedBufferSize, input: bool, r
     let want = if wasapi && input { want_frames.max((rate as f64 * WASAPI_INPUT_MIN_S).round() as u32) } else { want_frames };
     match supported {
         _ if want == 0 => BufferSize::Default,
+        // WASAPI 共享模式的单值范围是回调周期。系统的录音环形缓冲可以容纳多个周期。
+        SupportedBufferSize::Range { min, max } if wasapi && input && min == max => BufferSize::Fixed(want.max(*min)),
         SupportedBufferSize::Range { min, max } => BufferSize::Fixed(want.clamp(*min, *max)),
         SupportedBufferSize::Unknown if wasapi => BufferSize::Fixed(want),
         SupportedBufferSize::Unknown => BufferSize::Default,
@@ -229,7 +335,7 @@ where
     )
 }
 
-fn build_out<T>(dev: &cpal::Device, cfg: StreamConfig, mut fill: impl FnMut(&mut [f32], &mut [f32]) + Send + 'static, shared: Arc<Shared>) -> Result<cpal::Stream, cpal::Error>
+fn build_out<T>(dev: &cpal::Device, cfg: StreamConfig, mono: bool, mut fill: impl FnMut(&mut [f32], &mut [f32]) + Send + 'static, shared: Arc<Shared>) -> Result<cpal::Stream, cpal::Error>
 where
     T: SizedSample + FromSample<f32>,
 {
@@ -247,11 +353,15 @@ where
             shared.out_frames.store(frames as u32, Ordering::Relaxed);
             fill(&mut l[..frames], &mut r[..frames]);
             for (i, f) in data.chunks_exact_mut(ch).enumerate() {
-                if ch == 1 {
-                    f[0] = T::from_sample(0.5 * (l[i] + r[i]));
+                let (left, right) = if mono {
+                    let sample = T::from_sample(0.5 * (l[i] + r[i]));
+                    (sample, sample)
                 } else {
-                    f[0] = T::from_sample(l[i]);
-                    f[1] = T::from_sample(r[i]);
+                    (T::from_sample(l[i]), T::from_sample(r[i]))
+                };
+                f[0] = left;
+                if ch > 1 {
+                    f[1] = right;
                     for o in f[2..].iter_mut() {
                         *o = T::EQUILIBRIUM;
                     }
@@ -341,9 +451,16 @@ impl Realtime {
                 None => if input { host.default_input_device() } else { host.default_output_device() }.ok_or_else(|| none.to_string()),
             }
         };
-        let name = |d: &cpal::Device| d.description().map(|x| x.name().to_string()).unwrap_or_default();
-        let out_dev = find(&opts.output, false)?;
-        let (out_cfg, out_fmt) = pick_config(&out_dev, false, opts.buffer_frames)?;
+        #[allow(unused_mut)]
+        let mut out_dev = find(&opts.output, false)?;
+        #[allow(unused_mut)]
+        let mut in_dev = if matches!(&feed, Feed::Mic(_)) { Some(find(&opts.input, true)?) } else { None };
+        let mut info = RtInfo::default();
+        #[cfg(windows)]
+        resolve_bluetooth_route(&host, opts, &mut in_dev, &mut out_dev, &mut info);
+        #[cfg(windows)]
+        let bluetooth_capture = in_dev.as_ref().and_then(windows_bluetooth::endpoint)
+            .is_some_and(|bt| bt.profile == windows_bluetooth::Profile::HandsFree);
         let sh = Shared::new(cfg.clone());
         sh.monitor_dry.store(dry, Ordering::Relaxed);
         if let Feed::Mix(_, setup, _) | Feed::Mic(Some(setup)) = &feed {
@@ -352,10 +469,7 @@ impl Realtime {
             }
         }
         let shared = Arc::new(sh);
-        let out_rate = out_cfg.sample_rate as f64;
-        let mut info = RtInfo { output_name: name(&out_dev), out_rate: out_cfg.sample_rate, out_channels: out_cfg.channels, ..Default::default() };
-
-        let (input, src, proc) = match feed {
+        let (input, src, mut proc) = match feed {
             Feed::File(audio, pos) => {
                 info.input_name = "文件".into();
                 info.in_rate = FS_USIZE as u32;
@@ -381,11 +495,12 @@ impl Realtime {
                 (None, Source::Multi { data: audio, pos, len }, Proc::Mix(Mixer::new(&setup, PostMode::Realtime, 0.0)))
             }
             Feed::Mic(duo) => {
-                let in_dev = find(&opts.input, true)?;
+                let in_dev = in_dev.expect("microphone feed has a capture device");
                 let (in_cfg, in_fmt) = pick_config(&in_dev, true, opts.buffer_frames).map_err(|e| format!("{e}（可能没有麦克风，或没有授予麦克风权限）"))?;
-                info.input_name = name(&in_dev);
+                info.input_name = device_name(&in_dev).unwrap_or_default();
                 info.in_rate = in_cfg.sample_rate;
                 info.in_channels = in_cfg.channels;
+                info.restart_on_input_xrun = in_dev.description().is_ok_and(|description| is_virtual_input(&description));
                 let (tx, rx) = spsc::channel(FS_USIZE); // 最多积压 1 秒
                 let sink = mic_sink(in_cfg.sample_rate, tx, shared.clone());
                 let st = by_format!(in_fmt, build_in, &in_dev, in_cfg, opts.input_channel, sink, shared.clone()).map_err(|e| err_text("打开输入设备失败（检查麦克风权限，或换一个缓冲大小）", e))?;
@@ -405,10 +520,27 @@ impl Realtime {
                 (Some(st), Source::Ring(rx), proc)
             }
         };
-        let mut pump = Pump::with_proc(src, proc, shared.clone(), out_rate);
+        if let Some(i) = input.as_ref().filter(|_| info.hands_free_output) {
+            // 统一端点随录音切到免提。先启动麦克风，再按当前设备格式打开输出。
+            i.play().map_err(|e| err_text("启动输入失败", e))?;
+        }
+        let (out_cfg, out_fmt) = pick_config(&out_dev, false, opts.buffer_frames)?;
+        info.output_name = device_name(&out_dev).unwrap_or_default();
+        info.out_rate = out_cfg.sample_rate;
+        info.out_channels = out_cfg.channels;
+        let mono = info.mono_output();
+        if mono {
+            proc.set_mono_output();
+        }
+        let mut pump = Pump::with_proc(src, proc, shared.clone(), out_cfg.sample_rate as f64);
+        #[cfg(windows)]
+        if bluetooth_capture {
+            // 免提录音包持续有到达抖动。即使播放暂时稳定，也保留覆盖它的余量。
+            pump.set_input_reserve(0.06);
+        }
         let fill = move |l: &mut [f32], r: &mut [f32]| pump.fill(l, r);
-        let output = by_format!(out_fmt, build_out, &out_dev, out_cfg, fill, shared.clone()).map_err(|e| err_text("打开输出设备失败（换一个缓冲大小试试）", e))?;
-        if let Some(i) = &input {
+        let output = by_format!(out_fmt, build_out, &out_dev, out_cfg, mono, fill, shared.clone()).map_err(|e| err_text("打开输出设备失败（换一个缓冲大小试试）", e))?;
+        if let Some(i) = input.as_ref().filter(|_| !info.hands_free_output) {
             i.play().map_err(|e| err_text("启动输入失败", e))?;
         }
         output.play().map_err(|e| err_text("启动输出失败", e))?;
@@ -453,12 +585,15 @@ pub fn selftest(seconds: f32, opts: &RtOptions, cfg: Arc<EngineConfig>, file: Op
         None => Realtime::start(opts, cfg)?,
     };
     println!("输入：{}（{} Hz，{} 声道）\n输出：{}（{} Hz，{} 声道）", rt.info.input_name, rt.info.in_rate, rt.info.in_channels, rt.info.output_name, rt.info.out_rate, rt.info.out_channels);
+    if rt.info.mono_output() {
+        println!("单声道空间处理已启用，保留远近和房间感。左右耳定位需要双声道播放。");
+    }
     let steps = (seconds / 0.5).ceil() as usize;
     for _ in 0..steps {
         std::thread::sleep(std::time::Duration::from_millis(500));
         let t = rt.shared.telemetry();
         println!(
-            "  延迟约 {:.1} ms（算法 {:.1} ms，缓冲积压 {:.1} ms，输入 {} 帧 / 输出 {} 帧）；每次回调处理 {} µs（最大 {} µs）；断流 {} 次；输入 {:.0} dB，输出 {:.0} dB，方位 {:.0}°，距离 {:.2} m",
+            "  延迟约 {:.1} ms（算法 {:.1} ms，缓冲积压 {:.1} ms，输入 {} 帧 / 输出 {} 帧）；每次回调处理 {} µs（最大 {} µs）；播放断流 {} 次；输入 {:.0} dB，输出 {:.0} dB，方位 {:.0}°，距离 {:.2} m",
             rt.latency_ms(),
             rt.algo_ms(),
             rt.shared.fill_us.load(Ordering::Relaxed) as f32 / 1000.0,
@@ -466,7 +601,7 @@ pub fn selftest(seconds: f32, opts: &RtOptions, cfg: Arc<EngineConfig>, file: Op
             rt.shared.out_frames.load(Ordering::Relaxed),
             rt.shared.proc_us.load(Ordering::Relaxed),
             rt.shared.proc_max_us.load(Ordering::Relaxed),
-            rt.shared.xruns.load(Ordering::Relaxed),
+            rt.shared.playback_dropouts(),
             t.in_db,
             t.out_db,
             t.az,
@@ -476,12 +611,39 @@ pub fn selftest(seconds: f32, opts: &RtOptions, cfg: Arc<EngineConfig>, file: Op
             return Err(e);
         }
     }
+    let [late, backlog, input, output] = rt.shared.dropouts();
+    println!("播放断流统计（输入没跟上 {late}，积压丢弃 {backlog}，输出设备 {output}）；录音设备报告不连续 {input} 次");
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_virtual_capture_uses_the_input_restart_workaround() {
+        let physical = cpal::DeviceDescriptionBuilder::new("Headset microphone")
+            .device_type(cpal::DeviceType::Headset)
+            .interface_type(cpal::InterfaceType::Bluetooth)
+            .build();
+        let cable = cpal::DeviceDescriptionBuilder::new("CABLE Output")
+            .driver("VB-Audio Virtual Cable")
+            .build();
+        let virtual_mic = cpal::DeviceDescriptionBuilder::new("Processed input")
+            .device_type(cpal::DeviceType::Virtual)
+            .build();
+        assert!(!is_virtual_input(&physical));
+        assert!(is_virtual_input(&cable));
+        assert!(is_virtual_input(&virtual_mic));
+
+        #[cfg(windows)]
+        {
+            let hardware_endpoint = cpal::DeviceDescriptionBuilder::new("Microphone (Realtek Audio)")
+                .interface_type(cpal::InterfaceType::Virtual)
+                .build();
+            assert!(!is_virtual_input(&hardware_endpoint));
+        }
+    }
     use crate::dsp::params::Params;
 
     #[test]
@@ -508,6 +670,9 @@ mod tests {
         assert_eq!(buffer_size(0, &unknown, true, 44_100, true), BufferSize::Fixed(4410));
         assert_eq!(buffer_size(8192, &unknown, true, 48_000, true), BufferSize::Fixed(8192));
         assert_eq!(buffer_size(256, &range, true, 48_000, true), BufferSize::Fixed(2048));
+        let hands_free_period = SupportedBufferSize::Range { min: 160, max: 160 };
+        assert_eq!(buffer_size(256, &hands_free_period, true, 16_000, true), BufferSize::Fixed(1600));
+        assert_eq!(buffer_size(256, &hands_free_period, false, 16_000, true), BufferSize::Fixed(160));
         // 别的系统：录音和输出一样按设置；不报范围时用默认
         assert_eq!(buffer_size(256, &range, true, 48_000, false), BufferSize::Fixed(256));
         assert_eq!(buffer_size(64, &range, false, 48_000, false), BufferSize::Fixed(128));
@@ -547,6 +712,10 @@ mod tests {
         shared.stream_error("输出", cpal::ErrorKind::Xrun.into());
         assert_eq!(shared.dropouts(), [0, 0, 2, 1]);
         assert_eq!(shared.xruns.load(Ordering::Relaxed), 3);
+        assert_eq!(shared.playback_dropouts(), 1);
+        shared.dropout(Dropout::InputLate);
+        shared.dropout(Dropout::Overflow);
+        assert_eq!(shared.playback_dropouts(), 3);
     }
 
     /// 音频线程没能提到实时优先级（cpal 的 realtime 特性报的错）：照常运行，不停掉、不算断流。

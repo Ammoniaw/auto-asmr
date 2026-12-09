@@ -14,6 +14,7 @@ mod file_manager;
 use crate::batch;
 use crate::dsp::align::Alignment;
 use crate::dsp::balance::{self, BalanceData};
+use crate::live::Dropout;
 use crate::offline::{align_tracks, auto_pick, balance_data, convert_mix, default_mix_output, default_output, load_audio, mix_report_details, report_details, Channel, ConvertOptions, ConvertReport, Duo, MixInput, MixOptions};
 use crate::realtime::{self, DeviceInfo, DeviceList, GlitchWatch, Realtime, RtOptions, GLITCH_RESTARTS};
 use eframe::egui;
@@ -110,26 +111,29 @@ fn row(ui: &mut egui::Ui, label: &str, tip: &str, w: egui::Slider<'_>) -> bool {
     changed
 }
 
-/// 界面文字：中文 / 英文二选一。
-/// 断流次数按原因分开的说明（下标同 [`crate::live::Dropout`]），只列出现过的，如"输入没跟上 3 · 录音设备丢数据 9"。
+/// 只列播放断流中已经发生过的原因。录音驱动的标记单独显示。
 fn dropout_breakdown(kinds: [u32; 4]) -> String {
-    let names = [t("输入没跟上", "input late"), t("积压丢弃", "backlog dropped"), t("录音设备丢数据", "input device lost data"), t("输出设备", "output device")];
-    names.iter().zip(kinds).filter(|(_, n)| *n > 0).map(|(name, n)| format!("{name} {n}")).collect::<Vec<_>>().join(" · ")
+    let causes = [
+        (Dropout::InputLate, t("输入没跟上", "input late")),
+        (Dropout::Overflow, t("积压丢弃", "backlog dropped")),
+        (Dropout::OutputDevice, t("输出报告欠载", "output underrun reported")),
+    ];
+    causes.into_iter().filter_map(|(kind, name)| {
+        let count = kinds[kind as usize];
+        (count > 0).then(|| format!("{name} {count}"))
+    }).collect::<Vec<_>>().join(" · ")
 }
 
-/// 断流次数的悬停说明：每种原因是什么、怎么办。
 fn dropout_help() -> &'static str {
     t(
-        "断流：轮到输出声卡要声音时没有可放的，只能补一段静音（断流处会淡出淡入，但接连断流仍会听到滋滋 / 噼啪声）。按原因分：\n\
-         · 输入没跟上：麦克风（或虚拟声卡）的声音还没送到。每断一次会自动多留 3 ms 缓冲，开头断几次后应当不再增加\n\
-         · 积压丢弃：输入积压太多（输入卡住后一下子全到，或输入设备的时钟比输出快很多），丢掉旧的追上实时\n\
-         · 录音设备丢数据：录音设备报告数据没来得及读就被系统丢了，在交给本程序之前就没了\n\
-         · 输出设备：输出设备报告断流，把「缓冲」调大试试",
-        "Dropout: when the output device needed audio there was none, so silence was inserted (with a fade, but repeated dropouts still crackle). By cause:\n\
-         · input late: the microphone (or virtual sound card) audio had not arrived yet. Each one adds 3 ms of buffer automatically; after a few at the start it should stop rising\n\
-         · backlog dropped: too much input piled up (a stalled input arriving all at once, or an input clock much faster than the output), so the oldest was dropped\n\
-         · input device lost data: the input device reported data discarded before it could be read\n\
-         · output device: the output device reported a dropout; try a larger Buffer",
+        "播放卡顿可能听起来像短暂静音、跳音或爆音。\n\
+         · 输入没跟上时补一段静音，并自动多留一点缓冲。\n\
+         · 积压丢弃时跳过旧的声音，追上实时。\n\
+         · 输出报告欠载表示播放驱动报告未及时收到数据。",
+        "Playback interruptions can sound like brief gaps, skips or crackling.\n\
+         · Late input causes a brief gap and increases the buffer.\n\
+         · Dropping a backlog skips older audio to catch up.\n\
+         · A reported output underrun means the playback driver reported running short of data.",
     )
 }
 
@@ -2009,9 +2013,18 @@ impl App {
                         }
                         ui.label(format!("{} {} µs（{} {}）", t("处理时间", "Processing"), sh.proc_us.load(Ordering::Relaxed), t("最大", "max"), sh.proc_max_us.load(Ordering::Relaxed)));
                         let kinds = sh.dropouts();
-                        ui.label(format!("{} {}", t("断流次数", "Dropouts"), sh.xruns.load(Ordering::Relaxed))).on_hover_text(dropout_help());
-                        if kinds.iter().any(|&n| n > 0) {
-                            ui.label(RichText::new(dropout_breakdown(kinds)).weak().small()).on_hover_text(dropout_help());
+                        ui.label(format!("{} {}", t("播放断流", "Playback dropouts"), sh.playback_dropouts())).on_hover_text(dropout_help());
+                        let breakdown = dropout_breakdown(kinds);
+                        if !breakdown.is_empty() {
+                            ui.label(RichText::new(breakdown).weak().small()).on_hover_text(dropout_help());
+                        }
+                        let input_flags = kinds[Dropout::InputDevice as usize];
+                        if input_flags > 0 {
+                            let flags = format!("{} {input_flags}", t("录音不连续标记", "Capture discontinuity flags"));
+                            ui.label(RichText::new(flags).weak().small()).on_hover_text(t(
+                                "录音驱动给音频包加的不连续标记。Windows 上即使采样位置连续，这个数字也可能增长。听到卡顿时可对照上面的「播放断流」。",
+                                "These are flags set by the capture driver. On Windows they can accumulate even while sample positions remain continuous. Check Playback dropouts if you hear interruptions.",
+                            ));
                         }
                     } else {
                         let mut latency = if self.s.params.denoise { 22.4 } else { 2.4 };
@@ -2023,6 +2036,42 @@ impl App {
                     }
                 });
             });
+            if let Some(rt) = &self.rt {
+                let info = &rt.info;
+                if info.input_fallback {
+                    let note = format!(
+                        "{} {}",
+                        t("为保留蓝牙立体声，本次改用麦克风", "Using a different microphone to keep Bluetooth stereo"),
+                        info.input_name
+                    );
+                    ui.add(egui::Label::new(RichText::new(note).small()).wrap());
+                }
+                if info.output_fallback {
+                    let route = if info.hands_free_output {
+                        t("使用耳机麦克风时，本次改用对应的免提输出", "Using the matching hands-free output with the headset microphone")
+                    } else {
+                        t("本次改用蓝牙立体声输出", "Using Bluetooth stereo output")
+                    };
+                    let note = format!("{route} {}", info.output_name);
+                    ui.add(egui::Label::new(RichText::new(note).small()).wrap());
+                }
+                let dry = rt.shared.monitor_dry.load(Ordering::Relaxed);
+                let mono = info.mono_output();
+                let mode = match (dry, mono) {
+                    (true, true) => t("原声 · 单声道输出", "Original audio · mono output"),
+                    (true, false) => t("原声 · 双声道输出", "Original audio · stereo output"),
+                    (false, true) => t("单声道空间处理", "Mono spatial processing"),
+                    (false, false) => t("双耳 3D 效果", "Binaural 3D effects"),
+                };
+                let output = if info.hands_free_output { t("蓝牙免提", "Bluetooth hands-free") } else { t("当前播放", "Playing") };
+                let response = ui.add(egui::Label::new(RichText::new(format!("{output} · {mode}")).small()).wrap());
+                if mono && !dry {
+                    response.on_hover_text(t(
+                        "保留声源的远近、音色变化和开启的房间声。左右耳定位需要双声道播放。",
+                        "Preserves distance, tone changes and enabled room sound. Left and right ear positioning requires stereo playback.",
+                    ));
+                }
+            }
             let mut manual = self.s.params.mode == MotionMode::Manual;
             let tip = t(
                 "打开后，穿梭、忽远忽近、自动上下、自然晃动全部停掉，声源停在你摆的位置：在位置图里点或拖改方位和距离，在右侧竖条上拖改高度（双击竖条回到与耳朵齐平）。运行中打开时，声源就停在此刻所在的位置。文件转换时相当于固定在这个位置",
@@ -3677,8 +3726,13 @@ impl App {
                 self.status = e;
                 stop = true;
             }
-            // 主播模式：录音设备接连丢数据就自动重新开始（这一帧末尾做，免得在借用 rt 的时候换掉它）
-            if !self.rt_preview && !stop && self.glitch_watch.update(rt.shared.dropouts()[crate::live::Dropout::InputDevice as usize]) && self.glitch_restarts <= GLITCH_RESTARTS {
+            // 主播模式：给需要重新对齐节拍的虚拟录音设备重试，等这一帧借用完 rt 再换流。
+            if !self.rt_preview
+                && !stop
+                && rt.info.restart_on_input_xrun
+                && self.glitch_restarts <= GLITCH_RESTARTS
+                && self.glitch_watch.update(rt.shared.dropouts()[Dropout::InputDevice as usize])
+            {
                 restart = true;
             }
             if self.rt_preview && !self.preview_dragging {
@@ -4013,14 +4067,15 @@ fn save_png(path: &PathBuf, img: &egui::ColorImage) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// 断流按原因分的说明只列出现过的，按"输入没跟上、积压丢弃、录音设备、输出设备"的顺序（中英文都一样）。
+    /// 播放断流只列已经发生的原因。录音驱动的标记单独显示。
     #[test]
     fn dropout_breakdown_lists_only_the_causes_seen() {
         assert_eq!(dropout_breakdown([0; 4]), "");
-        let parts: Vec<String> = dropout_breakdown([3, 0, 9, 0]).split(" · ").map(String::from).collect();
+        assert_eq!(dropout_breakdown([0, 0, 9, 0]), "");
+        let parts: Vec<String> = dropout_breakdown([3, 0, 9, 4]).split(" · ").map(String::from).collect();
         assert_eq!(parts.len(), 2);
-        assert!(parts[0].ends_with(" 3") && parts[1].ends_with(" 9"), "{parts:?}");
-        assert_eq!(dropout_breakdown([1, 2, 3, 4]).split(" · ").count(), 4);
+        assert!(parts[0].ends_with(" 3") && parts[1].ends_with(" 4"), "{parts:?}");
+        assert_eq!(dropout_breakdown([1, 2, 3, 4]).split(" · ").count(), 3);
     }
 
     #[test]

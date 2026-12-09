@@ -114,6 +114,12 @@ impl Shared {
         std::array::from_fn(|i| self.dropout_kinds[i].load(Ordering::Relaxed))
     }
 
+    /// 播放侧的断流和丢弃。录音端的设备标记由界面另外显示。
+    pub fn playback_dropouts(&self) -> u32 {
+        let [late, backlog, _, output] = self.dropouts();
+        late.saturating_add(backlog).saturating_add(output)
+    }
+
     /// 设备出错（拔掉、被占用等）时的说明；读一次即清空。
     pub fn take_error(&self) -> Option<String> {
         self.error.lock().ok().and_then(|mut e| e.take())
@@ -217,6 +223,15 @@ pub enum Proc {
 }
 
 impl Proc {
+    /// 输出设备只有一个声道时，在开始处理前让每个声源的直达声用同一个到达时间。
+    pub fn set_mono_output(&mut self) {
+        match self {
+            Proc::One(engine) => engine.set_mono_output(),
+            Proc::Mix(mixer) => mixer.set_mono_output(),
+            Proc::Solo(solo) => solo.set_mono_output(),
+        }
+    }
+
     fn latency_samples(&self) -> usize {
         match self {
             Proc::One(e) => e.latency_samples(),
@@ -261,6 +276,7 @@ pub struct Pump {
     /// 比如接 RVC 这类变声器）时，只按一次回调的量留不够，每一阵之间都会见底。断流一次就加 [`STALL_STEP`]，
     /// 积压的最低点长时间都有富余再慢慢减回去。
     extra: f32,
+    min_extra: f32,
     /// 这一段时间（[`LOW_WINDOW`] 秒）里每次输出回调结束时积压的最小值，以及这一段已经输出了多少帧。
     low: f32,
     low_frames: usize,
@@ -346,6 +362,7 @@ impl Pump {
             fill_avg: 0.0,
             in_max: 0.0,
             extra: 0.0,
+            min_extra: 0.0,
             low: f32::MAX,
             low_frames: 0,
             proc_avg: 0.0,
@@ -363,6 +380,12 @@ impl Pump {
             dry_out: DryOut::new(FS),
             was_dry: false,
         }
+    }
+
+    /// 录音包到达时间波动较大时，在起播和后续回放中保留最低余量。
+    pub fn set_input_reserve(&mut self, seconds: f32) {
+        self.min_extra = (seconds * FS).clamp(0.0, EXTRA_MAX);
+        self.extra = self.extra.max(self.min_extra);
     }
 
     /// 取下一块 64 个输入样本；麦克风还没送到时返回 false。合成时再按各声音的延迟给每个声音取一块（`inbs`）。
@@ -663,7 +686,7 @@ impl Pump {
                 if self.low_frames as f64 >= LOW_WINDOW * self.out_rate {
                     let surplus = self.low - (N as f32 + LOW_SLACK);
                     if surplus > 0.0 {
-                        self.extra = (self.extra - (0.5 * surplus).clamp(EXTRA_DOWN.0, EXTRA_DOWN.1)).max(0.0);
+                        self.extra = (self.extra - (0.5 * surplus).clamp(EXTRA_DOWN.0, EXTRA_DOWN.1)).max(self.min_extra);
                     }
                     self.low = f32::MAX;
                     self.low_frames = 0;
@@ -1061,6 +1084,42 @@ mod tests {
         }
         let own_step = x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
         assert!(max_step <= own_step * 1.01 + 1e-6, "淡变中一步跳了 {max_step}（原音频自己最多 {own_step}）");
+    }
+
+    #[test]
+    fn realtime_mic_renders_separate_ears_and_can_bypass_the_effect() {
+        let input = crate::dsp::testsig::test_voice(3.0);
+        let render = |az, dry| {
+            let params = Params {
+                mode: crate::dsp::params::MotionMode::Manual,
+                manual_az: az,
+                manual_dist: 0.20,
+                auto_level: false,
+                room: false,
+                ..Params::default()
+            };
+            let cfg = Arc::new(EngineConfig::new(params, None));
+            let shared = Arc::new(Shared::new(cfg.clone()));
+            shared.monitor_dry.store(dry, Ordering::Relaxed);
+            let (tx, rx) = spsc::channel(FS_USIZE);
+            let mut capture = mic_sink(FS_USIZE as u32, tx, shared.clone());
+            let mut pump = Pump::new(Source::Ring(rx), Engine::new(cfg, PostMode::Realtime, 0.0), shared, FS as f64);
+            let (mut left, mut right) = ([0.0; 256], [0.0; 256]);
+            let (mut left_power, mut right_power) = (0.0f64, 0.0f64);
+            for block in input.chunks_exact(left.len()) {
+                capture(block);
+                pump.fill(&mut left, &mut right);
+                left_power += left.iter().map(|&v| (v as f64).powi(2)).sum::<f64>();
+                right_power += right.iter().map(|&v| (v as f64).powi(2)).sum::<f64>();
+                if dry {
+                    assert_eq!(left, right);
+                }
+            }
+            10.0 * (left_power / right_power).log10()
+        };
+        assert!(render(270.0, false) > 3.0);
+        assert!(render(90.0, false) < -3.0);
+        assert_eq!(render(270.0, true), 0.0);
     }
 
     #[test]
