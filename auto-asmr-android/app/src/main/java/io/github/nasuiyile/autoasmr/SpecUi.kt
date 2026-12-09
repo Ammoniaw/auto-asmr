@@ -50,6 +50,7 @@ object SpecUi {
             if (i >= 90) f("%.0f · %.0f 分钟 · %.1f km", v, i / 60, d) else f("%.0f · %.0f s · %.1f km", v, i, d)
         }
         "blow_air" -> if (v < 0.5) "0 无" else f("%.0f · %+.0f dB", v, 0.4 * (v - 75))
+        "blow_room" -> if (v < 0.5) "0 无" else f("%.0f · −%.0f dB", v, 50 - 0.4 * v)
         "pick_lows" -> if (v < 0.5) "0 无" else f("%.0f · %+.0f dB", v, 0.3 * (v - 50))
         "zero_none" -> if (v < 0.5) "0 无" else f("%.0f", v)
         "zero_regular" -> if (v < 0.5) "0 规律" else f("%.0f", v)

@@ -310,6 +310,11 @@ pub struct Params {
     pub blow_move: f32,
     /// 左右，−100…100：−100 = 只在左耳，0 = 两边一样，100 = 只在右耳；中间的值 = 偏向那一边、待得久一些。
     pub blow_side: f32,
+    /// 口水声，0–100：嘴唇分开、舌头离开上颚的那种"嗒"，成簇出现；0 = 没有，50 = 实录里常见的多少和响度，越大越多越响。
+    pub blow_mouth: f32,
+    /// 环境底噪，0–100：两口气之间房间和话筒的底噪（两耳不相关）；0 = 没有（两口气之间是绝对的静音），
+    /// 1–100 对应比气声低 50 … 10 dB，40 = 实录里的大小（低 34 dB）。
+    pub blow_room: f32,
 
     // ---- 自动掏耳（实时生成的掏耳朵声，见 [`crate::dsp::earpick`]；音量为 0 时关闭，人声不受影响）
     /// 自动掏耳音量，0–100：0 = 关闭；1–100 对应摩擦声比人声的目标响度低 40 … 0 dB（见 [`Params::pick_db`]）。
@@ -432,6 +437,8 @@ impl Default for Params {
             blow_dist: 2.0,
             blow_move: 1.0,
             blow_side: 0.0,
+            blow_mouth: 50.0,
+            blow_room: 40.0,
             pick_level: 0.0,
             pick_tool: PickTool::Swab,
             pick_rate: 90.0,
@@ -656,6 +663,7 @@ impl Params {
         let d = Params::default();
         (self.blow_timbre, self.blow_rate, self.blow_air, self.blow_inhale, self.blow_tone) = (d.blow_timbre, d.blow_rate, d.blow_air, d.blow_inhale, d.blow_tone);
         (self.blow_random, self.blow_dist, self.blow_move, self.blow_side) = (d.blow_random, d.blow_dist, d.blow_move, d.blow_side);
+        (self.blow_mouth, self.blow_room) = (d.blow_mouth, d.blow_room);
         self.blow_level = 50.0;
         self
     }
@@ -688,6 +696,7 @@ impl Params {
     pub fn blow_same(&self, o: &Params) -> bool {
         (self.blow_level, self.blow_timbre, self.blow_rate, self.blow_air, self.blow_inhale, self.blow_tone, self.blow_random, self.blow_dist, self.blow_move, self.blow_side)
             == (o.blow_level, o.blow_timbre, o.blow_rate, o.blow_air, o.blow_inhale, o.blow_tone, o.blow_random, o.blow_dist, o.blow_move, o.blow_side)
+            && (self.blow_mouth, self.blow_room) == (o.blow_mouth, o.blow_room)
     }
 
     /// "棉签掏耳"：照一段 KU100 棉签掏耳实录——每秒一下半，进进出出，带耳道共鸣和隆隆的耳内低频；一次掏一只耳朵，
@@ -948,6 +957,8 @@ mod tests {
                 blow_dist: mine.blow_dist,
                 blow_move: mine.blow_move,
                 blow_side: mine.blow_side,
+                blow_mouth: mine.blow_mouth,
+                blow_room: mine.blow_room,
                 ..q.clone()
             };
             assert_eq!(back, mine);

@@ -99,6 +99,10 @@ convert 的选项（括号里是默认值）：
   --blow-dist <厘米>      离耳距离：0.8–15，越近两耳差别越大、气流越足（2）
   --blow-move <次/分>     移动频率：平均每分钟换几次耳朵（不定时，在两口气之间换），0 = 不换（1）
   --blow-side <−100–100>  左右：−100 只在左耳、0 两边一样、100 只在右耳，中间的值偏向那一边（0）
+  --blow-mouth <0–100>    口水声：嘴唇分开、舌头离开上颚的那种「嗒」，成簇出现，和气声在同一个位置；0 = 没有，
+                          50 = 实录里常见的多少和响度（50）
+  --blow-room <0–100>     环境底噪：两口气之间房间和话筒的底噪（两耳不相关），0 = 没有（两口气之间是绝对的静音），
+                          1–100 对应比气声低 50 … 10 dB，40 = 实录里的大小（40）
  自动掏耳（实时生成的掏耳朵声，不用录音素材；人声不受影响，没有人声的地方也在。和 --style earclean 不是一回事：
  那个处理的是已经录好的摩擦声）
   --pick swab|scoop|finger|puff|off   四个预设：swab = 棉签掏耳（每分钟 90 下，进进出出，带耳道共鸣和隆隆的耳内低频，
@@ -286,6 +290,8 @@ fn parse_bg_option(p: &mut Params, name: &str, it: &mut std::iter::Peekable<std:
         "--blow-dist" => p.blow_dist = f(0.8, 15.0)?,
         "--blow-move" => p.blow_move = f(0.0, 12.0)?,
         "--blow-side" => p.blow_side = f(-100.0, 100.0)?,
+        "--blow-mouth" => p.blow_mouth = f(0.0, 100.0)?,
+        "--blow-room" => p.blow_room = f(0.0, 100.0)?,
         "--bg-level" => p.bg_level = f(0.0, 100.0)?,
         "--rain" => p.rain = f(0.0, 100.0)?,
         "--bg-pan" => p.bg_pan = f(-100.0, 100.0)?,

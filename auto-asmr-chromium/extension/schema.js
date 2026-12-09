@@ -184,6 +184,8 @@ export const GROUPS = [
       { key: 'blow_dist', label: '离耳距离', min: 0.8, max: 15, log: true, unit: 'cm', dec: 1, on: (p) => p.blow_level > 0, tip: '嘴离耳朵多远。越近，两只耳朵的差别越大、气流越足；6 cm 以外气流很快散掉' },
       { key: 'blow_move', label: '移动频率', min: 0, max: 12, unit: '次/分', dec: 1, on: (p) => p.blow_level > 0, tip: '平均每分钟换几次耳朵：不定时，在两口气之间从脸前（有时从脑后）绕过去；0 = 不换。「不规则」越大，换的时机越没准' },
       { key: 'blow_side', label: '左右', min: -100, max: 100, dec: 0, fmt: (x) => (Math.abs(x) < 0.5 ? '中' : x < 0 ? `左 ${(-x).toFixed(0)}` : `右 ${x.toFixed(0)}`), on: (p) => p.blow_level > 0, tip: '在哪只耳朵边：−100 = 只在左耳，0 = 两边一样，100 = 只在右耳；中间的值 = 偏向那一边、待得久一些' },
+      { key: 'blow_mouth', label: '口水声', min: 0, max: 100, dec: 0, fmt: (x) => (x < 0.5 ? '0 无' : x.toFixed(0)), on: (p) => p.blow_level > 0, tip: '嘴唇分开、舌头离开上颚的那种很轻的「嗒」，成簇出现，和气声在同一个位置：0 = 没有，50 = 实录里常见的多少和响度，越大越多越响。真人的呼吸里一直有它，全去掉就像机器' },
+      { key: 'blow_room', label: '环境底噪', min: 0, max: 100, dec: 0, fmt: (x) => (x < 0.5 ? '0 无' : `${x.toFixed(0)} · −${(50 - 0.4 * x).toFixed(0)} dB`), on: (p) => p.blow_level > 0, tip: '两口气之间房间和话筒的底噪（两耳不相关）：0 = 没有，两口气之间是绝对的静音；1–100 对应比气声低 50 … 10 dB，40 = 实录里的大小。气声从它里面浮出来、再沉回去，不会像被开关切出来的' },
     ],
   },
   {

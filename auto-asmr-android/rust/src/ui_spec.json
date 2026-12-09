@@ -1200,6 +1200,32 @@
      "decimals": 0,
      "step": 1.0,
      "fmt": "pan"
+    },
+    {
+     "type": "slider",
+     "key": "blow_mouth",
+     "label": "口水声",
+     "label_en": "Mouth sounds",
+     "tip": "嘴唇分开、舌头离开上颚的那种很轻的「嗒」，成簇出现，和气声在同一个位置：0 = 没有，50 = 实录里常见的多少和响度，越大越多越响。真人的呼吸里一直有它，全去掉就像机器",
+     "tip_en": "The faint clicks of lips parting and the tongue leaving the palate, in small clusters, at the same place as the breath: 0 = none, 50 = about as many and as loud as in the recordings, higher = more and louder. Real breathing always has them; without any it sounds like a machine",
+     "min": 0.0,
+     "max": 100.0,
+     "decimals": 0,
+     "step": 1.0,
+     "fmt": "zero_none"
+    },
+    {
+     "type": "slider",
+     "key": "blow_room",
+     "label": "环境底噪",
+     "label_en": "Room tone",
+     "tip": "两口气之间房间和话筒的底噪（两耳不相关）：0 = 没有，两口气之间是绝对的静音；1–100 对应比气声低 50 … 10 dB，40 = 实录里的大小。气声从它里面浮出来、再沉回去，不会像被开关切出来的",
+     "tip_en": "The noise floor of the room and the microphone between breaths (uncorrelated between the ears): 0 = none, dead silence between breaths; 1–100 = 50 … 10 dB below the breath noise, 40 = as in the recordings. The breath rises out of it and sinks back instead of being switched on and off",
+     "min": 0.0,
+     "max": 100.0,
+     "decimals": 0,
+     "step": 1.0,
+     "fmt": "blow_room"
     }
    ]
   },
