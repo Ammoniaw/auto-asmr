@@ -392,6 +392,8 @@ macro_rules! by_format {
 enum Feed {
     /// 麦克风；带着合成配置时是主播模式的左右双人（同一个麦克风交给几个声音，按各自的延迟取）。
     Mic(Option<Arc<MixSetup>>),
+    /// 只试听引擎生成的声音。
+    Background,
     /// 试听一个文件：（48 kHz 单声道, 从第几个样本开始）。
     File(Arc<Vec<f32>>, usize),
     /// 多音频合成的试听：（各段 48 kHz 单声道, 合成配置, 从第几个样本开始）。
@@ -404,6 +406,11 @@ impl Realtime {
     /// 麦克风 → 引擎 → 输出设备。
     pub fn start(opts: &RtOptions, cfg: Arc<EngineConfig>) -> Result<Realtime, String> {
         Self::start_inner(opts, cfg, Feed::Mic(None), false)
+    }
+
+    /// 使用当前设置试听生成的背景音，只打开输出设备。
+    pub fn start_background(opts: &RtOptions, cfg: Arc<EngineConfig>) -> Result<Realtime, String> {
+        Self::start_inner(opts, cfg, Feed::Background, false)
     }
 
     /// 主播模式的左右双人：麦克风 → 几个声音（`setup` 里每个音源一个引擎，一般是左耳、右耳两个）→ 相加 → 输出设备。
@@ -470,6 +477,10 @@ impl Realtime {
         }
         let shared = Arc::new(sh);
         let (input, src, mut proc) = match feed {
+            Feed::Background => {
+                let eng = Engine::new(cfg, PostMode::Realtime, 0.0);
+                (None, Source::Silence, Proc::One(eng))
+            }
             Feed::File(audio, pos) => {
                 info.input_name = "文件".into();
                 info.in_rate = FS_USIZE as u32;

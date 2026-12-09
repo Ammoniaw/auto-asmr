@@ -206,6 +206,8 @@ pub enum Dropout {
 pub enum Source {
     /// 麦克风：输入回调写进环形缓冲。
     Ring(spsc::Consumer),
+    /// 试听生成音：持续向引擎送静音，背景音由引擎生成。
+    Silence,
     /// 试听文件：整段已解码成 48 kHz 单声道。
     Memory { data: Arc<Vec<f32>>, pos: usize },
     /// 多音频合成的试听：几段音频（各自已解码成 48 kHz 单声道）同时播放，总长按最长的那段。
@@ -338,7 +340,7 @@ impl Pump {
                 shared.play_len.store(len as u64, Ordering::Relaxed);
                 shared.play_pos.store((*pos).min(len) as u64, Ordering::Relaxed);
             }
-            Source::Ring(_) => {}
+            Source::Ring(_) | Source::Silence => {}
         }
         // 合成时每个声音一块输入：试听是几段音频，主播模式是同一个麦克风按各自的延迟取
         let n_in = match (&src, &proc) {
@@ -391,6 +393,10 @@ impl Pump {
     /// 取下一块 64 个输入样本；麦克风还没送到时返回 false。合成时再按各声音的延迟给每个声音取一块（`inbs`）。
     fn next_block(&mut self) -> bool {
         let pos = match &mut self.src {
+            Source::Silence => {
+                self.inb[..N].fill(0.0);
+                return true;
+            }
             Source::Ring(rx) => {
                 if !(rx.len() >= N && rx.pop_slice(&mut self.inb[..N]) == N) {
                     return false;
@@ -511,7 +517,7 @@ impl Pump {
                 Source::Memory { data, .. } => Some(data.len()),
                 Source::Multi { len, .. } => Some(*len),
                 Source::Stereo { l, r, .. } => Some(l.len().min(r.len())),
-                Source::Ring(_) => None,
+                Source::Ring(_) | Source::Silence => None,
             };
             if let (Some(len), Source::Memory { pos, .. } | Source::Multi { pos, .. } | Source::Stereo { pos, .. }) = (len, &mut self.src) {
                 *pos = seek.min(len as u64) as usize;
@@ -733,6 +739,42 @@ mod tests {
     use super::*;
     use crate::dsp::engine::PostMode;
     use crate::dsp::params::Params;
+
+    #[test]
+    fn background_audition_plays_generated_effects_without_capture() {
+        let silent = Params::default();
+        let cfg = Arc::new(EngineConfig::new(silent.clone(), None));
+        let shared = Arc::new(Shared::new(cfg.clone()));
+        let mut pump = Pump::new(Source::Silence, Engine::new(cfg, PostMode::Realtime, 0.0), shared.clone(), FS as f64);
+        let render_peak = |pump: &mut Pump, seconds: usize| {
+            let (mut left, mut right) = ([0.0f32; 512], [0.0f32; 512]);
+            let (mut peak, mut difference) = (0.0f32, 0.0f32);
+            for _ in 0..(seconds * FS_USIZE / left.len()) {
+                pump.fill(&mut left, &mut right);
+                for (&l, &r) in left.iter().zip(&right) {
+                    peak = peak.max(l.abs()).max(r.abs());
+                    difference = difference.max((l - r).abs());
+                }
+            }
+            (peak, difference)
+        };
+        assert_eq!(render_peak(&mut pump, 1), (0.0, 0.0));
+        for (name, params) in [
+            ("雨声", Params { bg_level: 65.0, ..silent.clone() }),
+            ("呼吸音", Params { blow_level: 70.0, blow_rate: 50.0, blow_side: -100.0, ..silent.clone() }),
+            ("自动掏耳", Params { pick_level: 70.0, pick_rest: 0.0, pick_side: -100.0, ..silent.clone() }),
+        ] {
+            shared.set_config(Arc::new(EngineConfig::new(params, None)));
+            let (peak, difference) = render_peak(&mut pump, 4);
+            assert!(peak > 1e-5 && difference > 1e-5, "{name}没有生成独立的左右声道");
+            shared.set_config(Arc::new(EngineConfig::new(silent.clone(), None)));
+            render_peak(&mut pump, 2);
+            assert!(render_peak(&mut pump, 1).0 < 1e-6, "{name}关闭后应该淡出");
+        }
+        assert_eq!(shared.in_frames.load(Ordering::Relaxed), 0);
+        assert_eq!(shared.playback_dropouts(), 0);
+        assert!(!shared.preview_finished());
+    }
 
     fn preview_pump(audio: Vec<f32>, out_rate: f64, dry: bool) -> (Pump, Arc<Shared>) {
         let params = Params { auto_level: false, ..Params::default() };

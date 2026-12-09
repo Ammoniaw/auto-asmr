@@ -237,6 +237,7 @@ pub struct App {
     devices: DeviceList,
     rt: Option<Realtime>,
     rt_preview: bool,
+    rt_background: bool,
     /// 主播模式：录音设备连续丢数据时自动重新开始（见 [`GlitchWatch`]），以及这次手动点开始之后已经自动重新开始了几次。
     glitch_watch: GlitchWatch,
     glitch_restarts: u32,
@@ -449,6 +450,7 @@ impl App {
             devices,
             rt: None,
             rt_preview: false,
+            rt_background: false,
             glitch_watch: GlitchWatch::new(),
             glitch_restarts: 0,
             status: String::new(),
@@ -618,6 +620,10 @@ impl App {
         self.devices = realtime::list_devices(self.host_id());
     }
 
+    fn microphone_running(&self) -> bool {
+        self.rt.is_some() && !self.rt_preview && !self.rt_background
+    }
+
     fn stop(&mut self) {
         if self.rt_preview && !self.preview_dragging {
             if let Some(rt) = &self.rt {
@@ -626,6 +632,7 @@ impl App {
         }
         self.rt = None;
         self.rt_preview = false;
+        self.rt_background = false;
         self.rt_mix = false;
         self.mix_sent = None;
         self.mix_tele.clear();
@@ -718,7 +725,7 @@ impl App {
         }
         self.mix_trails.clear();
         self.mix_sel = None;
-        if self.rt.is_some() && !self.rt_preview {
+        if self.microphone_running() {
             self.start_mic();
         }
     }
@@ -1095,6 +1102,24 @@ impl App {
         });
         self.report = None;
         self.job = Some(job);
+    }
+
+    fn start_background(&mut self) {
+        self.stop();
+        self.sync_params();
+        match Realtime::start_background(&self.rt_options(), self.cfg.clone()) {
+            Ok(rt) => {
+                self.status = format!("{} · {}（{} Hz）", t("正在试听背景音", "Previewing background audio"), rt.info.output_name, rt.info.out_rate);
+                self.rt = Some(rt);
+                self.rt_background = true;
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn stop_background(&mut self) {
+        self.stop();
+        self.status = t("已停止试听背景音", "Background audio preview stopped").to_string();
     }
 
     /// 点开始（以及改了左右双人这类要重新开始的设置）：自动重新开始的次数从头算。
@@ -2008,7 +2033,7 @@ impl App {
                     if let Some(rt) = &self.rt {
                         let sh = &rt.shared;
                         ui.label(format!("{} {:.1} ms", t("算法延迟", "Algorithm latency"), rt.algo_ms()));
-                        if !self.rt_preview {
+                        if self.microphone_running() {
                             ui.label(format!("{} {:.1} ms", t("总延迟约", "Total latency ≈"), rt.latency_ms())).on_hover_text(t("输入缓冲 + 环形缓冲 + 算法 + 输出缓冲，不含声卡驱动自身的延迟", "Input buffer + ring + algorithm + output buffer; excludes the driver's own latency"));
                         }
                         ui.label(format!("{} {} µs（{} {}）", t("处理时间", "Processing"), sh.proc_us.load(Ordering::Relaxed), t("最大", "max"), sh.proc_max_us.load(Ordering::Relaxed)));
@@ -2097,21 +2122,37 @@ impl App {
             ui.set_width(ui.available_width());
             self.ui_duo_block(ui, false, true);
         });
+        let background_output = self.rt_background.then(|| (self.s.host.clone(), self.s.output.clone(), self.s.buffer));
         self.ui_devices(ui, true);
+        if background_output.is_some_and(|(host, output, buffer)| host != self.s.host || output != self.s.output || buffer != self.s.buffer) {
+            self.stop_background();
+        }
         self.ui_status(ui);
-        ui.horizontal(|ui| {
-            let running = self.rt.is_some() && !self.rt_preview;
+        ui.horizontal_wrapped(|ui| {
+            let running = self.microphone_running();
+            let audition = if self.rt_background { t("停止试听", "Stop preview") } else { t("试听背景音", "Preview background audio") };
+            if ui.add_enabled(!running, egui::Button::new(audition).min_size(egui::vec2(0.0, 30.0)))
+                .on_hover_text(t("直接播放已开启的雨声、自动呼吸和自动掏耳，无需打开麦克风。", "Plays enabled rain, automatic breathing and ear cleaning without opening a microphone."))
+                .on_disabled_hover_text(t("停止麦克风播放后，可以单独试听背景音。", "Stop microphone playback to preview background audio on its own."))
+                .clicked()
+            {
+                if self.rt_background {
+                    self.stop_background();
+                } else {
+                    self.start_background();
+                }
+            }
             if ui.add_enabled(!running, egui::Button::new(RichText::new(t("开始", "Start")).strong()).min_size(egui::vec2(96.0, 30.0))).clicked() {
                 self.start_mic();
             }
-            if ui.add_enabled(self.rt.is_some(), egui::Button::new(t("停止", "Stop")).min_size(egui::vec2(96.0, 30.0))).clicked() {
+            if ui.add_enabled(self.microphone_running(), egui::Button::new(t("停止", "Stop")).min_size(egui::vec2(96.0, 30.0))).clicked() {
                 self.stop();
                 self.status = t("已停止", "Stopped").to_string();
             }
             let before = self.s.dry;
             ui.radio_value(&mut self.s.dry, false, t("输出效果", "Effect"));
             ui.radio_value(&mut self.s.dry, true, t("监听原声", "Monitor dry"));
-            if before != self.s.dry {
+            if before != self.s.dry && self.microphone_running() {
                 if let Some(rt) = &self.rt {
                     rt.shared.monitor_dry.store(self.s.dry, Ordering::Relaxed);
                 }
@@ -3545,7 +3586,7 @@ impl App {
             if mode == MotionMode::Manual {
                 self.auto_mode = self.last_mode;
                 self.auto_level_follow = self.sent.level_follow;
-                if self.rt.is_some()
+                if self.rt.is_some() && !self.rt_background
                     && self.s.params.manual_az == self.sent.manual_az
                     && self.s.params.manual_dist == self.sent.manual_dist
                     && self.s.params.manual_tilt == self.sent.manual_tilt
@@ -3727,7 +3768,7 @@ impl App {
                 stop = true;
             }
             // 主播模式：给需要重新对齐节拍的虚拟录音设备重试，等这一帧借用完 rt 再换流。
-            if !self.rt_preview
+            if self.microphone_running()
                 && !stop
                 && rt.info.restart_on_input_xrun
                 && self.glitch_restarts <= GLITCH_RESTARTS
@@ -3758,6 +3799,9 @@ impl App {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if !dropped.is_empty() {
             // 拖进来的文件（可多个、可以是文件夹）加进列表，选中第一个用来试听
+            if self.rt_background {
+                self.stop_background();
+            }
             self.add_files(dropped, true);
             self.s.tab = Tab::File;
         }
