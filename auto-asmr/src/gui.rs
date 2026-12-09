@@ -3272,7 +3272,7 @@ impl App {
         });
     }
 
-    /// 呼吸音（实时生成的耳边呼吸 / 吹气）：关着时折叠成一行；三个预设一键打开。音量为 0 就是关闭。
+    /// 呼吸音（实时生成的耳边呼吸 / 吹气）：选择音色后，可以套用该音色的预设。
     fn params_blow(ui: &mut egui::Ui, p: &mut Params) {
         use crate::dsp::params::BlowTimbre;
         let on = p.blow_level > 0.0;
@@ -3282,36 +3282,6 @@ impl App {
             None => format!("{}  ·  {}", t("呼吸音（耳边吹气）", "Breathing (ear blowing)"), t("关", "off")),
         };
         egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(if on { "blow_on" } else { "blow_off" }).default_open(on).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(t("轻柔呼吸", "Soft breathing")).on_hover_text(t(
-                    "照一段贴耳的纯呼吸音：每分钟 9 次，没有吹气——听到的主要是气声本身，气流只是轻轻带一点；每一口的长短、深浅差得多。贴着一只耳朵（离耳 2 cm），平均一分钟换一次边；气声比人声低 20 dB。只改呼吸音这几项",
-                    "After a recording of pure breathing right at the ear: 9 breaths a minute, no blowing — what you hear is mostly the breath itself with only a light touch of airflow; breaths vary a lot in length and depth. Right at one ear (2 cm away), changing sides about once a minute; 20 dB below the voice. Only changes the breathing settings",
-                )).clicked() {
-                    *p = p.clone().blow_soft();
-                }
-                if ui.button(t("枕边呼吸", "Pillow breathing")).on_hover_text(t(
-                    "照一段 KU100 枕边呼吸实录：每分钟 8 次，慢慢地吸、慢慢地呼，呼气时气流吹在耳朵上；贴着一只耳朵（离耳 2 cm），平均一分钟换一次边；气声比人声低 20 dB。只改呼吸音这几项",
-                    "After a KU100 pillow-breathing recording: 8 slow breaths a minute, the exhale blowing on your ear; right at one ear (2 cm away), changing sides about once a minute; 20 dB below the voice. Only changes the breathing settings",
-                )).clicked() {
-                    *p = p.clone().blow_pillow();
-                }
-                if ui.button(t("急促喘息", "Panting")).on_hover_text(t(
-                    "照另一段 KU100 实录：每分钟 20 次（时不时停一下），吸气短而响亮，紧接着一口气流很足的呼气。只改呼吸音这几项",
-                    "After another KU100 recording: 20 breaths a minute (with a pause now and then), short bright inhales, each followed by an exhale with plenty of airflow. Only changes the breathing settings",
-                )).clicked() {
-                    *p = p.clone().blow_pant();
-                }
-                if ui.button(t("耳边吹气", "Ear blowing")).on_hover_text(t(
-                    "照第三段 KU100 实录：轻轻吸一口，然后一小口很强的气流吹在耳朵上，每分钟 18 次（时不时停一下），平均一分钟换两次边。只改呼吸音这几项",
-                    "After a third KU100 recording: a soft inhale, then a short, strong puff of air on your ear, 18 times a minute (with a pause now and then), changing sides about twice a minute. Only changes the breathing settings",
-                )).clicked() {
-                    *p = p.clone().blow_ear();
-                }
-                if on && ui.button(t("关", "Off")).clicked() {
-                    p.blow_level = 0.0;
-                }
-            });
-            ui.add(egui::Label::new(RichText::new(t("实时生成，不是录音；人声不受影响，没有人声时也在。和风格里的「呼吸音」不是一回事（那个是处理已经录好的呼吸声）", "Generated live, not a recording; the voice is untouched and the breathing continues when nobody speaks. Not the same as the Breath style (that one processes breathing you have already recorded)")).small().weak()).wrap());
             ui.horizontal_wrapped(|ui| {
                 ui.label(t("音色", "Timbre")).on_hover_text(t(
                     "一个人、一种呼吸的方式：气声的频谱、一轮里各段的长短、气流的强弱。轻柔 / 枕边 / 喘息 / 吹气各按一段实录标定；鼻息按文献推算；低沉是把枕边的共振降到男声的位置",
@@ -3326,6 +3296,24 @@ impl App {
                     (BlowTimbre::Deep, "把「枕边」的共振整体降到男声的位置", "Pillow with its resonances lowered to a male voice"),
                 ] {
                     ui.selectable_value(&mut p.blow_timbre, v, crate::dsp::breath::timbre_name(v, ENGLISH.load(Ordering::Relaxed))).on_hover_text(t(tip_zh, tip_en));
+                }
+            });
+            ui.horizontal(|ui| {
+                let preset: Option<fn(Params) -> Params> = match p.blow_timbre {
+                    BlowTimbre::Soft => Some(Params::blow_soft),
+                    BlowTimbre::Pillow => Some(Params::blow_pillow),
+                    BlowTimbre::Pant => Some(Params::blow_pant),
+                    BlowTimbre::Blow => Some(Params::blow_ear),
+                    BlowTimbre::Nose | BlowTimbre::Deep => None,
+                };
+                let apply = ui.add_enabled(preset.is_some(), egui::Button::new(t("套用预设", "Apply preset")))
+                    .on_hover_text(t("使用当前音色的预设音量、呼吸频率和换耳设置。", "Use the selected timbre's preset volume, breathing rate and ear movement."))
+                    .on_disabled_hover_text(t("鼻息和低沉可直接调节下方参数。", "Adjust the sliders below to set up Nose or Deep breathing."));
+                if let Some(preset) = preset.filter(|_| apply.clicked()) {
+                    *p = preset(p.clone());
+                }
+                if on && ui.button(t("关", "Off")).clicked() {
+                    p.blow_level = 0.0;
                 }
             });
             let slider = |ui: &mut egui::Ui, label: &str, tip: &str, v: &mut f32, lo: f32, fmt: &dyn Fn(f64) -> String| {
@@ -3365,36 +3353,6 @@ impl App {
         };
         egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(if on { "pick_on" } else { "pick_off" }).default_open(on).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.button(t("棉签掏耳", "Cotton swab")).on_hover_text(t(
-                    "照一段 KU100 棉签掏耳实录：棉签在耳道里来回蹭，进进出出，带耳道共鸣和隆隆的耳内低频；一次掏一只耳朵，平均一分钟换一次边；摩擦声比人声低 12 dB。只改自动掏耳这几项",
-                    "After a KU100 cotton-swab recording: the swab rubs back and forth in the ear canal, moving in and out, with the canal resonance and a low rumble inside the ear; one ear at a time, changing sides about once a minute; 12 dB below the voice. Only changes the ear-cleaning settings",
-                )).clicked() {
-                    *p = p.clone().pick_swab();
-                }
-                if ui.button(t("挖耳勺", "Ear pick")).on_hover_text(t(
-                    "照同一段实录的后半：挖耳勺一下一下地刮（每分钟约 100 下），颗粒多而脆，每刮一下耳朵里一个闷响。只改自动掏耳这几项",
-                    "After the second half of the same recording: an ear pick scraping stroke by stroke (about 100 a minute), crisp and grainy, each scrape with a dull thump inside the ear. Only changes the ear-cleaning settings",
-                )).clicked() {
-                    *p = p.clone().pick_scoop();
-                }
-                if ui.button(t("手指揉耳", "Fingers")).on_hover_text(t(
-                    "照另一段 KU100 实录：两只手的手指堵着两只耳朵一起揉，很暗、很连续，停顿少。只改自动掏耳这几项",
-                    "After another KU100 recording: fingers plugging and rubbing both ears at once, very dark and continuous, with few pauses. Only changes the ear-cleaning settings",
-                )).clicked() {
-                    *p = p.clone().pick_finger();
-                }
-                if ui.button(t("绒毛棒", "Down puff")).on_hover_text(t(
-                    "柔而匀的绒毛棒（梵天）慢慢地转，几乎没有颗粒，每分钟约 60 下，平均一分钟换两次边。只改自动掏耳这几项",
-                    "A soft, even down puff turning slowly, with almost no grain, about 60 strokes a minute, changing sides about twice a minute. Only changes the ear-cleaning settings",
-                )).clicked() {
-                    *p = p.clone().pick_puff();
-                }
-                if on && ui.button(t("关", "Off")).clicked() {
-                    p.pick_level = 0.0;
-                }
-            });
-            ui.add(egui::Label::new(RichText::new(t("实时生成，不是录音；人声不受影响，没有人声时也在。和风格里的「掏耳」不是一回事（那个是处理已经录好的摩擦声）", "Generated live, not a recording; the voice is untouched and it continues when nobody speaks. Not the same as the Ear cleaning style (that one processes rubbing sounds you have already recorded)")).small().weak()).wrap());
-            ui.horizontal_wrapped(|ui| {
                 ui.label(t("工具", "Tool")).on_hover_text(t(
                     "摩擦声的音色、颗粒的多少、耳内低频的样子和常用的手法。棉签、挖耳勺各按一段 KU100 实录标定；手指、绒毛棒、毛刷按另一段实录里的三种声音标定",
                     "The timbre of the rubbing, how grainy it is, what the in-ear lows are like and the usual gestures. Cotton swab and Ear pick are each calibrated on a KU100 recording; Finger, Down puff and Brush on three kinds of sound in another recording",
@@ -3407,6 +3365,24 @@ impl App {
                     (PickTool::Brush, "亮、沙沙的，高频和摩擦声一起起落", "Bright and rustling; the highs rise and fall together with the rubbing"),
                 ] {
                     ui.selectable_value(&mut p.pick_tool, v, crate::dsp::earpick::tool_name(v, ENGLISH.load(Ordering::Relaxed))).on_hover_text(t(tip_zh, tip_en));
+                }
+            });
+            ui.horizontal(|ui| {
+                let preset: Option<fn(Params) -> Params> = match p.pick_tool {
+                    PickTool::Swab => Some(Params::pick_swab),
+                    PickTool::Scoop => Some(Params::pick_scoop),
+                    PickTool::Finger => Some(Params::pick_finger),
+                    PickTool::Puff => Some(Params::pick_puff),
+                    PickTool::Brush => None,
+                };
+                let apply = ui.add_enabled(preset.is_some(), egui::Button::new(t("套用预设", "Apply preset")))
+                    .on_hover_text(t("使用当前工具的预设音量、频率、停顿和换耳设置。", "Use the selected tool's preset volume, stroke rate, pauses and ear movement."))
+                    .on_disabled_hover_text(t("毛刷暂无预设，可直接调节下方参数。", "Adjust the sliders below to set up the brush."));
+                if let Some(preset) = preset.filter(|_| apply.clicked()) {
+                    *p = preset(p.clone());
+                }
+                if on && ui.button(t("关", "Off")).clicked() {
+                    p.pick_level = 0.0;
                 }
             });
             let slider = |ui: &mut egui::Ui, label: &str, tip: &str, v: &mut f32, lo: f32, fmt: &dyn Fn(f64) -> String| {
