@@ -29,6 +29,9 @@ static ENGLISH: AtomicBool = AtomicBool::new(false);
 /// 参数表第一列（文字）的最小宽度，各分组的滑块因此对齐。
 const COL: f32 = 104.0;
 
+/// 右侧参数每栏的最小宽度：缩进 + 标签 + 最短的滑条 + 数值框，以及走位那一排按钮。
+const PARAM_COL_W: f32 = 290.0;
+
 const CONFIG_FILE: &str = "auto-asmr.ron";
 
 /// 项目主页（窗口右下角的"给个star"）。
@@ -87,7 +90,7 @@ const RADAR_MAX_R: f32 = 0.8;
 const OUT_GAIN_TIP_ZH: &str = "在自动响度之后、峰值限制器之前整体加减音量，相当于耳机音量旋钮。只在实时 / 试听时起作用（监听原声时也起作用，原声不做自动响度）；转换文件不用它，文件的响度精确归一化到「目标响度」。往上推到峰值上限后只会被限制器压扁，不会更响";
 const OUT_GAIN_TIP_EN: &str = "Overall gain after auto level and before the peak limiter, like a headphone volume knob. Real-time / preview only (also while monitoring dry, which skips auto level); file conversion ignores it and normalizes exactly to the target loudness. Above the ceiling the limiter only squashes it, it won't get louder";
 
-/// 右侧三栏的滑条按栏宽缩放：一行 = 缩进 + 标签（COL）+ 滑条 + 数值框，栏窄时滑条变短，不把数值框挤出栏外。
+/// 右侧四栏的滑条按栏宽缩放：一行 = 缩进 + 标签（COL）+ 滑条 + 数值框，栏窄时滑条变短，不把数值框挤出栏外。
 fn fit_sliders(ui: &mut egui::Ui) {
     // 参数表都在折叠标题里，要扣掉缩进；数值框按最宽的（"35 · 1.9 mm/h"）留
     let w = ui.available_width() - ui.spacing().indent - COL - 10.0 - 100.0;
@@ -361,7 +364,7 @@ pub fn run(screenshot: Option<(PathBuf, bool, Option<PathBuf>)>) -> Result<(), S
     let config_path = std::env::current_dir().map_err(|e| format!("无法获取当前运行目录：{e}"))?.join(CONFIG_FILE);
     let opts = eframe::NativeOptions {
         persistence_path: Some(config_path),
-        viewport: egui::ViewportBuilder::default().with_inner_size([1440.0, 840.0]).with_min_inner_size([1200.0, 640.0]).with_title("auto-asmr · KU100 双耳 ASMR").with_icon(window_icon()),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1680.0, 840.0]).with_min_inner_size([1200.0, 640.0]).with_title("auto-asmr · KU100 双耳 ASMR").with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native("auto-asmr", opts, Box::new(move |cc| Ok(Box::new(App::new(cc, screenshot))))).map_err(|e| e.to_string())
@@ -3332,7 +3335,7 @@ impl App {
         });
     }
 
-    /// 右侧第二栏：左右移动、忽远忽近、上下，最下面是呼吸音和自动掏耳（都是自动生成的）。`mix`：多音频合成中时是 Some(是否一起移动)——各自固定时左右移动不起作用，
+    /// 右侧第二栏：左右移动、忽远忽近、上下，下面是 KU100 临场感、听歌。`mix`：多音频合成中时是 Some(是否一起移动)——各自固定时左右移动不起作用，
     /// 一起移动时几个音频按这里的方式一起走；各自固定时手动摆位不起作用，忽远忽近、上下照常。
     fn params_middle(ui: &mut egui::Ui, p: &mut Params, mix: Option<bool>) {
         fit_sliders(ui);
@@ -3383,15 +3386,12 @@ impl App {
             });
             ui.add(egui::Label::new(RichText::new(t("上下比左右、远近弱，因人而异；气声、轻语更明显", "Height is a weaker cue than left / right or distance and varies between listeners; clearer on breathy voices")).weak().small()).wrap());
         });
-        // 呼吸音（自动生成）放在走位这一栏的最下面：第三栏已经很长了
-        Self::params_blow(ui, p);
-        Self::params_pick(ui, p);
+        // 走位下面接 KU100 临场感、听歌
+        Self::params_presence(ui, p);
     }
 
-    /// 右侧第三栏：背景音、KU100 临场感、听歌、人声处理、输出。
-    fn params_right(ui: &mut egui::Ui, p: &mut Params) {
-        fit_sliders(ui);
-        Self::params_bg(ui, p);
+    /// 走位那一栏下面：KU100 临场感、听歌。
+    fn params_presence(ui: &mut egui::Ui, p: &mut Params) {
         egui::CollapsingHeader::new(RichText::new(t("KU100 临场感", "KU100 presence")).strong()).default_open(true).show(ui, |ui| {
             ui.checkbox(&mut p.room, t("真实房间（KU100 实测，远耳听到的是房间声而不是寂静）", "Real room (measured with a KU100: the far ear hears the room, not silence)"));
             ui.checkbox(&mut p.static_ambience, t("固定原声底噪", "Keep recorded ambience stationary"))
@@ -3437,8 +3437,13 @@ impl App {
                 row(ui, t("低切", "Low cut"), t("输入端高通的转折频率，这以下的低频被切掉。40 Hz 适合人声（去掉喷麦和低频噪声）；听歌调到 20 Hz 左右，保住最低的低音", "Corner of the input high-pass; lower frequencies are removed. 40 Hz suits voice (plosives, rumble); for music go down to about 20 Hz to keep the deepest bass"), egui::Slider::new(&mut p.lowcut_hz, 10.0..=120.0).suffix(" Hz").fixed_decimals(0));
                 row(ui, t("房间声低切", "Room low cut"), t("房间声里这个频率以下的不要，低音只留干净的直达声（实测房间的反射在 300 Hz 以下会让低音忽强忽弱，音乐里很明显）。0 = 关闭。打开「真实房间」后才起作用", "Removes the room sound below this frequency so the bass is direct sound only (below 300 Hz the measured room's reflections make bass notes uneven, which is obvious on music). 0 = off. Needs Real room"), egui::Slider::new(&mut p.room_lowcut_hz, 0.0..=800.0).suffix(" Hz").fixed_decimals(0));
             });
-            ui.add(egui::Label::new(RichText::new(t("点上面的「听歌」一键设置。和原声一样响在下面「输出」里", "The Music style button sets these in one click. Match the original loudness is under Output below")).weak().small()).wrap());
+            ui.add(egui::Label::new(RichText::new(t("点风格里的「听歌」一键设置。和原声一样响在右边一栏的「输出」里", "The Music style button sets these in one click. Match the original loudness is under Output in the next column")).weak().small()).wrap());
         });
+    }
+
+    /// 右侧第三栏：人声处理、输出。
+    fn params_right(ui: &mut egui::Ui, p: &mut Params) {
+        fit_sliders(ui);
         egui::CollapsingHeader::new(RichText::new(t("人声处理", "Voice")).strong()).default_open(true).show(ui, |ui| {
             egui::Grid::new("g5").num_columns(2).min_col_width(COL).spacing([10.0, 6.0]).show(ui, |ui| {
                 row(ui, t("去齿音", "De-ess"), t("只在 s / sh / x 出现时压低 4.5 kHz 以上，最多压这么多", "Ducks >4.5 kHz only on sibilants, by at most this much"), egui::Slider::new(&mut p.deess_db, 0.0..=10.0).suffix(" dB").fixed_decimals(1));
@@ -3462,6 +3467,14 @@ impl App {
                 ui.end_row();
             });
         });
+    }
+
+    /// 右侧第四栏：自动生成的声音——呼吸音、自动掏耳、背景音（雨声）。
+    fn params_extra(ui: &mut egui::Ui, p: &mut Params) {
+        fit_sliders(ui);
+        Self::params_blow(ui, p);
+        Self::params_pick(ui, p);
+        Self::params_bg(ui, p);
     }
 
     /// 在控件修改参数的当帧提交，音频线程下一次回调直接使用最新快照。
@@ -3783,20 +3796,26 @@ impl eframe::App for App {
         let mix = self.mix_view();
         let layout = mix.then_some(self.s.mix_follow);
         egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("rightscroll").show(ui, |ui| {
+            egui::ScrollArea::both().id_salt("rightscroll").show(ui, |ui| {
                 let p = &mut self.s.params;
                 let mut style_lufs = None;
-                ui.columns(3, |c| {
-                    style_lufs = Self::params_left(&mut c[0], p);
-                    Self::params_middle(&mut c[1], p, layout);
-                    Self::params_right(&mut c[2], p);
-                    // 三栏之间画一条竖线，高度到最长的一栏为止
-                    let (top, bottom) = (c[0].max_rect().top(), c.iter().map(|u| u.min_rect().bottom()).fold(0.0, f32::max));
-                    let stroke = c[0].visuals().widgets.noninteractive.bg_stroke;
-                    for k in 1..c.len() {
-                        let x = (c[k - 1].max_rect().right() + c[k].max_rect().left()) / 2.0;
-                        c[k].painter().vline(x, top..=bottom, stroke);
-                    }
+                // 每栏至少 PARAM_COL_W 宽：窗口太窄时整片参数左右滚动，不让一栏的内容压到下一栏上
+                let w = ui.available_width().max(4.0 * PARAM_COL_W);
+                ui.allocate_ui(egui::vec2(w, ui.available_height()), |ui| {
+                    ui.set_width(w);
+                    ui.columns(4, |c| {
+                        style_lufs = Self::params_left(&mut c[0], p);
+                        Self::params_middle(&mut c[1], p, layout);
+                        Self::params_right(&mut c[2], p);
+                        Self::params_extra(&mut c[3], p);
+                        // 四栏之间画一条竖线，高度到最长的一栏为止
+                        let (top, bottom) = (c[0].max_rect().top(), c.iter().map(|u| u.min_rect().bottom()).fold(0.0, f32::max));
+                        let stroke = c[0].visuals().widgets.noninteractive.bg_stroke;
+                        for k in 1..c.len() {
+                            let x = (c[k - 1].max_rect().right() + c[k].max_rect().left()) / 2.0;
+                            c[k].painter().vline(x, top..=bottom, stroke);
+                        }
+                    });
                 });
                 if let Some((l, music)) = style_lufs {
                     if let Some(l) = l {
@@ -4022,11 +4041,12 @@ mod tests {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2000.0, 3000.0))),
                     ..Default::default()
                 }, |ui| {
-                    ui.columns(3, |columns| {
+                    ui.columns(4, |columns| {
                         let layout = [None, Some(false), Some(true)][k % 3];
                         App::params_left(&mut columns[0], &mut params);
                         App::params_middle(&mut columns[1], &mut params, layout);
                         App::params_right(&mut columns[2], &mut params);
+                        App::params_extra(&mut columns[3], &mut params);
                     });
                 });
                 assert_eq!(params, expected, "drawing controls changed a manually entered value");
