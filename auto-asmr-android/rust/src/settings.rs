@@ -321,6 +321,7 @@ pub fn action(p: &mut Params, name: &str) -> Result<(), String> {
         "reset" => Params::default(),
         "bg_rain_night" => p.clone().bg_rain_night(),
         "bg_off" => Params { bg_level: 0.0, ..p.clone() },
+        "blow_hot" => p.clone().blow_hot(),
         "blow_soft" => p.clone().blow_soft(),
         "blow_pillow" => p.clone().blow_pillow(),
         "blow_pant" => p.clone().blow_pant(),
@@ -498,7 +499,7 @@ mod tests {
         action(&mut p, "bg_off").unwrap();
         assert_eq!(p.bg_level, 0.0);
         // 呼吸音的三个预设和关：同桌面版的同名方法，只动呼吸音那一组
-        for (name, want) in [("blow_pillow", before.clone().blow_pillow()), ("blow_pant", before.clone().blow_pant()), ("blow_ear", before.clone().blow_ear()), ("blow_soft", before.clone().blow_soft())] {
+        for (name, want) in [("blow_pillow", before.clone().blow_pillow()), ("blow_pant", before.clone().blow_pant()), ("blow_ear", before.clone().blow_ear()), ("blow_soft", before.clone().blow_soft()), ("blow_hot", before.clone().blow_hot())] {
             let mut q = before.clone();
             action(&mut q, name).unwrap();
             assert_eq!(q, want, "{name}");

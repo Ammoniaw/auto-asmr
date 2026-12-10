@@ -183,7 +183,7 @@ pub extern "C" fn asmr_set_style(style: c_int) -> c_int {
 }
 
 /// 按钮：`style_ear` / `style_ku100` / `style_earclean` / `style_breath` / `style_music` / `reset` / `bg_rain_night` / `bg_off` /
-/// `blow_soft` / `blow_pillow` / `blow_pant` / `blow_ear` / `blow_off` / `pick_swab` / `pick_scoop` / `pick_finger` / `pick_puff` / `pick_off`。返回 0 = 成功。
+/// `blow_hot` / `blow_soft` / `blow_pillow` / `blow_pant` / `blow_ear` / `blow_off` / `pick_swab` / `pick_scoop` / `pick_finger` / `pick_puff` / `pick_off`。返回 0 = 成功。
 ///
 /// # Safety
 /// `name` 是 NUL 结尾的 UTF-8 字符串。

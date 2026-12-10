@@ -554,6 +554,7 @@ impl App {
                     "pant" => q.blow_pant(),
                     "ear" => q.blow_ear(),
                     "soft" => q.blow_soft(),
+                    "hot" => q.blow_hot(),
                     _ => q.blow_pillow(),
                 };
             }
@@ -3399,10 +3400,11 @@ impl App {
         egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(if on { "blow_on" } else { "blow_off" }).default_open(on).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(t("音色", "Timbre")).on_hover_text(t(
-                    "一个人、一种呼吸的方式：气声的频谱、一轮里各段的长短、气流的强弱。轻柔 / 枕边 / 喘息 / 吹气各按一段实录标定；鼻息按文献推算；低沉是把枕边的共振降到男声的位置",
-                    "One person, one way of breathing: the spectrum of the breath noise, the timing within a breath, and how hard the air hits. Soft / Pillow / Panting / Blowing are each calibrated on a recording; Nose is derived from the literature; Deep is Pillow with its resonances lowered to a male voice",
+                    "一个人、一种呼吸的方式：气声的频谱、一轮里各段的长短、气流的强弱。热气 / 轻柔 / 枕边 / 喘息 / 吹气各按一段实录标定；鼻息按文献推算；低沉是把枕边的共振降到男声的位置",
+                    "One person, one way of breathing: the spectrum of the breath noise, the timing within a breath, and how hard the air hits. Hot breath / Soft / Pillow / Panting / Blowing are each calibrated on a recording; Nose is derived from the literature; Deep is Pillow with its resonances lowered to a male voice",
                 ));
                 for (v, tip_zh, tip_en) in [
+                    (BlowTimbre::Hot, "对着耳朵「哈——」一口热气：吸气明亮，呼气的气流又强又宽，听得见「呼——」的那一段，不只是闷闷的低频", "A hot breath right into the ear: bright inhales, and exhales whose airflow is strong and wide enough to be heard as a whoosh, not just a low thump"),
                     (BlowTimbre::Soft, "纯粹的呼吸，没有吹气：气声为主（呼气比吸气响一点），气流很轻，每一口的长短差得多", "Pure breathing, no blowing: mostly breath noise (exhales a little louder than inhales), very light airflow, breaths of very different lengths"),
                     (BlowTimbre::Pillow, "慢而暗的枕边呼吸（女声）：吸气的共振峰在 1 kHz，2 kHz 以上很暗", "Slow, dark pillow breathing (female): inhale resonance at 1 kHz, very dark above 2 kHz"),
                     (BlowTimbre::Pant, "快而亮：吸气短而响（1.1 和 1.8 kHz），紧接着呼气，呼气几乎全是打在耳朵上的气流", "Fast and bright: short loud inhales (1.1 and 1.8 kHz), each followed at once by an exhale that is almost all airflow on the ear"),
@@ -3415,6 +3417,7 @@ impl App {
             });
             ui.horizontal(|ui| {
                 let preset: Option<fn(Params) -> Params> = match p.blow_timbre {
+                    BlowTimbre::Hot => Some(Params::blow_hot),
                     BlowTimbre::Soft => Some(Params::blow_soft),
                     BlowTimbre::Pillow => Some(Params::blow_pillow),
                     BlowTimbre::Pant => Some(Params::blow_pant),

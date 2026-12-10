@@ -255,7 +255,7 @@ pub extern "C" fn asmr_doc_ui() -> i32 {
 /// - `dry`：true = 监听原声，false = 输出效果
 /// - `style`：0 = 贴耳加强，1 = KU100 实录，2 = 掏耳，3 = 呼吸音，4 = 听歌（同桌面版的风格按钮，只改风格相关的参数）
 /// - `bg_preset`：`"rain_night"` = 雨夜，`"off"` = 关掉背景音
-/// - `blow_preset`：`"soft"` = 轻柔呼吸，`"pillow"` = 枕边呼吸，`"pant"` = 急促喘息，`"ear"` = 耳边吹气，`"off"` = 关掉呼吸音
+/// - `blow_preset`：`"hot"` = 耳边哈气，`"soft"` = 轻柔呼吸，`"pillow"` = 枕边呼吸，`"pant"` = 急促喘息，`"ear"` = 耳边吹气，`"off"` = 关掉呼吸音
 /// - `pick_preset`：`"swab"` = 棉签掏耳，`"scoop"` = 挖耳勺，`"finger"` = 手指揉耳，`"puff"` = 绒毛棒，`"off"` = 关掉自动掏耳
 /// - `ear_cm`、`manual_cm`、`moves_per_min`、`denoise`：界面上的换算值（见 `asmr_doc_ui`）
 /// - `mode`：换左右移动的方式，「响度随位置变化」跟着换成这个方式的默认值（同桌面版）
@@ -308,12 +308,13 @@ fn set_field(doc: &mut Saved, key: &str, v: serde_json::Value) -> Result<(), Str
             _ => return Err("bg_preset 只能是 \"rain_night\" 或 \"off\"".into()),
         },
         "blow_preset" => match v.as_str() {
+            Some("hot") => *p = p.clone().blow_hot(),
             Some("soft") => *p = p.clone().blow_soft(),
             Some("pillow") => *p = p.clone().blow_pillow(),
             Some("pant") => *p = p.clone().blow_pant(),
             Some("ear") => *p = p.clone().blow_ear(),
             Some("off") => p.blow_level = 0.0,
-            _ => return Err("blow_preset 只能是 \"soft\"、\"pillow\"、\"pant\"、\"ear\" 或 \"off\"".into()),
+            _ => return Err("blow_preset 只能是 \"hot\"、\"soft\"、\"pillow\"、\"pant\"、\"ear\" 或 \"off\"".into()),
         },
         "pick_preset" => match v.as_str() {
             Some("swab") => *p = p.clone().pick_swab(),
@@ -744,7 +745,7 @@ mod tests {
         assert!(ui()["derived"]["bg_db"].is_null());
         // 呼吸音的预设和音色：同桌面版的同名方法
         assert!(ui()["derived"]["blow_db"].is_null());
-        for (name, timbre, rate) in [("pillow", "Pillow", 8.0), ("pant", "Pant", 20.0), ("ear", "Blow", 18.0), ("soft", "Soft", 9.0)] {
+        for (name, timbre, rate) in [("pillow", "Pillow", 8.0), ("pant", "Pant", 20.0), ("ear", "Blow", 18.0), ("soft", "Soft", 9.0), ("hot", "Hot", 20.0)] {
             assert_eq!(set("blow_preset", &format!("\"{name}\"")), 0);
             let u = ui();
             assert_eq!(u["derived"]["blow_db"], -20.0);

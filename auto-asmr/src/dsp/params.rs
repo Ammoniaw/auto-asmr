@@ -58,10 +58,12 @@ pub enum BlowTimbre {
     Deep,
     /// 轻柔：纯粹的呼吸，没有吹气——气声为主，气流很轻，每一口的长短差得多（按一段贴耳的纯呼吸音标定）。
     Soft,
+    /// 热气：对着耳朵“哈——”，气流又强又宽（听得见“呼——”的热气），吸气明亮（按一段贴耳的热气吐息录音标定）。
+    Hot,
 }
 
 impl BlowTimbre {
-    pub const ALL: [BlowTimbre; 6] = [BlowTimbre::Pillow, BlowTimbre::Pant, BlowTimbre::Blow, BlowTimbre::Nose, BlowTimbre::Deep, BlowTimbre::Soft];
+    pub const ALL: [BlowTimbre; 7] = [BlowTimbre::Pillow, BlowTimbre::Pant, BlowTimbre::Blow, BlowTimbre::Nose, BlowTimbre::Deep, BlowTimbre::Soft, BlowTimbre::Hot];
 
     /// 在 [`BlowTimbre::ALL`] 里的序号。
     pub fn index(self) -> usize {
@@ -698,6 +700,15 @@ impl Params {
         p
     }
 
+    /// "耳边哈气"：照一段贴耳的热气吐息录音——每分钟 20 次，吸一口，然后对着耳朵"哈——"一口热气：气流又强又宽，
+    /// 听得见"呼——"的那一段；每一口的长短差得多，时不时停一下。只改呼吸音这几项。
+    pub fn blow_hot(self) -> Self {
+        let mut p = self.blow_pillow();
+        p.blow_timbre = BlowTimbre::Hot;
+        p.blow_rate = 20.0;
+        p
+    }
+
     /// 呼吸音的气声比人声的目标响度低多少 dB（音量 1 → −40 dB，100 → 0 dB）；音量为 0（关闭）时 None。
     pub fn blow_db(&self) -> Option<f32> {
         (self.blow_level > 0.0).then(|| -40.0 + 0.4 * self.blow_level.min(100.0))
@@ -953,7 +964,7 @@ mod tests {
         // 默认关着
         assert!(d.blow_level == 0.0 && d.blow_db().is_none());
         let mine = Params { denoise: true, bg_level: 55.0, ear_dist: 0.12, seed: 9, ..d.clone().style_ku100() };
-        for (q, timbre, rate) in [(mine.clone().blow_pillow(), BlowTimbre::Pillow, 8.0), (mine.clone().blow_pant(), BlowTimbre::Pant, 20.0), (mine.clone().blow_ear(), BlowTimbre::Blow, 18.0), (mine.clone().blow_soft(), BlowTimbre::Soft, 9.0)] {
+        for (q, timbre, rate) in [(mine.clone().blow_pillow(), BlowTimbre::Pillow, 8.0), (mine.clone().blow_pant(), BlowTimbre::Pant, 20.0), (mine.clone().blow_ear(), BlowTimbre::Blow, 18.0), (mine.clone().blow_soft(), BlowTimbre::Soft, 9.0), (mine.clone().blow_hot(), BlowTimbre::Hot, 20.0)] {
             assert!(q.blow_db() == Some(-20.0) && q.blow_timbre == timbre && q.blow_rate == rate);
             assert!(!q.blow_same(&mine));
             // 别的都没动
@@ -978,6 +989,7 @@ mod tests {
         assert_eq!(d.clone().blow_ear().blow_pillow(), d.clone().blow_pillow());
         assert_eq!(d.clone().blow_pillow().blow_pant().blow_ear(), d.clone().blow_ear());
         assert_eq!(d.clone().blow_ear().blow_soft(), d.clone().blow_soft());
+        assert_eq!(d.clone().blow_soft().blow_hot(), d.clone().blow_hot());
         // 风格不管呼吸音：换风格不动它，开着呼吸音也照样认得出当前的风格
         let b = Params { blow_air: 40.0, blow_side: -50.0, ..d.clone().blow_pant() };
         for name in Params::STYLES {
@@ -990,7 +1002,7 @@ mod tests {
         assert!(p.blow_level == 0.0 && p.blow_timbre == BlowTimbre::Pillow && p.blow_rate == 8.0 && p.blow_air == 75.0);
         let e = d.clone().blow_ear();
         assert_eq!(ron::from_str::<Params>(&ron::to_string(&e).unwrap()).unwrap(), e);
-        assert_eq!(BlowTimbre::ALL.map(|t| t.index()), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(BlowTimbre::ALL.map(|t| t.index()), [0, 1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

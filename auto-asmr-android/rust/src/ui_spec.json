@@ -1011,6 +1011,13 @@
    },
    "actions": [
     {
+     "action": "blow_hot",
+     "label": "耳边哈气",
+     "label_en": "Hot breath",
+     "tip": "照一段贴耳的热气吐息录音：每分钟 20 次，吸一口，然后对着耳朵「哈——」一口热气——气流又强又宽，听得见「呼——」的那一段；每一口的长短差得多，时不时停一下。贴着一只耳朵（离耳 2 cm），平均一分钟换一次边；气声比人声低 20 dB。只改呼吸音这几项",
+     "tip_en": "After a recording of hot breath right at the ear: 20 breaths a minute, an inhale, then a hot \"haaa\" into your ear — airflow strong and wide enough to be heard as a whoosh; breaths vary a lot in length, with a pause now and then. Right at one ear (2 cm away), changing sides about once a minute; 20 dB below the voice. Only changes the breathing settings"
+    },
+    {
      "action": "blow_soft",
      "label": "轻柔呼吸",
      "label_en": "Soft breathing",
@@ -1060,9 +1067,14 @@
      "style": "chips",
      "label": "音色",
      "label_en": "Timbre",
-     "tip": "一个人、一种呼吸的方式：气声的频谱、一轮里各段的长短、气流的强弱。轻柔 / 枕边 / 喘息 / 吹气各按一段实录标定；鼻息按文献推算；低沉是把枕边的共振降到男声的位置",
-     "tip_en": "One person, one way of breathing: the spectrum of the breath noise, the timing within a breath, and how hard the air hits. Soft / Pillow / Panting / Blowing are each calibrated on a recording; Nose is derived from the literature; Deep is Pillow with its resonances lowered to a male voice",
+     "tip": "一个人、一种呼吸的方式：气声的频谱、一轮里各段的长短、气流的强弱。热气 / 轻柔 / 枕边 / 喘息 / 吹气各按一段实录标定；鼻息按文献推算；低沉是把枕边的共振降到男声的位置",
+     "tip_en": "One person, one way of breathing: the spectrum of the breath noise, the timing within a breath, and how hard the air hits. Hot breath / Soft / Pillow / Panting / Blowing are each calibrated on a recording; Nose is derived from the literature; Deep is Pillow with its resonances lowered to a male voice",
      "options": [
+      {
+       "value": "Hot",
+       "label": "热气",
+       "label_en": "Hot breath"
+      },
       {
        "value": "Soft",
        "label": "轻柔",

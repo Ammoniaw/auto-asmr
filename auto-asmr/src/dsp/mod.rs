@@ -5,6 +5,7 @@ pub mod align;
 pub mod ambience;
 pub mod balance;
 pub mod breath;
+pub mod breath_tpl;
 pub mod analysis;
 pub mod direct;
 pub mod dynamics;
