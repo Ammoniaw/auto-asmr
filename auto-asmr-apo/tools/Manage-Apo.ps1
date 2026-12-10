@@ -11,6 +11,8 @@ param(
     [string] $DllPath,
     [string] $ConfigBase64,
     [string] $ControllerSid,
+    [uint32] $ControllerPid,
+    [uint64] $ControllerCreation,
     [switch] $Json
 )
 
@@ -24,7 +26,7 @@ $clsid = if ($Target -eq 'Capture') { '{6CBE7348-2056-4C30-9130-C2A382F9E8A1}' }
 else { '{6CBE7348-2056-4C30-9130-C2A382F9E8A2}' }
 $friendlyName = "auto-asmr $Target MFX"
 $settingsPath = 'SOFTWARE\auto-asmr\APO'
-$renderLivePath = "$settingsPath\RenderLive"
+$livePath = "$settingsPath\${Target}Live"
 $bindingPath = "$settingsPath\$Target"
 $configName = $Target + 'Config'
 $comPath = "SOFTWARE\Classes\CLSID\$clsid"
@@ -136,6 +138,34 @@ namespace AutoAsmr {
     }
 
     public static class ApoEndpoints {
+        [DllImport("kernel32.dll")]
+        static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
+
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+
+        [DllImport("kernel32.dll")]
+        static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+        [DllImport("kernel32.dll")]
+        static extern bool GetProcessTimes(IntPtr process, out ulong creation,
+            out ulong exit, out ulong kernel, out ulong user);
+
+        [DllImport("kernel32.dll")]
+        public static extern ulong GetTickCount64();
+
+        public static bool IsControllerRunning(uint processId, ulong expectedCreation) {
+            if (processId == 0 || expectedCreation == 0) return false;
+            IntPtr process = OpenProcess(0x00101000, false, processId);
+            if (process == IntPtr.Zero) return false;
+            try {
+                ulong creation, exit, kernel, user;
+                return WaitForSingleObject(process, 0) == 258 &&
+                    GetProcessTimes(process, out creation, out exit, out kernel, out user) &&
+                    creation == expectedCreation;
+            } finally { CloseHandle(process); }
+        }
+
         public static string GetDefaultId(bool capture, int role) {
             IDeviceEnumerator enumerator = (IDeviceEnumerator)new DeviceEnumerator();
             try {
@@ -353,6 +383,13 @@ function Set-Config([string] $Config) {
     finally { $key.Dispose() }
 }
 
+function Assert-Controller {
+    Initialize-AudioInterop
+    if (-not [AutoAsmr.ApoEndpoints]::IsControllerRunning($ControllerPid, $ControllerCreation)) {
+        Stop-Action 9 'Supply the PID and creation FILETIME of a running auto-asmr controller with -ControllerPid and -ControllerCreation.'
+    }
+}
+
 function Set-RenderChild([string] $Child) {
     $key = $registry.OpenSubKey($settingsPath, $true)
     try {
@@ -361,21 +398,69 @@ function Set-RenderChild([string] $Child) {
     } finally { $key.Dispose() }
 }
 
-function Set-RenderLive([string] $Config) {
+function Set-Live([string] $Config) {
+    Assert-Controller
     $sid = if ($ControllerSid) { [Security.Principal.SecurityIdentifier]::new($ControllerSid) }
     else { [Security.Principal.WindowsIdentity]::GetCurrent().User }
+    $previousSid = Get-RegistryValue $bindingPath 'ControllerSid'
     # Keep the writable key separate from device binding, COM registration and the installed DLL.
-    $key = $registry.CreateSubKey($renderLivePath)
+    $key = $registry.CreateSubKey($livePath)
     try {
         $acl = $key.GetAccessControl()
+        if ($previousSid -and $previousSid -ne $sid.Value) {
+            $previousIdentity = [Security.Principal.SecurityIdentifier]::new($previousSid)
+            $acl.RemoveAccessRuleAll([Security.AccessControl.RegistryAccessRule]::new($previousIdentity, 'SetValue', 'Allow'))
+        }
         $rule = [Security.AccessControl.RegistryAccessRule]::new($sid, 'SetValue', 'Allow')
         $acl.SetAccessRule($rule)
         $key.SetAccessControl($acl)
         $key.SetValue('Config', $Config, 'String')
+        Set-ControllerHeartbeat $key
     } finally { $key.Dispose() }
     $binding = $registry.OpenSubKey($bindingPath, $true)
     try { $binding.SetValue('ControllerSid', $sid.Value, 'String') }
     finally { $binding.Dispose() }
+}
+
+function Set-ControllerHeartbeat([Microsoft.Win32.RegistryKey] $Key) {
+    Assert-Controller
+    $tick = [AutoAsmr.ApoEndpoints]::GetTickCount64()
+    $identity = [string]::Format([Globalization.CultureInfo]::InvariantCulture,
+        '{0}:{1}:{2}', $ControllerPid, $ControllerCreation, $tick)
+    $Key.SetValue('Controller', $identity, 'String')
+}
+
+function Refresh-ControllerHeartbeat {
+    $key = $registry.OpenSubKey($livePath, $true)
+    try { Set-ControllerHeartbeat $key }
+    finally { $key.Dispose() }
+}
+
+function Get-ControllerStatus {
+    $active = $false
+    $writable = $false
+    $identity = Get-RegistryValue $livePath 'Controller'
+    if ($identity -is [string] -and $identity -match '^(\d{1,10}):(\d{1,20}):(\d{1,20})$') {
+        [uint32] $controllerPidValue = 0
+        [uint64] $controllerCreationValue = 0
+        [uint64] $heartbeat = 0
+        if ([uint32]::TryParse($Matches[1], [ref] $controllerPidValue) -and
+            [uint64]::TryParse($Matches[2], [ref] $controllerCreationValue) -and
+            [uint64]::TryParse($Matches[3], [ref] $heartbeat)) {
+            Initialize-AudioInterop
+            $now = [AutoAsmr.ApoEndpoints]::GetTickCount64()
+            $active = $heartbeat -le $now -and ($now - $heartbeat) -le 2000 -and
+                [AutoAsmr.ApoEndpoints]::IsControllerRunning($controllerPidValue, $controllerCreationValue)
+        }
+    }
+    # Earlier RenderLive keys contained Config alone and must be upgraded first.
+    if ($identity -is [string] -and ($identity -eq '' -or $identity -match '^(\d{1,10}):(\d{1,20}):(\d{1,20})$')) {
+        try {
+            $key = $registry.OpenSubKey($livePath, 'Default', 'SetValue')
+            if ($key) { $key.Dispose(); $writable = $true }
+        } catch [System.UnauthorizedAccessException], [System.Security.SecurityException] {}
+    }
+    return [pscustomobject] @{ Active = $active; Writable = $writable }
 }
 
 function Register-Apo {
@@ -425,6 +510,7 @@ function Get-Status($Endpoint) {
     elseif ($currentSlot.Effects -contains $clsid -or (Test-RegistryKey $comPath) -or
         (Test-RegistryKey $registrationPath) -or (Test-Path -LiteralPath $installedDll)) { 'ExistingRegistration' }
     $registered = Test-RegistryKey $bindingPath
+    $controller = if ($registered) { Get-ControllerStatus }
     $enabled = $bound.Active -and -not $boundSlot.Disabled -and
         $effectBound -and
         $path -eq $installedDll -and (Test-Path -LiteralPath $installedDll -PathType Leaf) -and
@@ -447,6 +533,8 @@ function Get-Status($Endpoint) {
         BoundEndpointId = $(if ($boundId) { [string] $boundId } else { $null })
         BoundEndpointName = $(if ($bound.Name) { [string] $bound.Name } else { $null })
         Registered = $registered
+        ControllerActive = $controller.Active
+        ControllerWritable = $controller.Writable
         Enabled = [bool] $enabled
         Path = $(if ($path) { [string] $path } else { $null })
         State = $state
@@ -543,8 +631,8 @@ function Remove-Binding([switch] $KeepBinary) {
     finally { $key.Dispose() }
     if ($Target -eq 'Render') {
         Set-RenderChild $null
-        $registry.DeleteSubKeyTree($renderLivePath, $false)
     }
+    $registry.DeleteSubKeyTree($livePath, $false)
     # The binding marker lets Remove retry if audiodg still has the DLL loaded.
     if (-not $KeepBinary) { Complete-Removal }
 }
@@ -622,8 +710,8 @@ function Install-Binding($Endpoint, [switch] $Playback) {
         Set-Config $config
         if ($Playback) {
             Set-RenderChild $native.Original
-            Set-RenderLive $config
         }
+        Set-Live $config
         Register-Apo
         $freshEndpoint = Get-Endpoint $Endpoint.Id $Endpoint.Role
         $fresh = Get-EffectSlot $freshEndpoint
@@ -705,7 +793,8 @@ function Stop-Playback {
     }
     try { Complete-Removal }
     catch {
-        if ($_.Exception.GetBaseException() -isnot [IO.IOException]) { throw }
+        $baseError = $_.Exception.GetBaseException()
+        if ($baseError -isnot [IO.IOException] -and $baseError -isnot [UnauthorizedAccessException]) { throw }
         Restart-AudioService
         Complete-Removal
     }
@@ -723,26 +812,28 @@ function Start-Playback($Endpoint) {
     else { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
     if ($installedSlot -and $boundId -eq $Endpoint.Id -and
         $sid -eq (Get-RegistryValue $bindingPath 'ControllerSid') -and
-        (Test-RegistryKey $renderLivePath) -and
+        (Test-RegistryKey $livePath) -and
         (Test-Path -LiteralPath $installedDll -PathType Leaf) -and
-        (Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $installedDll).Hash -and
-        (Get-RuntimeEffect $Endpoint.Id).Effect -eq $true) {
+        (Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $installedDll).Hash) {
         Set-Config $config
-        Set-RenderLive $config
-        return
+        Set-Live $config
+    } else {
+        if (Test-RegistryKey $bindingPath) { Stop-Playback }
+        Install-Binding $Endpoint -Playback
     }
-    if (Test-RegistryKey $bindingPath) { Stop-Playback }
-    Install-Binding $Endpoint -Playback
     try {
+        Refresh-ControllerHeartbeat
         $runtime = Get-RuntimeEffect $Endpoint.Id
         if ($runtime.Effect -ne $true) {
             Restart-AudioService
+            Refresh-ControllerHeartbeat
             $runtime = Get-RuntimeEffect $Endpoint.Id
         }
         if ($runtime.Effect -ne $true) {
             if ($runtime.Error) { Stop-Action 8 "Windows could not verify the playback effect. $($runtime.Error)" }
             Stop-Action 8 'Windows did not report the playback effect after restarting Windows Audio.'
         }
+        Refresh-ControllerHeartbeat
     } catch {
         try { Stop-Playback }
         catch { Write-Warning "Rollback is incomplete. Run Stop to retry. $($_.Exception.Message)" }
@@ -773,6 +864,7 @@ try {
     if ($Action -in @('Start', 'Stop') -and $Target -ne 'Render') {
         Stop-Action 3 'Start and Stop are for the Windows playback effect.'
     }
+    if ($Action -in @('Start', 'Install', 'Update')) { Assert-Controller }
     $default = if ($Action -notin @('Remove', 'Stop') -and (-not $EndpointId -or $ExpectedEndpointId)) {
         Get-DefaultEndpoint
     }
@@ -793,7 +885,24 @@ try {
             if ($ExpectedEndpointId -and $ExpectedEndpointId -ne $boundId) {
                 Stop-Action 4 'The installed audio endpoint changed. Read status and retry.'
             }
-            Set-Config (Get-Config)
+            if ($Target -eq 'Capture' -and (Test-Path -LiteralPath $DllPath -PathType Leaf) -and
+                (Get-FileHash -LiteralPath $DllPath).Hash -ne (Get-FileHash -LiteralPath $installedDll).Hash) {
+                $boundEndpoint = Get-Endpoint $boundId 'Installed'
+                [void] (Get-SourceDll)
+                Remove-Binding -KeepBinary
+                try { Complete-Removal }
+                catch {
+                    $baseError = $_.Exception.GetBaseException()
+                    if ($baseError -isnot [IO.IOException] -and $baseError -isnot [UnauthorizedAccessException]) { throw }
+                    Restart-AudioService
+                    Complete-Removal
+                }
+                Install-Binding $boundEndpoint
+                break
+            }
+            $config = Get-Config
+            Set-Config $config
+            Set-Live $config
         }
         'Remove' { Remove-Binding }
     }
@@ -802,7 +911,7 @@ try {
         catch { Write-Verbose "Could not read current default audio endpoint. $($_.Exception.Message)" }
     }
     $status = Get-Status $endpoint
-    if ($Target -eq 'Render' -and $Action -in @('Probe', 'Start') -and $status.Registered -and
+    if ($Action -in @('Status', 'Probe', 'Start') -and $status.Registered -and
         (Test-Path -LiteralPath $DllPath -PathType Leaf) -and
         (Test-Path -LiteralPath $installedDll -PathType Leaf)) {
         try {
@@ -817,7 +926,9 @@ try {
             $status.BoundEndpointId
         } else { $status.EndpointId }
         if ($probeId) {
+            if ($Action -eq 'Start') { Refresh-ControllerHeartbeat }
             $runtime = Get-RuntimeEffect $probeId
+            if ($Action -eq 'Start') { Refresh-ControllerHeartbeat }
             $status.RuntimeEndpointId = $probeId
             $status.RuntimeError = $runtime.Error
             $status.RuntimeEffect = $runtime.Effect

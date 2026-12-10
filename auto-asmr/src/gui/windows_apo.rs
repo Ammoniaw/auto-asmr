@@ -32,7 +32,7 @@ const READ_STATUS: &str = r#"
         $status.State, $status.EndpointId, $status.EndpointName,
         $status.BoundEndpointId, $status.BoundEndpointName, $status.Registered,
         $status.Role, $status.ConflictReason, $status.RuntimeEffect, $status.RuntimeError,
-        $status.InstalledDllMatches
+        $status.InstalledDllMatches, $status.ControllerActive, $status.ControllerWritable
     )
     [Console]::Write([string]::Join([char]0, $fields))
 "#;
@@ -45,8 +45,9 @@ const RUN_ELEVATED: &str = r#"
     $scriptPath = '{0}{1}{0}' -f [char]34, $env:AUTO_ASMR_APO_TOOL
     $arguments = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
         '-File', $scriptPath, '-Action', $env:AUTO_ASMR_APO_ACTION, '-Target', $env:AUTO_ASMR_APO_TARGET)
-    if ($env:AUTO_ASMR_APO_ACTION -eq 'Start') {
+    if ($env:AUTO_ASMR_APO_ACTION -in @('Start', 'Install', 'Update')) {
         $arguments += @('-ControllerSid', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+        $arguments += @('-ControllerPid', $env:AUTO_ASMR_APO_PID, '-ControllerCreation', $env:AUTO_ASMR_APO_CREATION)
     }
     if ($env:AUTO_ASMR_APO_DLL) {
         $arguments += @('-DllPath', ('{0}{1}{0}' -f [char]34, $env:AUTO_ASMR_APO_DLL))
@@ -122,6 +123,7 @@ struct Change {
     target: Target,
     expected_endpoint: Option<String>,
     config: Option<String>,
+    local: bool,
 }
 
 struct Status {
@@ -136,13 +138,15 @@ struct Status {
     runtime_effect: Option<bool>,
     runtime_error: String,
     installed_dll_matches: Option<bool>,
+    controller_active: Option<bool>,
+    controller_writable: bool,
 }
 
 impl Status {
     fn parse(stdout: Vec<u8>) -> Result<Self, String> {
         let data = String::from_utf8(stdout).map_err(|e| e.to_string())?;
         let fields: Vec<_> = data.split('\0').collect();
-        let [state, endpoint_id, name, bound_id, bound_name, registered, role, conflict_reason, runtime_effect, runtime_error, installed_dll_matches] =
+        let [state, endpoint_id, name, bound_id, bound_name, registered, role, conflict_reason, runtime_effect, runtime_error, installed_dll_matches, controller_active, controller_writable] =
             fields.as_slice()
         else {
             return Err(t("无法读取 APO 状态", "Could not parse APO status").into());
@@ -159,11 +163,17 @@ impl Status {
             runtime_effect: parse_status_bool(runtime_effect),
             runtime_error: (*runtime_error).into(),
             installed_dll_matches: parse_status_bool(installed_dll_matches),
+            controller_active: parse_status_bool(controller_active),
+            controller_writable: parse_status_bool(controller_writable) == Some(true),
         })
     }
 
     fn label(&self) -> &str {
         match self.state.as_str() {
+            "Ready" if self.controller_active == Some(false) => t(
+                "设备效果已安装，等待启用",
+                "Effect installed. Ready to enable.",
+            ),
             "Ready" => t("已注册到设备", "Registered on this device"),
             "NotInstalled" => t("未安装", "Not installed"),
             "DefaultChanged" => t(
@@ -186,6 +196,14 @@ impl Status {
             ),
             _ => &self.state,
         }
+    }
+
+    fn can_enable_locally(&self) -> bool {
+        self.state == "Ready"
+            && self.controller_writable
+            && self.installed_dll_matches != Some(false)
+            && !self.endpoint_id.is_empty()
+            && self.endpoint_id.eq_ignore_ascii_case(&self.bound_id)
     }
 
     fn conflict_label(&self) -> &str {
@@ -322,7 +340,9 @@ impl Controls {
             .as_ref()
             .and_then(|report| report.statuses.as_ref().ok())
             .and_then(|statuses| statuses[1].as_ref().ok())
-            .is_some_and(|status| status.runtime_effect == Some(true))
+            .is_some_and(|status| {
+                status.runtime_effect == Some(true) && status.controller_active != Some(false)
+            })
     }
 
     pub(super) fn listen_pose(
@@ -363,6 +383,7 @@ impl Controls {
             return self.checking_status();
         };
         status.registered
+            && (!status.controller_writable || status.controller_active != Some(false))
             && selected_input.is_none_or(|id| {
                 id.strip_prefix("wasapi:")
                     .is_some_and(|id| id.eq_ignore_ascii_case(&status.bound_id))
@@ -497,7 +518,8 @@ impl Controls {
                                     "端点配置已移除。请重启 Windows 让卸载生效。",
                                     "Endpoint settings removed. Restart Windows to complete removal.",
                                 ),
-                                Action::Start | Action::Stop => unreachable!("render actions have their own controls"),
+                                Action::Stop => t("已停止处理麦克风", "Microphone processing stopped"),
+                                Action::Start => unreachable!("render uses its own start control"),
                             };
                             ui.label(format!("{} · {message}", target.label()));
                         }
@@ -533,9 +555,11 @@ impl Controls {
             .and_then(|status| status.as_ref().ok())
             .copied();
         // The registered endpoint may not have the effect in its current playback graph.
-        let active = ready.is_some_and(|status| status.runtime_effect == Some(true));
-        let update =
-            active && ready.is_some_and(|status| status.installed_dll_matches == Some(false));
+        let active = self.render_active();
+        let update = ready.is_some_and(|status| {
+            status.state == "Ready"
+                && (status.installed_dll_matches == Some(false) || !status.controller_writable)
+        });
         let busy = self.job.is_some();
         let mut clicked = false;
         ui.group(|ui| {
@@ -548,12 +572,16 @@ impl Controls {
                 } else {
                     t("启动", "Start")
                 };
+                let local = ready.is_some_and(|status| {
+                    if active && !update { status.controller_writable } else { status.can_enable_locally() }
+                });
                 clicked = ui
                     .add_enabled(!busy, egui::Button::new(label).min_size(egui::vec2(96.0, 30.0)))
-                    .on_hover_text(t(
-                        "需要管理员授权，Windows 音频服务可能短暂重启。",
-                        "Requires administrator approval and may briefly restart Windows Audio.",
-                    ))
+                    .on_hover_text(if local {
+                        t("使用当前设备上已安装的效果。", "Use the effect installed on this device.")
+                    } else {
+                        t("安装或更新需要管理员授权，Windows 音频服务可能短暂重启。", "Installing or updating requires administrator approval and may briefly restart Windows Audio.")
+                    })
                     .clicked();
                 if busy { ui.spinner(); }
                 if let Some(status) = ready.filter(|status| !status.name.is_empty()) {
@@ -567,10 +595,10 @@ impl Controls {
             match status {
                 Some(Ok(status)) => {
                     if update {
-                        ui.label(t("正在使用旧版播放 APO。", "An older playback APO is active."));
+                        ui.label(t("播放 APO 需要更新。", "The playback APO needs an update."));
                     } else if active {
                         ui.label(t("正在处理 Windows 播放", "Processing Windows playback"));
-                    } else if status.state == "Ready" {
+                    } else if status.state == "Ready" && status.controller_active != Some(false) {
                         ui.weak(t(
                             "已注册，等待 Windows 播放链路加载效果。",
                             "Registered. Waiting for the Windows playback graph to load the effect.",
@@ -609,6 +637,7 @@ impl Controls {
                     target: Target::Render,
                     expected_endpoint: None,
                     config: None,
+                    local: ready.is_some_and(|status| status.controller_writable),
                 })
             } else {
                 let expected_endpoint = ready
@@ -619,6 +648,7 @@ impl Controls {
                     target: Target::Render,
                     expected_endpoint,
                     config: Some(config),
+                    local: ready.is_some_and(Status::can_enable_locally),
                 })
             };
             match change {
@@ -672,14 +702,25 @@ fn status_row(
         {
             action = Some(Action::Install);
         }
+        let update_label = if status.controller_active == Some(false) {
+            t("启用麦克风效果", "Enable microphone effect")
+        } else {
+            t("应用当前参数", "Apply current settings")
+        };
         if ui
-            .add_enabled(
-                update,
-                egui::Button::new(t("应用当前参数", "Apply current settings")),
-            )
+            .add_enabled(update, egui::Button::new(update_label))
             .clicked()
         {
             action = Some(Action::Update);
+        }
+        if ui
+            .add_enabled(
+                !busy && status.controller_writable && status.controller_active == Some(true),
+                egui::Button::new(t("停止处理", "Stop processing")),
+            )
+            .clicked()
+        {
+            action = Some(Action::Stop);
         }
         if ui
             .add_enabled(
@@ -696,14 +737,16 @@ fn status_row(
             matches!(action, Action::Install | Action::Update).then(|| status.endpoint_id.clone());
         let config = match action {
             Action::Install | Action::Update => Some(effect_settings(saved, target)?),
-            Action::Remove => None,
-            Action::Start | Action::Stop => unreachable!("render actions have their own controls"),
+            Action::Remove | Action::Stop => None,
+            Action::Start => unreachable!("render uses its own start control"),
         };
         Ok(Change {
             action,
             target,
             expected_endpoint,
             config,
+            local: matches!(action, Action::Stop)
+                || (matches!(action, Action::Update) && status.can_enable_locally()),
         })
     })
 }
@@ -830,7 +873,7 @@ fn read_status(files: &ApoFiles, target: Target, probe: bool) -> Result<Status, 
             if probe { "Probe" } else { "Status" },
         )
         .env_remove("AUTO_ASMR_APO_DLL");
-    if probe && target == Target::Render {
+    if probe || target == Target::Capture {
         if let Ok(dll) = files.install_dll() {
             command.env("AUTO_ASMR_APO_DLL", dll);
         }
@@ -852,13 +895,53 @@ fn read_status(files: &ApoFiles, target: Target, probe: bool) -> Result<Status, 
 }
 
 fn apply_change(files: &ApoFiles, change: &Change) -> Result<(), String> {
+    if change.local {
+        let capture = change.target == Target::Capture;
+        if let Some(config) = &change.config {
+            let current = read_status(files, change.target, false)?;
+            if !current.can_enable_locally()
+                || change
+                    .expected_endpoint
+                    .as_ref()
+                    .is_some_and(|expected| !expected.eq_ignore_ascii_case(&current.endpoint_id))
+            {
+                return Err(t(
+                    "设备或 APO 配置已改变，请根据新状态重试。",
+                    "The device or its APO settings changed. Retry from the updated status.",
+                )
+                .into());
+            }
+            if capture {
+                auto_asmr::apo_live::publish_capture_config(config)?;
+            } else {
+                auto_asmr::apo_live::publish_render_config(config)?;
+            }
+        }
+        return auto_asmr::apo_live::set_controller_enabled(
+            capture,
+            !matches!(change.action, Action::Stop),
+        );
+    }
     let mut command = command(&files.script, change.target, RUN_ELEVATED);
     command.env("AUTO_ASMR_APO_ACTION", change.action.arg());
     command
         .env_remove("AUTO_ASMR_APO_CONFIG")
         .env_remove("AUTO_ASMR_APO_EXPECTED_ENDPOINT")
-        .env_remove("AUTO_ASMR_APO_DLL");
-    if matches!(change.action, Action::Install | Action::Start) {
+        .env_remove("AUTO_ASMR_APO_DLL")
+        .env_remove("AUTO_ASMR_APO_PID")
+        .env_remove("AUTO_ASMR_APO_CREATION");
+    if matches!(
+        change.action,
+        Action::Start | Action::Install | Action::Update
+    ) {
+        let (pid, creation) = auto_asmr::apo_live::current_controller()?;
+        command
+            .env("AUTO_ASMR_APO_PID", pid.to_string())
+            .env("AUTO_ASMR_APO_CREATION", creation.to_string());
+    }
+    if matches!(change.action, Action::Install | Action::Start)
+        || (change.target == Target::Capture && matches!(change.action, Action::Update))
+    {
         command.env("AUTO_ASMR_APO_DLL", files.install_dll()?);
     }
     if let Some(config) = &change.config {
@@ -876,6 +959,15 @@ fn apply_change(files: &ApoFiles, change: &Change) -> Result<(), String> {
     }
     let result = command.output().map_err(|e| e.to_string())?;
     if result.status.success() {
+        if matches!(
+            change.action,
+            Action::Start | Action::Install | Action::Update
+        ) {
+            return auto_asmr::apo_live::set_controller_enabled(
+                change.target == Target::Capture,
+                true,
+            );
+        }
         return Ok(());
     }
     let message = match result.status.code() {
@@ -906,6 +998,10 @@ fn apply_change(files: &ApoFiles, change: &Change) -> Result<(), String> {
         Some(8) => t(
             "Windows 未确认播放效果。请再次启动重试。",
             "Windows did not confirm the playback effect. Press Start to retry.",
+        ),
+        Some(9) => t(
+            "无法验证当前 auto-asmr 进程。请重新打开程序后重试。",
+            "Could not verify the auto-asmr process. Reopen the app and try again.",
         ),
         Some(1223) => t("已取消管理员授权", "Administrator approval was canceled"),
         _ => t(

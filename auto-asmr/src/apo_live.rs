@@ -5,6 +5,8 @@ use std::io;
 use std::ptr::{null, null_mut};
 
 mod pose;
+mod controller;
+pub use controller::{controller_is_running, current_controller, set_controller_enabled};
 pub use pose::{read_render_pose, RenderPose, RenderPoseWriter};
 
 const LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
@@ -49,6 +51,14 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 pub fn publish_render_config(text: &str) -> Result<(), String> {
+    publish_config_value(KEY, VALUE, text)
+}
+
+pub fn publish_capture_config(text: &str) -> Result<(), String> {
+    publish_config_value("SOFTWARE\\auto-asmr\\APO\\CaptureLive", VALUE, text)
+}
+
+fn publish_config_value(path: &str, name: &str, text: &str) -> Result<(), String> {
     let mut key = 0;
     let config = wide(text);
     let bytes = config.len() * 2;
@@ -57,8 +67,8 @@ pub fn publish_render_config(text: &str) -> Result<(), String> {
             "Windows APO configuration exceeds the limit or contains a NUL character".into(),
         );
     }
-    let path = wide(KEY);
-    let value = wide(VALUE);
+    let path = wide(path);
+    let value = wide(name);
     let error = unsafe { RegOpenKeyExW(LOCAL_MACHINE, path.as_ptr(), 0, SET_VALUE_64, &mut key) };
     if error != 0 {
         return Err(io::Error::from_raw_os_error(error).to_string());
@@ -83,8 +93,16 @@ pub fn publish_render_config(text: &str) -> Result<(), String> {
 }
 
 pub fn read_render_config() -> Option<String> {
-    let path = wide(KEY);
-    let value = wide(VALUE);
+    read_config_value(KEY, VALUE)
+}
+
+pub fn read_capture_config() -> Option<String> {
+    read_config_value("SOFTWARE\\auto-asmr\\APO\\CaptureLive", VALUE)
+}
+
+fn read_config_value(path: &str, name: &str) -> Option<String> {
+    let path = wide(path);
+    let value = wide(name);
     let mut bytes = 0;
     let error = unsafe {
         RegGetValueW(

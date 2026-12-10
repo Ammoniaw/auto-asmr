@@ -28,7 +28,9 @@ use windows::Win32::System::Registry::{
 use crate::processor::{Direction, Format, Processor};
 
 mod aggregation;
+mod controller;
 mod render_live;
+use controller::ControllerWatch;
 use render_live::LiveRender;
 
 const CAPTURE_CLSID: GUID = GUID::from_u128(0x6cbe7348_2056_4c30_9130_c2a382f9e8a1);
@@ -109,16 +111,7 @@ impl IClassFactory_Impl for Factory_Impl {
         if outer.as_ref().is_some() && interface != &IUnknown::IID {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
-        LIVE_OBJECTS.fetch_add(1, Ordering::Relaxed);
-        let apo: IAudioProcessingObject = Apo {
-            direction: self.direction,
-            busy: AtomicBool::new(false),
-            state: UnsafeCell::new(State::default()),
-            input_channels: AtomicU32::new(0),
-            latency: AtomicI64::new(0),
-            effect_active: AtomicBool::new(false),
-        }
-        .into();
+        let apo: IAudioProcessingObject = Apo::new(self.direction).into();
         if let Some(outer) = outer.as_ref() {
             let inner = aggregation::new(outer, apo)?;
             unsafe { result.write(inner) };
@@ -195,7 +188,6 @@ fn load_wm_effect(_: usize, _: *const u8) -> Result<Option<WmEffect>> {
 struct Graph {
     format: UNCOMPRESSEDAUDIOFORMAT,
     max_frames: u32,
-    saved: Option<SavedConfig>,
     processor: Option<GraphProcessor>,
     failed: bool,
 }
@@ -235,11 +227,9 @@ impl Graph {
         max_frames: u32,
         raw: bool,
     ) -> Self {
-        let saved = if raw { None } else { read_config(direction) };
         let mut graph = Self {
             format,
             max_frames,
-            saved,
             processor: None,
             failed: false,
         };
@@ -265,7 +255,7 @@ impl Graph {
                 sample_rate: f.fFramesPerSecond as u32,
             };
             let frames = self.max_frames as usize;
-            let saved = self.saved.clone();
+            let saved = read_config(direction);
             self.processor = catch_unwind(AssertUnwindSafe(|| match direction {
                 Direction::Capture => Processor::new(direction, format, frames, saved)
                     .map(|effect| GraphProcessor::Capture(Box::new(effect))),
@@ -288,6 +278,7 @@ impl Graph {
         &mut self,
         input: APO_CONNECTION_PROPERTY,
         output: &mut APO_CONNECTION_PROPERTY,
+        controller_running: bool,
     ) {
         let frames = input.u32ValidFrameCount;
         let input_silent = input.u32BufferFlags == BUFFER_SILENT;
@@ -310,7 +301,7 @@ impl Graph {
             let bytes = samples * self.format.dwBytesPerSampleContainer as usize;
             unsafe { copy(input.pBuffer as *const u8, output.pBuffer as *mut u8, bytes) };
         }
-        if self.failed {
+        if self.failed || !controller_running {
             return;
         }
         if let Some(processor) = &mut self.processor {
@@ -347,6 +338,7 @@ impl Graph {
 )]
 struct Apo {
     direction: Direction,
+    controller: ControllerWatch,
     busy: AtomicBool,
     state: UnsafeCell<State>,
     // Format and effect queries need not contend with the audio callback.
@@ -363,6 +355,7 @@ impl Drop for Apo {
     fn drop(&mut self) {
         // Join the graph's worker before DllCanUnloadNow can return S_OK.
         self.state.get_mut().graph = None;
+        self.controller.stop();
         LIVE_OBJECTS.fetch_sub(1, Ordering::Release);
     }
 }
@@ -391,6 +384,23 @@ impl Drop for StateGuard<'_> {
 }
 
 impl Apo {
+    fn new(direction: Direction) -> Self {
+        LIVE_OBJECTS.fetch_add(1, Ordering::Relaxed);
+        Self {
+            direction,
+            controller: ControllerWatch::default(),
+            busy: AtomicBool::new(false),
+            state: UnsafeCell::new(State::default()),
+            input_channels: AtomicU32::new(0),
+            latency: AtomicI64::new(0),
+            effect_active: AtomicBool::new(false),
+        }
+    }
+
+    fn has_active_effect(&self) -> bool {
+        self.effect_active.load(Ordering::Acquire) && self.controller.running()
+    }
+
     fn state(&self) -> Result<StateGuard<'_>> {
         self.busy
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -488,6 +498,9 @@ impl IAudioProcessingObject_Impl for Apo_Impl {
         state.raw = mode == RAW_MODE;
         if self.direction == Direction::Render {
             state.child = load_wm_effect(data_size, data)?;
+        }
+        if !state.raw {
+            self.controller.start(self.direction == Direction::Capture);
         }
         state.initialized = true;
         self.effect_active.store(!state.raw, Ordering::Release);
@@ -647,7 +660,7 @@ impl IAudioProcessingObjectRT_Impl for Apo_Impl {
                 } else {
                     input
                 };
-                unsafe { graph.process(dsp_input, &mut *output_ptr) };
+                unsafe { graph.process(dsp_input, &mut *output_ptr, self.controller.running()) };
                 let active = graph.effect_active();
                 if active != self.effect_active.load(Ordering::Relaxed) {
                     self.effect_active.store(active, Ordering::Release);
@@ -673,9 +686,7 @@ impl IAudioSystemEffects2_Impl for Apo_Impl {
             write_effect_list(
                 ids,
                 count,
-                self.effect_active
-                    .load(Ordering::Acquire)
-                    .then(|| clsid(self.direction)),
+                self.has_active_effect().then(|| clsid(self.direction)),
             )
         }
     }
@@ -688,14 +699,11 @@ impl IAudioSystemEffects3_Impl for Apo_Impl {
         count: *mut u32,
         _: HANDLE,
     ) -> Result<()> {
-        let effect = self
-            .effect_active
-            .load(Ordering::Acquire)
-            .then(|| AUDIO_SYSTEMEFFECT {
-                id: clsid(self.direction),
-                canSetState: BOOL(0),
-                state: AUDIO_SYSTEMEFFECT_STATE_ON,
-            });
+        let effect = self.has_active_effect().then(|| AUDIO_SYSTEMEFFECT {
+            id: clsid(self.direction),
+            canSetState: BOOL(0),
+            state: AUDIO_SYSTEMEFFECT_STATE_ON,
+        });
         unsafe { write_effect_list(effects, count, effect) }
     }
 
@@ -772,6 +780,14 @@ fn supported_format(
 
 #[cfg(not(test))]
 fn read_config(direction: Direction) -> Option<SavedConfig> {
+    if direction == Direction::Capture {
+        if let Some(saved) = auto_asmr::apo_live::read_capture_config()
+            .as_deref()
+            .and_then(|text| config::parse(text).ok())
+        {
+            return Some(saved);
+        }
+    }
     let value = match direction {
         Direction::Capture => w!("CaptureConfig"),
         Direction::Render => w!("RenderConfig"),
@@ -1086,5 +1102,70 @@ mod tests {
             unsafe { lock.UnlockForProcess() }.unwrap();
         }
         unsafe { ManuallyDrop::drop(&mut connection.pFormat) };
+    }
+
+    #[test]
+    fn controller_exit_bypasses_capture_and_playback_in_the_same_graph() {
+        let class_ids = [CAPTURE_CLSID, RENDER_CLSID];
+        let directions = [Direction::Capture, Direction::Render];
+        for (class, direction) in class_ids.into_iter().zip(directions) {
+            let apo = Apo::new(direction);
+            let stop_controller = apo.controller.test_stop_signal();
+            let apo: IAudioProcessingObject = apo.into();
+            let lock: IAudioProcessingObjectConfiguration = apo.cast().unwrap();
+            let rt: IAudioProcessingObjectRT = apo.cast().unwrap();
+            let manager: IAudioSystemEffects2 = apo.cast().unwrap();
+            init(&apo, class, GUID::zeroed());
+            let media: IAudioMediaType = MediaType(stereo()).into();
+            let mut connection = APO_CONNECTION_DESCRIPTOR {
+                u32Signature: CONNECTION_SIGNATURE,
+                u32MaxFrameCount: 4,
+                pFormat: ManuallyDrop::new(Some(media)),
+                ..Default::default()
+            };
+            unsafe { lock.LockForProcess(&[&connection], &[&connection]) }.unwrap();
+            let latency = unsafe { apo.GetLatency() }.unwrap();
+            assert!(latency > 0);
+            let effect_count = || {
+                let mut ids = null_mut();
+                let mut count = 0;
+                unsafe { manager.GetEffectsList(&mut ids, &mut count, HANDLE::default()) }.unwrap();
+                unsafe { CoTaskMemFree(Some(ids.cast())) };
+                count
+            };
+            assert_eq!(effect_count(), 1);
+
+            // Simulate the worker observing the process exit while retaining this graph.
+            stop_controller();
+            assert_eq!(effect_count(), 0);
+            let original = [f32::NAN, -0.0, 0.375, -0.5, 0.625, -0.75, 0.875, -1.0];
+            let mut destination = [0.0; 8];
+            let input = APO_CONNECTION_PROPERTY {
+                pBuffer: original.as_ptr() as usize,
+                u32ValidFrameCount: 4,
+                u32BufferFlags: BUFFER_VALID,
+                u32Signature: BUFFER_SIGNATURE,
+            };
+            let mut output = APO_CONNECTION_PROPERTY {
+                pBuffer: destination.as_mut_ptr() as usize,
+                u32Signature: BUFFER_SIGNATURE,
+                ..Default::default()
+            };
+            unsafe {
+                rt.APOProcess(
+                    1,
+                    [&raw const input].as_ptr(),
+                    1,
+                    [&raw mut output].as_mut_ptr(),
+                )
+            };
+            assert_eq!(output.u32BufferFlags, BUFFER_VALID);
+            assert_eq!(output.u32ValidFrameCount, 4);
+            assert_eq!(destination.map(f32::to_bits), original.map(f32::to_bits));
+            assert_eq!(unsafe { apo.GetLatency() }.unwrap(), latency);
+
+            unsafe { lock.UnlockForProcess() }.unwrap();
+            unsafe { ManuallyDrop::drop(&mut connection.pFormat) };
+        }
     }
 }

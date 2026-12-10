@@ -15,15 +15,15 @@ Windows x64 桌面版在「主播模式」和「收听」提供两个独立的�
 
 1. 在「主播模式」点「直接处理默认麦克风（实验）」。声卡路由控件会收起。选好效果并选择「输出效果」，再点「安装并启用」并确认管理员授权。
 2. 首次安装后重启 Windows，让音频服务重读设备效果配置。OBS 的麦克风可选「默认」，也可以选界面显示的同一支麦克风。
-3. 调整参数后点「应用当前参数」，并重新打开录音流。正在使用的音频图可能继续用旧配置，直到该端点的所有流关闭后重建。要恢复原声，可选择「旁路效果」并应用当前参数。
+3. 同一设备安装完成后，可以用普通权限启动、停止和应用参数。调整参数后点「应用当前参数」，然后重新打开录音流。要恢复原声可点「停止」，或退出程序。
 4. 点「卸载」移除麦克风的系统效果，然后重启 Windows。若音频服务仍占用 DLL，重启后再点一次「卸载」。换默认麦克风前可先卸载，换好后再安装到新设备。
 
 ### 收听
 
 1. 在 Windows 中把要用的扬声器或耳机设为默认输出，然后打开「主播模式」和「文件转换」之间的「收听」页。
-2. 选好风格和摆位后点「启动」，确认管理员授权。应用照常向默认设备播放。程序会用一条静音的共享模式流检测 Windows 是否报告 auto-asmr，检测通过后按钮会变成「停止」。旧版遗留的播放效果注册会在启动时升级。
+2. 选好风格和摆位后点「启动」。首次安装、更新 DLL 或绑定新的默认设备时确认管理员授权。应用照常向默认设备播放。程序会用一条静音的共享模式流检测 Windows 是否报告 auto-asmr，检测通过后按钮会变成「停止」。旧版遗留的播放效果注册会在启动时升级。
 3. 收听期间，左侧位置图和 3D 视图显示 APO 正在播放的声源位置。可以手动拖动声源，切换风格和调整各项效果也会同步到正在播放的声音。取消手动摆位后，声源从当前的位置接回原来的移动方式。选择「固定」或使用保留固定位置的「听歌」风格时，声源会停在设定位置。Windows 仍在运行旧版 DLL 时，收听按钮会显示「更新 APO」。点一次即可载入当前版本。
-4. 点「停止」可恢复设备原有的音效配置。切换默认输出时可先停止，在 Windows 中换好设备后再启动。启动和停止期间，程序可能短暂重启 Windows 音频服务，正在播放或录制的声音可能中断。
+4. 「停止」和退出程序都会让音频跳过 auto-asmr。安装注册保留在设备上，下次使用同一设备可直接用普通权限启动。安装、更新或切换绑定设备时，Windows 音频服务可能短暂重启。
 
 如果按钮仍显示「启动」，可按界面提示检查默认设备和 Windows「音频增强」设置，然后重试。如果某个播放器仍是原声，检查它是否在向同一台设备播放，以及是否用了 WASAPI 独占模式。
 
@@ -59,7 +59,7 @@ APO    原麦克风 → Windows 录音图里的 Rust 引擎 → OBS
 
 系统 APO 是由 Windows 音频引擎加载的原生 COM DLL。Windows 的组件化安装将 APO 注册为目标音频设备的组件。扩展 INF 可以匹配指定的硬件 ID 或兼容 ID，因此可为选定型号做安装包。切换默认麦克风只是切换应用要打开的端点，新端点也得具备对应的 APO 注册和兼容格式。Windows 11 的 Audio Effects Pack 查询接口只供厂商查询自己的效果包状态。 [Microsoft APO 的组件化安装](https://learn.microsoft.com/windows-hardware/drivers/audio/implementing-audio-processing-objects#componentized-apo-installation) [扩展 INF](https://learn.microsoft.com/windows-hardware/drivers/install/using-an-extension-inf-file) [AudioEffectsPackConfiguration](https://learn.microsoft.com/uwp/api/windows.media.audio.audioeffectspackconfiguration)
 
-实验版通过设备现有的 `FxProperties` 挂接系统效果。录音 APO 注册为复合模式效果（MFX）。播放 APO 会检查当前端点的可用位置，普通端点使用可用的端点效果（EFX）槽。Windows 自带驱动的部分合并式蓝牙端点走单一 MFX 槽，auto-asmr 在此路径中继续调用原有的 WM 模式效果，然后做双耳处理。停止时恢复原有设置。 [Microsoft WM 音频效果](https://learn.microsoft.com/windows-hardware/drivers/audio/windows-11-apis-for-audio-processing-objects#reuse-of-the-wm-sfx-and-mfx-apos-in-windows-11-version-22h2) [复合模式效果属性](https://learn.microsoft.com/windows-hardware/drivers/audio/pkey-compositefx-modeeffectclsid)
+实验版通过设备现有的 `FxProperties` 挂接系统效果。录音 APO 注册为复合模式效果（MFX）。播放 APO 会检查当前端点的可用位置，普通端点使用可用的端点效果（EFX）槽。Windows 自带驱动的部分合并式蓝牙端点走单一 MFX 槽，auto-asmr 在此路径中继续调用原有的 WM 模式效果。APO 在后台检查启用它的桌面进程是否仍存活，停止或退出后恢复直通。卸载时恢复端点注册。 [Microsoft WM 音频效果](https://learn.microsoft.com/windows-hardware/drivers/audio/windows-11-apis-for-audio-processing-objects#reuse-of-the-wm-sfx-and-mfx-apos-in-windows-11-version-22h2) [复合模式效果属性](https://learn.microsoft.com/windows-hardware/drivers/audio/pkey-compositefx-modeeffectclsid)
 
 系统目录里的 DLL 和设备配置由管理员维护。遇到关闭音频增强、没有可写效果槽或现有驱动效果配置不兼容的设备，管理工具会提示原因。Equalizer APO 有同类端点配置的先例，其文档记录了原有效果与第三方 APO 共存时的兼容性问题。 [Equalizer APO 安装器源码](https://sourceforge.net/p/equalizerapo/code/ci/main/tree/DeviceAPOInfo.cpp) [Equalizer APO 的设备兼容说明](https://sourceforge.net/p/equalizerapo/wiki/Documentation/) [Windows 11 APO 接口与 HLK 要求](https://learn.microsoft.com/windows-hardware/drivers/audio/windows-11-apis-for-audio-processing-objects)
 
@@ -69,7 +69,8 @@ APO    原麦克风 → Windows 录音图里的 Rust 引擎 → OBS
 
 Windows 的 `APOProcess` 有实时约束。两种 APO 在 `LockForProcess` 阶段预建引擎和缓冲，按音频图固定 `GetLatency`。APO 在每次建图时读取一份参数快照，重采样缓冲也在这时准备。 [Microsoft APO 实现](https://learn.microsoft.com/windows-hardware/drivers/audio/implementing-audio-processing-objects) [APO DSP 适配](../auto-asmr-apo/src/processor.rs)
 
-- 现有 13 项实时引擎测试通过。同一条合成的单声道输入向左、向右定位时，两耳电平差分别超过 3 dB。9 项 APO 测试覆盖 COM 处理回调、RAW 和不支持格式的旁路、采样率转换、持续播放时改变位置和旁路，以及摆位结束后接回自动轨迹。Windows 位置数据测试另验证单声源、立体声双声源和过期读数。 [实时引擎测试](../auto-asmr/src/live.rs) [APO 实时配置测试](../auto-asmr-apo/src/server/render_live.rs) [位置数据](../auto-asmr/src/apo_live/pose.rs)
+- 现有 13 项实时引擎测试通过。同一条合成的单声道输入向左、向右定位时，两耳电平差分别超过 3 dB。10 项 APO 测试覆盖 COM 处理回调、RAW 和不支持格式的旁路、采样率转换、持续播放时改变位置和旁路、摆位结束后接回自动轨迹，以及控制进程退出时在同一音频流中恢复原声。Windows 位置数据测试另验证单声源、立体声双声源和过期读数。 [实时引擎测试](../auto-asmr/src/live.rs) [APO 实时配置测试](../auto-asmr-apo/src/server/render_live.rs) [位置数据](../auto-asmr/src/apo_live/pose.rs)
+- 在 FreeBuds SE 3 上安装后，以普通权限停止并重新启动播放效果。控制进程退出后，Windows 确认播放流中已停用 auto-asmr。若 Windows 音频服务无法直接查询控制进程，自动停用最多等待约 2 秒。
 - 本机现有的 release 构建用 `bench` 处理 48 kHz、每块 128 帧的合成输入，默认引擎平均每块约 107 µs，算法延迟约 2.4 ms。带降噪、去齿音和轻声化的配置平均约 147 µs，算法延迟约 22.4 ms。播放 APO 给降噪和底响分离预留固定的算法延迟，48 kHz 时约为 28 ms，以便在保持同一音频图的同时切换效果。实际总延迟还要计入设备与 Windows 缓冲。
 - 初期的只读检查验证了默认播放端点查询。OBS 是否最终收到两路独立音频，需要在具备双声道共享录音能力的麦克风上验证。 [默认端点查询](https://learn.microsoft.com/windows/win32/api/mmdeviceapi/nf-mmdeviceapi-immdeviceenumerator-getdefaultaudioendpoint)
 
