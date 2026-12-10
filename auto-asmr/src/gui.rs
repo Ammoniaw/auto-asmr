@@ -236,10 +236,19 @@ pub struct App {
     apo: windows_apo::Controls,
     #[cfg(windows)]
     direct_mic: Option<bool>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     listen_tab: bool,
     #[cfg(windows)]
     listen_has_pose: bool,
+    /// Windows 的收听：开着生成的效果时保持播放链路运转的静音流（播放端点的 cpal id, 流），见 [`App::update_listen_keepalive`]。
+    #[cfg(windows)]
+    listen_keepalive: Option<(String, realtime::SilentOutput)>,
+    /// 静音流上次没打开的时间（隔一会儿再试，不每帧重试）。
+    #[cfg(windows)]
+    listen_keepalive_failed: Option<std::time::Instant>,
+    /// macOS 收听没能开始（或运行中出错停下）的原因，显示在收听页上。
+    #[cfg(target_os = "macos")]
+    listen_error: Option<String>,
     s: Saved,
     cfg: Arc<EngineConfig>,
     sent: Params,
@@ -409,7 +418,7 @@ impl App {
                 self.stop();
                 let mode = s.params.mode;
                 self.s = s;
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 { self.listen_tab = false; }
                 self.last_mode = mode;
                 self.auto_mode = if mode == MotionMode::Manual { MotionMode::Sweep } else { mode };
@@ -459,10 +468,16 @@ impl App {
             apo: windows_apo::Controls::default(),
             #[cfg(windows)]
             direct_mic: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             listen_tab: false,
             #[cfg(windows)]
             listen_has_pose: false,
+            #[cfg(windows)]
+            listen_keepalive: None,
+            #[cfg(windows)]
+            listen_keepalive_failed: None,
+            #[cfg(target_os = "macos")]
+            listen_error: None,
             sent: s.params.clone(),
             s,
             cfg,
@@ -576,6 +591,12 @@ impl App {
             if let Some(v) = std::env::var("AUTO_ASMR_SHOT_RT_DUO").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
                 app.s.rt_duo_ms = v.clamp(0.0, DUO_MAX_MS);
             }
+            // AUTO_ASMR_SHOT_LISTEN=1：打开收听页（不启动）
+            #[cfg(any(windows, target_os = "macos"))]
+            if std::env::var("AUTO_ASMR_SHOT_LISTEN").is_ok() {
+                app.s.tab = Tab::Realtime;
+                app.listen_tab = true;
+            }
             // AUTO_ASMR_SHOT_BALANCE=<0–100>：合成的自动平衡强度
             if let Some(v) = std::env::var("AUTO_ASMR_SHOT_BALANCE").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
                 app.s.mix_balance = v.clamp(0.0, 100.0);
@@ -680,16 +701,19 @@ impl App {
     }
 
     fn listening(&self) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         { self.listen_tab && self.s.tab == Tab::Realtime }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         { false }
     }
 
+    /// 收听时有没有实际播放的声源位置（Windows：APO 报来的；macOS：本程序的引擎在跑）。
     fn listen_has_pose(&self) -> bool {
         #[cfg(windows)]
         { self.listening() && self.listen_has_pose }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        { self.listening() && self.rt.is_some() }
+        #[cfg(not(any(windows, target_os = "macos")))]
         { false }
     }
 
@@ -2071,6 +2095,22 @@ impl App {
                             t("位置预览。播放音频时会显示实际声源位置。", "Position preview. Play audio to see the live source position.")
                         };
                         ui.weak(info);
+                        #[cfg(target_os = "macos")]
+                        if let Some(rt) = self.rt.as_ref().filter(|rt| rt.shared.in_frames.load(Ordering::Relaxed) > 0) {
+                            ui.add_space(4.0);
+                            let tl = self.tele;
+                            let dbs = |v: f32| if v < -100.0 { "—".to_string() } else { format!("{v:.0} dB") };
+                            Self::meter(ui, t("输入", "In"), (tl.in_db + 60.0) / 60.0, tl.in_db > -3.0, dbs(tl.in_db));
+                            Self::meter(ui, t("输出", "Out"), (tl.out_db + 60.0) / 60.0, tl.out_db > -1.5, dbs(tl.out_db));
+                            ui.label(format!("{} {:.1} ms", t("总延迟约", "Total latency ≈"), rt.latency_ms()))
+                                .on_hover_text(t("截取缓冲 + 环形缓冲 + 算法 + 输出缓冲，不含设备自身的延迟", "Capture buffer + ring + algorithm + output buffer; excludes the device's own latency"));
+                            let sh = &rt.shared;
+                            ui.label(format!("{} {} µs（{} {}）", t("处理时间", "Processing"), sh.proc_us.load(Ordering::Relaxed), t("最大", "max"), sh.proc_max_us.load(Ordering::Relaxed)));
+                            let drops = sh.playback_dropouts();
+                            if drops > 0 {
+                                ui.label(format!("{} {drops}", t("断流", "Dropouts")));
+                            }
+                        }
                         return;
                     }
                     let tl = self.tele;
@@ -2256,6 +2296,37 @@ impl App {
         );
     }
 
+    /// Windows 的收听：开着背景音、呼吸音或自动掏耳时，在收听的播放端点上开一条静音流。没有别的应用在播放时
+    /// Windows 会停掉播放链路、APO 不再被调用，生成的效果也就停了；开着这条流，链路一直运转。生成的效果都关着、
+    /// 或没在收听时关掉它（一直占着播放设备会让系统不进入睡眠）。
+    #[cfg(windows)]
+    fn update_listen_keepalive(&mut self) {
+        let derived = &self.cfg.derived;
+        let generated = derived.rain.is_some() || derived.breath.is_some() || derived.pick.is_some();
+        let want = self.apo.render_endpoint().filter(|_| generated);
+        if self.listen_keepalive.as_ref().map(|(id, _)| id) == want.as_ref() {
+            return;
+        }
+        self.listen_keepalive = None;
+        let Some(id) = want else {
+            self.listen_keepalive_failed = None;
+            return;
+        };
+        if self.listen_keepalive_failed.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5)) {
+            return;
+        }
+        match realtime::silent_output(Some(&id)) {
+            Ok(stream) => {
+                self.listen_keepalive = Some((id, stream));
+                self.listen_keepalive_failed = None;
+            }
+            Err(e) => {
+                self.listen_keepalive_failed = Some(std::time::Instant::now());
+                self.status = e;
+            }
+        }
+    }
+
     #[cfg(windows)]
     fn ui_apo_output(&mut self, ui: &mut egui::Ui) {
         ui.radio_value(&mut self.s.dry, false, t("输出效果", "Effect"));
@@ -2282,6 +2353,88 @@ impl App {
         };
         self.tele = Telemetry { az, el, r, in_db: -120.0, out_db: -120.0, ..Default::default() };
         self.ui_status(ui);
+    }
+
+    /// macOS 的收听：本程序截取默认输出设备上各应用的声音（系统在截取期间静音原声），处理后播回同一台设备。
+    #[cfg(target_os = "macos")]
+    fn ui_listen(&mut self, ui: &mut egui::Ui) {
+        let running = self.rt.is_some();
+        let mut clicked = false;
+        ui.group(|ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                let label = if running { t("停止", "Stop") } else { t("启动", "Start") };
+                clicked = ui
+                    .add(egui::Button::new(RichText::new(label).strong()).min_size(egui::vec2(96.0, 30.0)))
+                    .on_hover_text(t(
+                        "截取各应用送到默认扬声器或耳机的声音，处理后播回同一台设备。停止或退出程序后恢复原声。",
+                        "Captures what apps send to the default speakers or headphones and plays the processed sound on the same device. The original sound returns when you stop or quit.",
+                    ))
+                    .clicked();
+                if let Some(route) = self.rt.as_ref().and_then(Realtime::listen_route) {
+                    ui.label(format!("{}（{} Hz）", route.output_name, route.out_rate));
+                }
+            });
+            let warn = ui.visuals().warn_fg_color;
+            if let Some(rt) = &self.rt {
+                if rt.shared.in_frames.load(Ordering::Relaxed) == 0 {
+                    // 系统在有应用开始播放时才开始送声音；第一次用时也可能在等授权
+                    ui.colored_label(warn, t(
+                        "等待播放：有应用开始播放声音时才开始处理。第一次使用时 macOS 会询问「系统录音」权限，请点允许。",
+                        "Waiting for playback: processing starts when an app plays sound. The first time, macOS asks for System Audio Recording permission; click Allow.",
+                    ));
+                } else {
+                    ui.label(t("正在处理 macOS 播放", "Processing macOS playback"));
+                }
+                if rt.listen_route().is_some_and(|route| route.output_speaker) {
+                    ui.colored_label(warn, t(
+                        "现在从电脑的内置扬声器放出来，听不出左右和远近（Mac mini 只有一个喇叭）。请戴耳机，或把耳机设为默认输出。",
+                        "Playing through the computer's built-in speaker, which can't convey left/right or distance (a Mac mini has a single speaker). Use headphones or make them the default output.",
+                    ));
+                }
+            } else if let Some(error) = &self.listen_error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            } else {
+                ui.weak(t(
+                    "处理各应用送到当前默认扬声器或耳机的声音，不用虚拟声卡。需要 macOS 14.2 或更高版本；第一次启动时 macOS 会询问「系统录音」权限。",
+                    "Processes what apps play on the current default speakers or headphones, without a virtual cable. Requires macOS 14.2 or later; macOS asks for System Audio Recording permission the first time.",
+                ));
+            }
+        });
+        if clicked {
+            if running {
+                self.stop();
+                self.status = t("已停止收听，恢复原声", "Listening stopped; original sound restored").to_string();
+            } else {
+                self.start_listen();
+            }
+        }
+        if self.rt.is_none() {
+            let (az, el, r) = crate::dsp::tone::rest_pose(&self.s.params).0;
+            self.tele = Telemetry { az, el, r, in_db: -120.0, out_db: -120.0, ..Default::default() };
+        }
+        self.ui_status(ui);
+        if self.s.params.mode != MotionMode::Manual {
+            ui.label(RichText::new(t("勾上「手动摆位」后可以在位置图里拖动声源。", "Tick Manual placement to drag the source on the map.")).small().weak());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_listen(&mut self) {
+        self.stop();
+        self.sync_params();
+        match Realtime::start_listen(&self.rt_options(), self.cfg.clone()) {
+            Ok(rt) => {
+                // 截取在后台打开（第一次用时 macOS 会先询问授权），设备名等打开后显示在收听页上
+                self.listen_error = None;
+                self.status = t("收听中", "Listening").to_string();
+                self.rt = Some(rt);
+            }
+            Err(e) => {
+                self.status = e.clone();
+                self.listen_error = Some(e);
+            }
+        }
     }
 
     /// 文件页上方：待转换的文件列表（可多选添加、拖进窗口、点选试听），以及输出位置。
@@ -3858,6 +4011,10 @@ impl App {
                 self.pair_tele = rt.shared.voice_telemetry();
             }
             if let Some(e) = rt.shared.take_error() {
+                #[cfg(target_os = "macos")]
+                if self.listening() {
+                    self.listen_error = Some(e.clone());
+                }
                 self.status = e;
                 stop = true;
             }
@@ -3896,7 +4053,7 @@ impl App {
             if self.rt_background {
                 self.stop_background();
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if self.listen_tab {
                 self.stop();
                 self.listen_tab = false;
@@ -3952,17 +4109,17 @@ impl eframe::App for App {
                 let before = (self.s.tab, self.listening());
                 if ui.selectable_label(self.s.tab == Tab::Realtime && !self.listening(), RichText::new(t("  主播模式  ", "  Streamer  ")).size(15.0)).clicked() {
                     self.s.tab = Tab::Realtime;
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     { self.listen_tab = false; }
                 }
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if ui.selectable_label(self.listen_tab, RichText::new(t("  收听  ", "  Listen  ")).size(15.0)).clicked() {
                     self.s.tab = Tab::Realtime;
                     self.listen_tab = true;
                 }
                 if ui.selectable_label(self.s.tab == Tab::File, RichText::new(t("  文件转换  ", "  File  ")).size(15.0)).clicked() {
                     self.s.tab = Tab::File;
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     { self.listen_tab = false; }
                 }
                 if before != (self.s.tab, self.listening()) {
@@ -4010,7 +4167,7 @@ impl eframe::App for App {
             });
             egui::ScrollArea::vertical().id_salt("leftscroll").show(ui, |ui| {
                 ui.add_space(6.0);
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if self.listening() {
                     self.ui_listen(ui);
                     return;
@@ -4108,6 +4265,7 @@ impl eframe::App for App {
         {
             let listen_settings = self.listening().then_some(&self.s);
             self.apo.update_render_config(&ctx, listen_settings);
+            self.update_listen_keepalive();
         }
 
         if self.rt.is_some() || self.job.is_some() || self.decoding.is_some() || self.mix_decoding.is_some() {

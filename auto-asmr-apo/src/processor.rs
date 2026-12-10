@@ -471,4 +471,33 @@ mod tests {
         assert!(effect.process(&mut block, true));
         assert!(block.iter().all(|&sample| sample == 0.0));
     }
+
+    /// 收听：Windows 送来的是静音缓冲（没有应用在播放，只有本程序保持播放链路运转的静音流）时，
+    /// 背景音、呼吸音、自动掏耳照样生成，输出不再标成静音。
+    #[test]
+    fn playback_generates_effects_on_silent_buffers() {
+        let format = Format {
+            channels: 2,
+            sample_rate: 48_000,
+        };
+        for (name, params) in [
+            ("雨声", Params { bg_level: 65.0, ..Params::default().style_music() }),
+            ("呼吸音", Params { blow_level: 70.0, blow_rate: 50.0, ..Params::default().style_music() }),
+            ("自动掏耳", Params { pick_level: 70.0, pick_rest: 0.0, ..Params::default().style_music() }),
+        ] {
+            let configuration = Saved { params, ..Saved::default() };
+            let mut effect = RenderProcessor::new(format, 480, Some(configuration)).unwrap();
+            let mut audible = 0;
+            for _ in 0..(3 * 48_000 / 480) {
+                let mut block = [f32::NAN; 960];
+                let quiet = effect.process(&mut block, true);
+                assert!(block.iter().all(|sample| sample.is_finite()), "{name}");
+                if !quiet {
+                    assert!(block.iter().any(|&sample| sample != 0.0), "{name}");
+                    audible += 1;
+                }
+            }
+            assert!(audible > 100, "{name}：3 秒的静音缓冲里只有 {audible} 块有声音");
+        }
+    }
 }

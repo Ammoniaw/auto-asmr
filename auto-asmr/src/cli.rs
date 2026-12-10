@@ -593,7 +593,9 @@ pub fn run(args: Vec<String>) -> i32 {
                 p.auto_level = false;
             }
             let file = args.iter().position(|a| a == "--file").and_then(|i| args.get(i + 1)).map(PathBuf::from);
-            match crate::realtime::selftest(secs, &o, Arc::new(EngineConfig::new(p, None)), file) {
+            // --listen：不用麦克风，处理系统播放（macOS 的收听）
+            let listen = args.iter().any(|a| a == "--listen");
+            match crate::realtime::selftest(secs, &o, Arc::new(EngineConfig::new(p, None)), file, listen) {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("错误：{e}");

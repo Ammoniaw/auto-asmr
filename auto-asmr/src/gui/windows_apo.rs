@@ -345,6 +345,16 @@ impl Controls {
             })
     }
 
+    /// 收听在用的播放端点（cpal 的设备 id：`wasapi:{端点 id}`）；没在收听时为 None。
+    pub(super) fn render_endpoint(&self) -> Option<String> {
+        if !self.render_active() {
+            return None;
+        }
+        let status = self.report.as_ref()?.statuses.as_ref().ok()?[1].as_ref().ok()?;
+        let id = if status.bound_id.is_empty() { &status.endpoint_id } else { &status.bound_id };
+        (!id.is_empty()).then(|| format!("wasapi:{id}"))
+    }
+
     pub(super) fn listen_pose(
         &mut self,
         ctx: &egui::Context,

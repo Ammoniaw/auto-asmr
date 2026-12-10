@@ -1,6 +1,6 @@
 #!/bin/bash
-# 把程序打包成 macOS 的 auto-asmr.app：可以双击启动，并带上麦克风权限说明
-# （没有这条说明，macOS 不会弹出麦克风授权，实时模式就拿不到声音）。
+# 把程序打包成 macOS 的 auto-asmr.app：可以双击启动，并带上麦克风和系统录音的权限说明
+# （没有这两条说明，macOS 不会弹出授权：主播模式拿不到麦克风，收听截不到其他应用的声音）。
 # 用法：tools/bundle_macos.sh    生成 target/release/auto-asmr.app
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,6 +27,7 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>实时模式需要使用麦克风，把你的声音变成耳边说话的效果。</string>
+    <key>NSAudioCaptureUsageDescription</key><string>收听需要截取各应用正在播放的声音，处理成耳边的效果后再播放出来。</string>
 </dict>
 </plist>
 EOF

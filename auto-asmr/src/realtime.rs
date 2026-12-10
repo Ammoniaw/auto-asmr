@@ -147,6 +147,9 @@ pub struct RtInfo {
     pub output_fallback: bool,
     /// 统一蓝牙端点即便对 WASAPI 报两个声道，启用同一副耳机的免提麦克风后也只传一路。
     pub hands_free_output: bool,
+    /// 收听（macOS）：输出是电脑的内置扬声器，双耳效果要戴耳机才听得出。
+    #[cfg(target_os = "macos")]
+    pub output_speaker: bool,
 }
 
 impl RtInfo {
@@ -272,7 +275,10 @@ impl GlitchWatch {
 
 pub struct Realtime {
     _input: Option<cpal::Stream>,
-    _output: cpal::Stream,
+    _output: Option<cpal::Stream>,
+    /// 收听（macOS）：后台线程管着截取和输出，默认输出设备换了会自己重新打开。
+    #[cfg(target_os = "macos")]
+    listen: Option<macos_listen::Listen>,
     pub shared: Arc<Shared>,
     pub info: RtInfo,
 }
@@ -335,13 +341,13 @@ where
     )
 }
 
-fn build_out<T>(dev: &cpal::Device, cfg: StreamConfig, mono: bool, mut fill: impl FnMut(&mut [f32], &mut [f32]) + Send + 'static, shared: Arc<Shared>) -> Result<cpal::Stream, cpal::Error>
+/// `on_error`：设备报来的错误（主播模式、试听交给 [`StreamError`]；收听自己决定是否换设备重新开始）。
+fn build_out<T>(dev: &cpal::Device, cfg: StreamConfig, mono: bool, mut fill: impl FnMut(&mut [f32], &mut [f32]) + Send + 'static, shared: Arc<Shared>, on_error: impl FnMut(cpal::Error) + Send + 'static) -> Result<cpal::Stream, cpal::Error>
 where
     T: SizedSample + FromSample<f32>,
 {
     let ch = cfg.channels.max(1) as usize;
     let (mut l, mut r): (Vec<f32>, Vec<f32>) = (vec![0.0; 16384], vec![0.0; 16384]);
-    let sh = shared.clone();
     dev.build_output_stream(
         cfg,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
@@ -368,7 +374,7 @@ where
                 }
             }
         },
-        move |e| sh.stream_error("输出", e),
+        on_error,
         None,
     )
 }
@@ -387,6 +393,39 @@ macro_rules! by_format {
         }
     };
 }
+
+/// 一条只输出静音的流（Windows 的收听用）：没有别的应用在播放时，Windows 会停掉这台设备的播放链路，APO 不再被调用，
+/// 背景音、呼吸音、自动掏耳也就停了。开着这条流，链路一直运转，APO 收到的是静音缓冲，照样把生成的效果加进去。
+#[cfg(windows)]
+pub struct SilentOutput {
+    _stream: cpal::Stream,
+}
+
+/// 在 `device`（cpal 的设备 id，如 `wasapi:{…}`；None = 默认输出设备）上打开一条静音流。
+#[cfg(windows)]
+pub fn silent_output(device: Option<&str>) -> Result<SilentOutput, String> {
+    fn build<T: SizedSample>(dev: &cpal::Device, cfg: StreamConfig) -> Result<cpal::Stream, cpal::Error> {
+        dev.build_output_stream(cfg, |data: &mut [T], _: &cpal::OutputCallbackInfo| data.fill(T::EQUILIBRIUM), |_| {}, None)
+    }
+    let host = cpal::default_host();
+    let dev = match device {
+        Some(id) => {
+            let id = id.parse().map_err(|_| format!("设备 id 无法识别：{id}"))?;
+            host.device_by_id(&id).ok_or("找不到收听所用的播放设备")?
+        }
+        None => host.default_output_device().ok_or("没有可用的输出设备")?,
+    };
+    let (cfg, fmt) = pick_config(&dev, false, 0)?;
+    let stream = by_format!(fmt, build, &dev, cfg).map_err(|e| err_text("打开保持播放链路的静音流失败", e))?;
+    stream.play().map_err(|e| err_text("打开保持播放链路的静音流失败", e))?;
+    Ok(SilentOutput { _stream: stream })
+}
+
+/// macOS 的「收听」：截取各应用送到默认输出设备的声音来处理（用到上面的 `by_format!`，要放在它后面）。
+#[cfg(target_os = "macos")]
+mod macos_listen;
+#[cfg(target_os = "macos")]
+pub use macos_listen::capture_permission;
 
 /// 实时引擎的输入从哪里来。
 enum Feed {
@@ -550,12 +589,41 @@ impl Realtime {
             pump.set_input_reserve(0.06);
         }
         let fill = move |l: &mut [f32], r: &mut [f32]| pump.fill(l, r);
-        let output = by_format!(out_fmt, build_out, &out_dev, out_cfg, mono, fill, shared.clone()).map_err(|e| err_text("打开输出设备失败（换一个缓冲大小试试）", e))?;
+        let sh = shared.clone();
+        let output = by_format!(out_fmt, build_out, &out_dev, out_cfg, mono, fill, shared.clone(), move |e| sh.stream_error("输出", e)).map_err(|e| err_text("打开输出设备失败（换一个缓冲大小试试）", e))?;
         if let Some(i) = input.as_ref().filter(|_| !info.hands_free_output) {
             i.play().map_err(|e| err_text("启动输入失败", e))?;
         }
         output.play().map_err(|e| err_text("启动输出失败", e))?;
-        Ok(Realtime { _input: input, _output: output, shared, info })
+        Ok(Realtime {
+            _input: input,
+            _output: Some(output),
+            #[cfg(target_os = "macos")]
+            listen: None,
+            shared,
+            info,
+        })
+    }
+
+    /// 收听（macOS 14.2 起）：截下各应用送到默认输出设备的声音（原声在截取期间由系统静音），处理后播回同一台设备。
+    /// 默认输出设备换了会自动跟过去；停止或退出程序后原声恢复。`opts` 只用缓冲大小。
+    /// 检查过系统版本和授权就返回，截取由后台线程打开（[`Realtime::listen_route`] 有了值才算打开）；打开失败的原因
+    /// 和运行中的错误一样从 `shared` 取。
+    #[cfg(target_os = "macos")]
+    pub fn start_listen(opts: &RtOptions, cfg: Arc<EngineConfig>) -> Result<Realtime, String> {
+        let shared = Arc::new(Shared::new(cfg));
+        let listen = macos_listen::Listen::start(opts.clone(), shared.clone())?;
+        let info = RtInfo { input_name: "系统播放".into(), ..RtInfo::default() };
+        Ok(Realtime { _input: None, _output: None, listen: Some(listen), shared, info })
+    }
+
+    /// 收听时现在处理的输出设备（默认输出设备换了以后跟着变）；还在打开、或不在收听时为 None。
+    pub fn listen_route(&self) -> Option<RtInfo> {
+        #[cfg(target_os = "macos")]
+        if let Some(listen) = &self.listen {
+            return listen.route();
+        }
+        None
     }
 
     /// 界面改了参数后调用。
@@ -574,7 +642,8 @@ impl Realtime {
         let inb = s.in_frames.load(Ordering::Relaxed) as f32 / FS * 1000.0;
         let ring = s.fill_us.load(Ordering::Relaxed) as f32 / 1000.0;
         let algo = s.algo_samples.load(Ordering::Relaxed) as f32 / FS * 1000.0;
-        let outb = s.out_frames.load(Ordering::Relaxed) as f32 / self.info.out_rate.max(1) as f32 * 1000.0;
+        let out_rate = self.listen_route().map_or(self.info.out_rate, |route| route.out_rate);
+        let outb = s.out_frames.load(Ordering::Relaxed) as f32 / out_rate.max(1) as f32 * 1000.0;
         inb + ring + algo + 0.7 + outb
     }
 
@@ -584,9 +653,28 @@ impl Realtime {
     }
 }
 
-/// 命令行自检：用默认设备跑几秒，打印延迟和处理时间。
-pub fn selftest(seconds: f32, opts: &RtOptions, cfg: Arc<EngineConfig>, file: Option<std::path::PathBuf>) -> Result<(), String> {
+/// 命令行自检：用默认设备跑几秒，打印延迟和处理时间。`listen`：改为收听（macOS），处理系统播放。
+pub fn selftest(seconds: f32, opts: &RtOptions, cfg: Arc<EngineConfig>, file: Option<std::path::PathBuf>, listen: bool) -> Result<(), String> {
     let rt = match file {
+        #[cfg(target_os = "macos")]
+        _ if listen => {
+            println!("系统录音授权：{:?}", capture_permission());
+            let rt = Realtime::start_listen(opts, cfg)?;
+            // 截取在后台打开；第一次用时要等用户回应 macOS 的授权询问
+            let t0 = std::time::Instant::now();
+            while rt.listen_route().is_none() {
+                if let Some(e) = rt.shared.take_error() {
+                    return Err(e);
+                }
+                if t0.elapsed().as_secs() >= 60 {
+                    return Err("60 秒内没能打开截取（是不是在等系统录音的授权？）".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            rt
+        }
+        #[cfg(not(target_os = "macos"))]
+        _ if listen => return Err("命令行的收听只在 macOS 上有；Windows 的收听在界面里".into()),
         Some(f) => {
             let mut o = crate::offline::ConvertOptions::new(f);
             o.duration = Some(seconds as f64 + 2.0);
@@ -595,13 +683,17 @@ pub fn selftest(seconds: f32, opts: &RtOptions, cfg: Arc<EngineConfig>, file: Op
         }
         None => Realtime::start(opts, cfg)?,
     };
-    println!("输入：{}（{} Hz，{} 声道）\n输出：{}（{} Hz，{} 声道）", rt.info.input_name, rt.info.in_rate, rt.info.in_channels, rt.info.output_name, rt.info.out_rate, rt.info.out_channels);
-    if rt.info.mono_output() {
+    let info = rt.listen_route().unwrap_or_else(|| rt.info.clone());
+    println!("输入：{}（{} Hz，{} 声道）\n输出：{}（{} Hz，{} 声道）", info.input_name, info.in_rate, info.in_channels, info.output_name, info.out_rate, info.out_channels);
+    if info.mono_output() {
         println!("单声道空间处理已启用，保留远近和房间感。左右耳定位需要双声道播放。");
     }
     let steps = (seconds / 0.5).ceil() as usize;
     for _ in 0..steps {
         std::thread::sleep(std::time::Duration::from_millis(500));
+        if let Some(route) = rt.listen_route().filter(|route| route.output_name != info.output_name) {
+            println!("  输出设备换成了：{}（{} Hz，{} 声道）", route.output_name, route.out_rate, route.out_channels);
+        }
         let t = rt.shared.telemetry();
         println!(
             "  延迟约 {:.1} ms（算法 {:.1} ms，缓冲积压 {:.1} ms，输入 {} 帧 / 输出 {} 帧）；每次回调处理 {} µs（最大 {} µs）；播放断流 {} 次；输入 {:.0} dB，输出 {:.0} dB，方位 {:.0}°，距离 {:.2} m",

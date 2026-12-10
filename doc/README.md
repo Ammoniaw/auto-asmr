@@ -6,6 +6,7 @@
 | [命令行](app-cli.md) | Rust 版命令行：转换、批量、多音频合成、降噪、背景音、呼吸音、自动掏耳和其他子命令 |
 | [构建、发布与开发](development.md) | 构建、各系统说明、GitHub 自动发布、测试、代码结构 |
 | [Windows 系统音频 APO（实验）](windows-mic-apo.md) | 默认麦克风和默认播放设备的 3D 处理、安装和卸载、OBS 与声道要求、真机验证 |
+| [macOS 的收听](macos-listen.md) | 不用虚拟声卡处理各应用送到默认扬声器或耳机的声音：要求（macOS 14.2、系统录音权限）、使用、做法（Core Audio 进程 tap）、延迟与限制、测试和还没验证的 |
 | [Python 命令行版](python-cli.md) | `asmr_binaural.py` 的用法、运动模式、常用参数、建议 |
 | [效果与依据](effects.md) | 各项效果的做法、论文依据、实测对比和文献（含背景音雨声、自动生成的呼吸音、自动掏耳和各自参考实录的对照） |
 | [Python 版与 Rust 版的关系](python-vs-rust.md) | 两版的一致性验证、各自独有的功能 |

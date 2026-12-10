@@ -18,7 +18,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["files", "dep:cpal", "dep:eframe", "dep:rfd", "dep:png", "dep:winresource"]
+desktop = ["files", "dep:cpal", "dep:eframe", "dep:rfd", "dep:png", "dep:winresource", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-audio", "dep:objc2-core-foundation"]
 # 文件转换（解码、转换、批量、多音频合成）：库里的 `offline`、`batch`。安卓版也打开它（文件转换页）
 files = ["dep:symphonia", "dep:hound"]
 # 数据文件不编进程序，运行时用 dsp::data::provide 提供（安卓版用：数据放在 APK 资源里，各 CPU 架构共用一份）
@@ -49,6 +49,13 @@ strip = true
 
 [profile.dev]
 opt-level = 2
+
+# macOS 的「收听」：用 Core Audio 的进程 tap 截下各应用送到默认输出设备的声音（macOS 14.2 起）。cpal 本来就依赖这几个，版本跟它一致
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSArray", "NSString", "NSValue", "NSUUID"] }
+objc2-core-audio = { version = "0.3", optional = true, default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-foundation"] }
+objc2-core-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "CFString", "CFDictionary", "CFArray", "CFNumber"] }
 
 # Windows 版 exe 的文件图标（assets/icon.ico，见 build.rs）；只有桌面版用
 [target.'cfg(windows)'.build-dependencies]

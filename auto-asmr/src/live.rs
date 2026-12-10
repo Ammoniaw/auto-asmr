@@ -140,6 +140,14 @@ impl Shared {
         self.seek_sample.load(Ordering::Acquire) == u64::MAX && self.finished.load(Ordering::Relaxed)
     }
 
+    /// 当前的参数（收听换了输出设备、重新打开时，从这里接着用）。
+    pub fn config(&self) -> Arc<EngineConfig> {
+        match self.cfg.lock() {
+            Ok(g) => g.clone(),
+            Err(e) => e.into_inner().clone(),
+        }
+    }
+
     pub fn set_config(&self, cfg: Arc<EngineConfig>) {
         if let Ok(mut g) = self.cfg.lock() {
             *g = cfg;
@@ -214,6 +222,41 @@ pub enum Source {
     Multi { data: Vec<Arc<Vec<f32>>>, pos: usize, len: usize },
     /// 试听一个立体声文件：左右声道各一段（48 kHz，一样长）。配 [`Proc::Solo`] 用。
     Stereo { l: Arc<Vec<f32>>, r: Arc<Vec<f32>>, pos: usize },
+    /// 收听（macOS）：截下来的系统播放，左右声道各一个环形缓冲，输入回调同时写入两边。配 [`Proc::Solo`] 用。
+    StereoRing(spsc::Consumer, spsc::Consumer),
+}
+
+impl Source {
+    /// 从输入设备来的环形缓冲里积压了多少个样本（立体声按两边少的那个算）；不是环形缓冲时为 None。
+    fn ring_len(&self) -> Option<usize> {
+        match self {
+            Source::Ring(rx) => Some(rx.len()),
+            Source::StereoRing(l, r) => Some(l.len().min(r.len())),
+            _ => None,
+        }
+    }
+
+    /// 丢掉环形缓冲里最旧的 n 个样本（立体声两边一起丢，保持对齐）。
+    fn ring_skip(&mut self, n: usize) {
+        match self {
+            Source::Ring(rx) => rx.skip(n),
+            Source::StereoRing(l, r) => {
+                l.skip(n);
+                r.skip(n);
+            }
+            _ => {}
+        }
+    }
+
+    /// 输入断了也不停：收听的系统播放没声音时，引擎按静音继续跑（生成的效果不断）。麦克风断流时照旧等输入。
+    fn runs_without_input(&self) -> bool {
+        matches!(self, Source::StereoRing(..))
+    }
+
+    /// 左右声道各一路（立体声文件、截下来的系统播放）。
+    fn is_stereo(&self) -> bool {
+        matches!(self, Source::Stereo { .. } | Source::StereoRing(..))
+    }
 }
 
 /// 输出回调里的处理器：一个引擎（麦克风 / 试听一个文件），多音频合成（每个音源一个引擎，相加后统一收尾），
@@ -300,6 +343,9 @@ pub struct Pump {
     /// 监听原声时的输出级（输出增益 + 峰值限制器），以及上一块是不是原声（刚切到原声时清掉它的旧状态）。
     dry_out: DryOut,
     was_dry: bool,
+    /// 收听：现在没有截到的声音可用（还没有应用开始播放、在等系统授权，或断流后还没重新攒够）。这时引擎按静音照常运行：
+    /// 背景音、呼吸音、自动掏耳一直在放，位置照常更新、可以拖动。
+    idle: bool,
 }
 
 pub const N: usize = 64;
@@ -340,7 +386,7 @@ impl Pump {
                 shared.play_len.store(len as u64, Ordering::Relaxed);
                 shared.play_pos.store((*pos).min(len) as u64, Ordering::Relaxed);
             }
-            Source::Ring(_) | Source::Silence => {}
+            Source::Ring(_) | Source::StereoRing(..) | Source::Silence => {}
         }
         // 合成时每个声音一块输入：试听是几段音频，主播模式是同一个麦克风按各自的延迟取
         let n_in = match (&src, &proc) {
@@ -381,6 +427,7 @@ impl Pump {
             hist_pos: 0,
             dry_out: DryOut::new(FS),
             was_dry: false,
+            idle: false,
         }
     }
 
@@ -411,6 +458,19 @@ impl Pump {
                 }
                 self.hist_pos += N;
                 p
+            }
+            Source::StereoRing(..) if self.idle => {
+                self.inb[..N].fill(0.0);
+                self.inb_r[..N].fill(0.0);
+                return true;
+            }
+            Source::StereoRing(l, r) => {
+                if l.len() < N || r.len() < N {
+                    return false;
+                }
+                l.pop_slice(&mut self.inb[..N]);
+                r.pop_slice(&mut self.inb_r[..N]);
+                return true;
             }
             Source::Memory { data, pos } => {
                 let n = data.len();
@@ -517,7 +577,7 @@ impl Pump {
                 Source::Memory { data, .. } => Some(data.len()),
                 Source::Multi { len, .. } => Some(*len),
                 Source::Stereo { l, r, .. } => Some(l.len().min(r.len())),
-                Source::Ring(_) | Source::Silence => None,
+                Source::Ring(_) | Source::StereoRing(..) | Source::Silence => None,
             };
             if let (Some(len), Source::Memory { pos, .. } | Source::Multi { pos, .. } | Source::Stereo { pos, .. }) = (len, &mut self.src) {
                 *pos = seek.min(len as u64) as usize;
@@ -542,30 +602,39 @@ impl Pump {
             let _ = self.shared.seek_sample.compare_exchange(seek, u64::MAX, Ordering::AcqRel, Ordering::Acquire);
         }
         let frames = out_l.len();
+        // 收听的系统播放：没截到声音时引擎按静音照常跑（见 `idle`），不输出一段空白
+        let free = self.src.runs_without_input();
         // 麦克风：目标积压量 = 一次输入回调的量 + 2 ms 余量 + 断流后多留的；攒够了才开始（断流后也重新攒够再出声）
         let mut target = 0.0;
-        if let Source::Ring(rx) = &self.src {
+        if let Some(len) = self.src.ring_len() {
             let in48 = self.shared.in_frames.load(Ordering::Relaxed) as f32;
             self.in_max = (self.in_max * 0.999).max(in48);
             target = self.in_max + 0.002 * FS + self.extra;
             if !self.primed {
                 // 攒到这一次回调取走之后还剩目标积压量，第一下就不会断
                 let need = (frames as f64 * FS as f64 / self.out_rate) as f32;
-                if (rx.len() as f32) < target + need.max(N as f32) {
+                if (len as f32) >= target + need.max(N as f32) {
+                    self.primed = true;
+                    self.fill_avg = len as f32;
+                } else if !free {
                     out_l.fill(0.0);
                     out_r.fill(0.0);
                     return;
                 }
-                self.primed = true;
-                self.fill_avg = rx.len() as f32;
             }
         }
+        self.idle = free && !self.primed;
         let dry = self.shared.monitor_dry.load(Ordering::Relaxed);
         let mut stalled = false;
         while self.q[0].len() - self.qpos < frames {
             if !self.next_block() {
-                stalled = true; // 输入还没到：这次先输出静音，引擎不往前走
-                break;
+                stalled = true;
+                if free {
+                    // 收听：接着按静音跑，生成的效果不断
+                    self.idle = true;
+                    continue;
+                }
+                break; // 输入还没到：这次先输出静音，引擎不往前走
             }
             match &mut self.proc {
                 Proc::One(eng) => {
@@ -577,7 +646,7 @@ impl Pump {
                     }
                 }
                 Proc::Solo(s) => {
-                    let stereo = matches!(self.src, Source::Stereo { .. });
+                    let stereo = self.src.is_stereo();
                     if dry {
                         // 监听原声：立体声文件就是原来的立体声
                         self.el[..N].copy_from_slice(&self.inb[..N]);
@@ -638,7 +707,7 @@ impl Pump {
             out_r[i] = self.last_output[1] * (1.0 - mix) + out_r[i] * mix;
             self.seek_fade -= 1;
         }
-        if stalled {
+        if stalled && !free {
             // 输入没跟上，后面补的是静音：最后 1 ms 淡出，不让波形一下掉到 0（"啪"的一声）
             let k = have.min((self.out_rate * 0.001).round().max(1.0) as usize);
             for i in 0..k {
@@ -662,12 +731,13 @@ impl Pump {
         if stalled {
             self.shared.dropout(Dropout::InputLate);
         }
-        if let Source::Ring(rx) = &mut self.src {
+        // 收听还在等截到的声音（没断流、只是还没攒够）：不调速，攒够了再按积压调
+        if let Some(len) = self.src.ring_len().filter(|_| !self.idle || stalled) {
             // 时钟漂移：积压偏多就稍微快一点消耗，偏少就慢一点；积压太多（> 目标 + 150 ms）直接丢掉旧的
-            let fill = rx.len() as f32;
+            let fill = len as f32;
             self.fill_avg += 0.05 * (fill - self.fill_avg);
             if fill > target + 0.15 * FS {
-                rx.skip((fill - target) as usize);
+                self.src.ring_skip((fill - target) as usize);
                 self.fill_avg = target;
                 self.shared.dropout(Dropout::Overflow);
             }
@@ -681,8 +751,10 @@ impl Pump {
                 // 只靠上面按平均值的微调补不回来，接下来每一阵之间都会见底，一直滋滋响
                 self.extra = (self.extra + STALL_STEP).min(EXTRA_MAX);
                 self.primed = false;
-                self.seek_fade = fade_len;
-                self.last_output = [0.0; 2];
+                if !free {
+                    self.seek_fade = fade_len;
+                    self.last_output = [0.0; 2];
+                }
                 self.low = f32::MAX;
                 self.low_frames = 0;
             } else {
@@ -729,6 +801,32 @@ pub fn mic_sink(in_rate: u32, mut tx: spsc::Producer, shared: Arc<Shared>) -> im
                 tx.push_slice(x);
                 x.len()
             }
+        };
+        shared.in_frames.store(n as u32, Ordering::Relaxed);
+    }
+}
+
+/// 收听（截下来的系统播放）一侧：左右声道各自重采样到 48 kHz，写进各自的环形缓冲（[`Source::StereoRing`]）。
+/// 两边每次写入一样多的样本，读的一边始终对齐。
+pub fn stereo_sink(in_rate: u32, mut tx_l: spsc::Producer, mut tx_r: spsc::Producer, shared: Arc<Shared>) -> impl FnMut(&[f32], &[f32]) + Send + 'static {
+    let resample = in_rate as usize != FS_USIZE;
+    let mut rs = [Resampler::new(in_rate as f64, FS as f64), Resampler::new(in_rate as f64, FS as f64)];
+    let mut conv: [Vec<f32>; 2] = [Vec::with_capacity(32768), Vec::with_capacity(32768)];
+    move |l: &[f32], r: &[f32]| {
+        let n = if resample {
+            for ((rs, conv), x) in rs.iter_mut().zip(conv.iter_mut()).zip([l, r]) {
+                conv.clear();
+                rs.process(x, conv);
+            }
+            let n = conv[0].len().min(conv[1].len());
+            tx_l.push_slice(&conv[0][..n]);
+            tx_r.push_slice(&conv[1][..n]);
+            n
+        } else {
+            let n = l.len().min(r.len());
+            tx_l.push_slice(&l[..n]);
+            tx_r.push_slice(&r[..n]);
+            n
         };
         shared.in_frames.store(n as u32, Ordering::Relaxed);
     }
@@ -1126,6 +1224,105 @@ mod tests {
         }
         let own_step = x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
         assert!(max_step <= own_step * 1.01 + 1e-6, "淡变中一步跳了 {max_step}（原音频自己最多 {own_step}）");
+    }
+
+    /// 收听（macOS）：截下来的系统播放按左右两路送进来（设备是 44.1 kHz 时两头都要重采样），左右声道各一个声源；
+    /// 运行中把立体声宽度拖到 0、切到手动摆位，声音跟着摆到左边或右边，不用重新开始，也不断流。
+    #[test]
+    fn captured_playback_from_the_stereo_ring_follows_width_and_position() {
+        use crate::dsp::solo::Solo;
+        let rate = 44_100u32;
+        let music = Params { auto_level: false, ..Params::default().style_music() };
+        let cfg = Arc::new(EngineConfig::new(music.clone(), None));
+        let shared = Arc::new(Shared::new(cfg.clone()));
+        let (tx_l, rx_l) = spsc::channel(FS_USIZE);
+        let (tx_r, rx_r) = spsc::channel(FS_USIZE);
+        let mut capture = stereo_sink(rate, tx_l, tx_r, shared.clone());
+        let solo = Solo::new(cfg, PostMode::Realtime, 0.0).with_pair();
+        let mut pump = Pump::with_proc(Source::StereoRing(rx_l, rx_r), Proc::Solo(solo), shared.clone(), rate as f64);
+        // 只有左声道有声音的歌
+        let song = crate::dsp::testsig::test_song(12.0, 9);
+        let silent = vec![0f32; 512];
+        let (mut l, mut r) = (vec![0f32; 512], vec![0f32; 512]);
+        // 截取还没开始送声音（系统在有应用开始播放时才开始送）：引擎照样按静音跑，位置读得到、能拖，不算断流
+        for _ in 0..40 {
+            pump.fill(&mut l, &mut r);
+        }
+        let idle = shared.voice_telemetry();
+        assert!(idle.len() == 2 && idle.iter().all(|v| v[2] > 0.0), "{idle:?}");
+        assert!(l.iter().chain(&r).all(|v| v.abs() < 1e-4));
+        assert_eq!(shared.playback_dropouts(), 0);
+        let mut at = 0;
+        let mut play = |pump: &mut Pump, blocks: usize| {
+            let (mut el, mut er) = (0f64, 0f64);
+            for i in 0..blocks {
+                capture(&song[at..at + 512], &silent);
+                at += 512;
+                pump.fill(&mut l, &mut r);
+                if i >= blocks / 3 {
+                    el += l.iter().map(|v| (v * v) as f64).sum::<f64>();
+                    er += r.iter().map(|v| (v * v) as f64).sum::<f64>();
+                }
+            }
+            10.0 * (el / er).log10()
+        };
+        let side = play(&mut pump, 260);
+        assert!((1.5..15.0).contains(&side), "只在左声道的内容：左耳比右耳响 {side:.1} dB");
+        let v = shared.voice_telemetry();
+        assert!(v.len() == 2 && (v[0][0] - 315.0).abs() < 1.0 && (v[1][0] - 45.0).abs() < 1.0, "{v:?}");
+
+        let manual = |az| Params { mode: crate::dsp::params::MotionMode::Manual, manual_az: az, manual_dist: 0.2, stereo_width: 0.0, room: false, ..music.clone() };
+        shared.set_config(Arc::new(EngineConfig::new(manual(90.0), None)));
+        let right = play(&mut pump, 260);
+        assert!(shared.voice_telemetry().is_empty());
+        assert!(right < -6.0, "摆到右边：右耳应更响，实际左 − 右 = {right:.1} dB");
+        shared.set_config(Arc::new(EngineConfig::new(manual(270.0), None)));
+        let left = play(&mut pump, 260);
+        assert!(left > 6.0, "摆到左边：左耳应更响，实际左 − 右 = {left:.1} dB");
+        assert_eq!(shared.playback_dropouts(), 0, "两头时钟相同（截的就是输出设备的声音），不该断流");
+    }
+
+    /// 收听：系统没有声音时（还没开始播放、播放停了截取也不再送），背景音、呼吸音、自动掏耳照样一直放，
+    /// 没有一块是空白；有声音时照常处理。断流最多记一次（播放停下的那一下）。
+    #[test]
+    fn captured_playback_keeps_generated_effects_without_system_sound() {
+        use crate::dsp::solo::Solo;
+        for (name, params) in [
+            ("雨声", Params { bg_level: 65.0, ..Params::default().style_music() }),
+            ("呼吸音", Params { blow_level: 70.0, blow_rate: 50.0, ..Params::default().style_music() }),
+            ("自动掏耳", Params { pick_level: 70.0, pick_rest: 0.0, ..Params::default().style_music() }),
+        ] {
+            let cfg = Arc::new(EngineConfig::new(params, None));
+            let shared = Arc::new(Shared::new(cfg.clone()));
+            let (tx_l, rx_l) = spsc::channel(FS_USIZE);
+            let (tx_r, rx_r) = spsc::channel(FS_USIZE);
+            let mut capture = stereo_sink(FS_USIZE as u32, tx_l, tx_r, shared.clone());
+            let mut pump = Pump::with_proc(Source::StereoRing(rx_l, rx_r), Proc::Solo(Solo::new(cfg, PostMode::Realtime, 0.0).with_pair()), shared.clone(), FS as f64);
+            let song = crate::dsp::testsig::test_song(4.0, 5);
+            let (mut l, mut r) = (vec![0f32; 512], vec![0f32; 512]);
+            // 每 0.5 秒里输出的峰值：生成的效果有间歇（呼吸、掏耳的停顿），按半秒看不会有整段空白
+            let mut peaks = Vec::new();
+            let mut peak = 0f32;
+            let mut at = 0;
+            for block in 0..(14 * FS_USIZE / 512) {
+                let t = block * 512;
+                // 前 4 秒没有声音；4–7 秒在放歌；之后截取不再送（播放停了）
+                if (4 * FS_USIZE..7 * FS_USIZE).contains(&t) && at + 512 <= song.len() {
+                    capture(&song[at..at + 512], &song[at..at + 512]);
+                    at += 512;
+                }
+                pump.fill(&mut l, &mut r);
+                peak = l.iter().chain(&r).fold(peak, |m, v| m.max(v.abs()));
+                if (block + 1) % (FS_USIZE / 2 / 512) == 0 {
+                    peaks.push(peak);
+                    peak = 0.0;
+                }
+            }
+            // 开头 1 秒是效果的淡入；之后每半秒都有声音
+            let quiet: Vec<usize> = peaks.iter().enumerate().skip(2).filter(|(_, &p)| p < 1e-4).map(|(i, _)| i).collect();
+            assert!(quiet.is_empty(), "{name}：这些半秒里没有声音 {quiet:?}（{peaks:?}）");
+            assert!(shared.playback_dropouts() <= 1, "{name}：断流 {} 次", shared.playback_dropouts());
+        }
     }
 
     #[test]
