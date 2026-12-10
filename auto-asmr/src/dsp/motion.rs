@@ -5,7 +5,6 @@ use super::filters::{Biquad, BUTTER_Q};
 use super::params::{MotionMode, Params, Via};
 use super::rng::Rng;
 use super::{smoothstep, CANAL_L0, CANAL_L_MIN, CTRL_DT, FS, HEAD_A, INEAR_MAX_CM, R_MAX, R_MIN};
-use std::collections::VecDeque;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// 一个控制块边界上的位置。
@@ -108,7 +107,7 @@ pub fn up_angle(az: f32, el: f32, r: f32) -> (f32, f32, f32) {
     (up, px.atan2(py).to_degrees().rem_euclid(360.0), px.hypot(py))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Seg {
     t0: f64,
     t1: f64,
@@ -119,6 +118,41 @@ struct Seg {
     bump: f32,
     /// 从头顶绕：方位角照"从前面绕"走，同时整条路径绕两耳连线向上转 90°。
     top: bool,
+}
+
+/// 一次走位最多有先退开、再贴耳两段。固定空间可在音频线程里交接走位。
+#[derive(Clone, Default)]
+struct MovePlan {
+    segments: [Seg; 2],
+    len: usize,
+}
+
+impl MovePlan {
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn push_back(&mut self, segment: Seg) {
+        self.segments[self.len] = segment;
+        self.len += 1;
+    }
+
+    fn front(&self) -> Option<&Seg> {
+        self.segments[..self.len].first()
+    }
+
+    fn back_mut(&mut self) -> Option<&mut Seg> {
+        self.segments[..self.len].last_mut()
+    }
+
+    fn pop_front(&mut self) {
+        self.segments[0] = self.segments[1];
+        self.len -= 1;
+    }
 }
 
 /// 从 a0 到 a1 的方位角增量（顺时针为正）。只有接近对穿（如左耳到右耳）时才需要选从前面还是后面绕。
@@ -139,9 +173,10 @@ fn arc_delta(a0: f32, a1: f32, front: Option<bool>) -> f32 {
     }
 }
 
+#[derive(Clone)]
 pub struct Motion {
     rng: Rng,
-    segs: VecDeque<Seg>,
+    segs: MovePlan,
     plan_az: f32,
     plan_r: f32,
     az: f32,
@@ -226,7 +261,7 @@ impl Motion {
         }
         Motion {
             rng: Rng::new(seed),
-            segs: VecDeque::new(),
+            segs: MovePlan::default(),
             plan_az: 270.0,
             plan_r: 0.105,
             az: 270.0,

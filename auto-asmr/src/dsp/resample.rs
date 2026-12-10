@@ -37,6 +37,11 @@ impl Resampler {
         self.behind = -1.0;
     }
 
+    /// 产出第一个样本之前需要等待的输入样本数。
+    pub fn lookahead(&self) -> usize {
+        self.half
+    }
+
     /// 送入一段输入，把产生的输出追加到 `out`。
     pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
         let taps = self.table.taps;

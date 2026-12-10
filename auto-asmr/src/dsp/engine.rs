@@ -664,6 +664,17 @@ impl Engine {
         self.live = on;
     }
 
+    /// 接续另一台引擎的走位和说话时钟，用于 Windows APO 已预备好的新引擎。
+    /// 下一控制块用新引擎的参数决定是否重排，包括从手动摆位平滑转回自动。
+    pub(crate) fn continue_motion_from(&mut self, previous: &Self) {
+        self.motion = previous.motion.clone();
+        self.tm = previous.tm;
+        self.n_blocks = previous.n_blocks;
+        self.n_speech = previous.n_speech;
+        self.pause_s = previous.pause_s;
+        self.amp_ms = previous.amp_ms;
+    }
+
     /// 单声道回放会合并两耳。合并前对齐直达声，避免两耳的到达时间差在相加时造成梳状滤波。
     pub(crate) fn set_mono_output(&mut self) {
         self.mono_output = true;

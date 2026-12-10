@@ -361,7 +361,7 @@ impl Mixer {
             rain: None,
             breath: None,
             pick: None,
-            rain_buf: [Vec::new(), Vec::new()],
+            rain_buf: std::array::from_fn(|_| vec![0.0; SCRATCH]),
             tele: Telemetry::default(),
             pair,
             kin: [KWeight::new(); MAX_VOICES],
@@ -651,11 +651,6 @@ impl Mixer {
             }
             // 背景音、呼吸音、自动掏耳：相加之后加一份，和单个音源的引擎一样在自动响度之后、限制器之前
             let rain_on = if self.rain.is_some() || self.breath.is_some() || self.pick.is_some() {
-                for b in self.rain_buf.iter_mut() {
-                    if b.len() < m {
-                        b.resize(SCRATCH, 0.0);
-                    }
-                }
                 let [bl, br] = &mut self.rain_buf;
                 render_extras(&mut self.rain, &mut self.breath, &mut self.pick, p.target_lufs, &mut bl[..m], &mut br[..m])
             } else {
@@ -761,6 +756,11 @@ impl LiveMix {
 
     pub fn mixer(&self) -> &Mixer {
         &self.mixer
+    }
+
+    /// 单声道输出时，在开始处理前对齐每个声源两耳的直达声。
+    pub fn set_mono_output(&mut self) {
+        self.mixer.set_mono_output();
     }
 
     /// 算法延时（样本）：和单个引擎的实时模式相同（只有第 2 个声音另外晚一点）。

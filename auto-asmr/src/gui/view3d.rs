@@ -161,9 +161,10 @@ impl View3d {
     }
 
     /// 画一帧。`active`：引擎在运行（实时或试听）。左键拖动会改 `params` 里的手动摆位。
-    /// `dots` 不为空时是多音频合成：画这几个音源（只看不拖，位置在左边的位置图上拖）。
-    pub fn ui(&mut self, ui: &mut egui::Ui, tele: &Telemetry, active: bool, params: &mut Params, dots: &[Dot]) {
-        let mix = !dots.is_empty();
+    /// 合成的音源在左边的位置图上拖。立体声对在这里拖动舞台中心。
+    pub fn ui(&mut self, ui: &mut egui::Ui, tele: &Telemetry, active: bool, params: &mut Params, dots: &[Dot], stereo_pair: bool) {
+        let multiple = !dots.is_empty();
+        let mix = multiple && !stereo_pair;
         ui.horizontal(|ui| {
             for (zh, en, y, p) in [("背后", "Back", 0.0, 0.0), ("正面", "Front", 180.0, 0.0), ("头顶", "Top", 0.0, 90.0), ("左侧", "Left", 90.0, 0.0), ("右侧", "Right", -90.0, 0.0), ("默认", "Default", DEF_YAW, DEF_PITCH)] {
                 if ui.small_button(t(zh, en)).clicked() {
@@ -202,7 +203,7 @@ impl View3d {
         }
 
         let src = to_xyz(tele.az, tele.el, tele.r);
-        if mix {
+        if multiple {
             self.trail.clear();
         } else if active {
             self.trail.push(src);
@@ -221,12 +222,13 @@ impl View3d {
                 Some(z) => z,
                 None => {
                     let norm = |p: &[f32; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
-                    let far = if mix {
-                        dots.iter().map(|d| norm(&d.xyz)).fold(0.0f32, f32::max)
-                    } else {
-                        let tgt = (params.mode == MotionMode::Manual).then(|| manual_xyz(params));
-                        self.trail.iter().chain(std::iter::once(&src)).chain(tgt.iter()).map(norm).fold(0.0f32, f32::max)
-                    };
+                    let tgt = (!mix && params.mode == MotionMode::Manual).then(|| manual_xyz(params));
+                    let far = self.trail.iter()
+                        .chain((!mix).then_some(&src))
+                        .chain(tgt.iter())
+                        .chain(dots.iter().map(|dot| &dot.xyz))
+                        .map(norm)
+                        .fold(0.0f32, f32::max);
                     // 留一段缓冲：音源快出画面或画面空得太多时才缩放，拖完松手画面不会马上跟着变
                     let fit = (far * 1.25).clamp(0.22, 3.2);
                     if fit > self.extent || fit < 0.55 * self.extent { fit } else { self.extent }
@@ -308,7 +310,7 @@ impl View3d {
         let speaking = active && tele.act > 0.5;
         let col = if !active { Color32::from_gray(140) } else if speaking { Color32::from_rgb(255, 120, 40) } else { Color32::from_rgb(190, 130, 95) };
         let mut drawn: Vec<(Pos2, f32, f32, Color32)> = Vec::new(); // 屏幕位置、深度、半径、颜色
-        if mix {
+        if multiple {
             for d in dots {
                 let c = if active { d.col } else { d.col.gamma_multiply(0.8) };
                 let (p, dd, rad) = draw_source(&mut ly, &cam, d.xyz, c, d.speaking, self.extent);

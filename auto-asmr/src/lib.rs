@@ -6,6 +6,8 @@ pub mod config;
 pub mod dsp;
 pub mod live;
 pub mod spsc;
+#[cfg(windows)]
+pub mod apo_live;
 #[cfg(feature = "files")]
 pub mod batch;
 #[cfg(feature = "files")]

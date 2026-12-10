@@ -10,6 +10,8 @@ use crate::dsp::{FS, HEAD_A, R_MIN};
 mod view3d;
 mod download;
 mod file_manager;
+#[cfg(windows)]
+mod windows_apo;
 
 use crate::batch;
 use crate::dsp::align::Alignment;
@@ -230,6 +232,14 @@ impl MixAudio {
 type MixDecoded = Result<MixAudio, (Vec<PathBuf>, u8, String)>;
 
 pub struct App {
+    #[cfg(windows)]
+    apo: windows_apo::Controls,
+    #[cfg(windows)]
+    direct_mic: Option<bool>,
+    #[cfg(windows)]
+    listen_tab: bool,
+    #[cfg(windows)]
+    listen_has_pose: bool,
     s: Saved,
     cfg: Arc<EngineConfig>,
     sent: Params,
@@ -399,6 +409,8 @@ impl App {
                 self.stop();
                 let mode = s.params.mode;
                 self.s = s;
+                #[cfg(windows)]
+                { self.listen_tab = false; }
                 self.last_mode = mode;
                 self.auto_mode = if mode == MotionMode::Manual { MotionMode::Sweep } else { mode };
                 self.auto_level_follow = if mode == MotionMode::Manual { Params::default_level_follow(MotionMode::Sweep) } else { self.s.params.level_follow };
@@ -443,6 +455,14 @@ impl App {
         let s_level_follow = s.params.level_follow;
         let is_shot = shot.is_some();
         let mut app = App {
+            #[cfg(windows)]
+            apo: windows_apo::Controls::default(),
+            #[cfg(windows)]
+            direct_mic: None,
+            #[cfg(windows)]
+            listen_tab: false,
+            #[cfg(windows)]
+            listen_has_pose: false,
             sent: s.params.clone(),
             s,
             cfg,
@@ -621,7 +641,7 @@ impl App {
     }
 
     fn microphone_running(&self) -> bool {
-        self.rt.is_some() && !self.rt_preview && !self.rt_background
+        self.rt.is_some() && !self.rt_preview && !self.rt_background && !self.listening()
     }
 
     fn stop(&mut self) {
@@ -655,7 +675,21 @@ impl App {
 
     /// 实时（主播）页的左右双人是否打开：麦克风的声音一左一右两个人说。
     fn mic_duo(&self) -> bool {
-        self.s.tab == Tab::Realtime && self.s.rt_duo_ms > 0.0
+        self.s.tab == Tab::Realtime && !self.listening() && self.s.rt_duo_ms > 0.0
+    }
+
+    fn listening(&self) -> bool {
+        #[cfg(windows)]
+        { self.listen_tab && self.s.tab == Tab::Realtime }
+        #[cfg(not(windows))]
+        { false }
+    }
+
+    fn listen_has_pose(&self) -> bool {
+        #[cfg(windows)]
+        { self.listening() && self.listen_has_pose }
+        #[cfg(not(windows))]
+        { false }
     }
 
     /// 试听、位置图按"几个声音合成"来：多音频合成，或左右双人（同一个音频当成两个声音）。
@@ -1726,18 +1760,22 @@ impl App {
                 });
                 ui.label(t("帧", "frames")).on_hover_text(t("越小延迟越低；出现爆音就调大", "Smaller = lower latency; increase if you hear crackles"));
                 if with_input {
-                    ui.label(t("输入声道", "Input ch"));
-                    let txt = if self.s.in_channel == usize::MAX { t("混合", "Mix").to_string() } else { (self.s.in_channel + 1).to_string() };
-                    egui::ComboBox::from_id_salt("inch").width(60.0).selected_text(txt).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.s.in_channel, 0, "1");
-                        ui.selectable_value(&mut self.s.in_channel, 1, "2");
-                        ui.selectable_value(&mut self.s.in_channel, usize::MAX, t("混合", "Mix"));
-                    });
+                    self.ui_input_channel(ui);
                 }
             });
             if with_input && self.devices.inputs.is_empty() {
                 ui.colored_label(Color32::from_rgb(220, 150, 60), t("没有找到输入设备（麦克风）", "No input device (microphone) found"));
             }
+        });
+    }
+
+    fn ui_input_channel(&mut self, ui: &mut egui::Ui) {
+        ui.label(t("输入声道", "Input ch"));
+        let txt = if self.s.in_channel == usize::MAX { t("混合", "Mix").to_string() } else { (self.s.in_channel + 1).to_string() };
+        egui::ComboBox::from_id_salt("inch").width(60.0).selected_text(txt).show_ui(ui, |ui| {
+            ui.selectable_value(&mut self.s.in_channel, 0, "1");
+            ui.selectable_value(&mut self.s.in_channel, 1, "2");
+            ui.selectable_value(&mut self.s.in_channel, usize::MAX, t("混合", "Mix"));
         });
     }
 
@@ -1800,7 +1838,7 @@ impl App {
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(if resp.is_pointer_button_down_on() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
             }
-            if self.rt.is_none() && !mixing {
+            if self.rt.is_none() && !self.listen_has_pose() && !mixing {
                 // 没在运行：圆点直接显示摆好的位置
                 let pr = &self.s.params;
                 let (az, el, r) = lift_tilt(pr.manual_az, pr.manual_dist, 0.0, pr.manual_tilt);
@@ -1939,12 +1977,14 @@ impl App {
             return;
         }
 
-        let active = self.rt.is_some();
+        let active = self.rt.is_some() || self.listen_has_pose();
         // 立体声对（听歌）：左右声道各一个声源。试听中用引擎报告的位置；没在试听时（文件页、会按立体声处理）按参数画出
         // 摆好的位置，拖「立体声宽度」时马上看得到
         let pair: Vec<[f32; 4]> = if active {
             self.pair_tele.clone()
-        } else if self.s.tab == Tab::File && self.ch_key() == 4 && (self.decoded.is_none() || self.decoded_r.is_some()) {
+        } else if self.listening() && self.s.params.stereo_width > 0.0
+            || (self.s.tab == Tab::File && self.ch_key() == 4 && (self.decoded.is_none() || self.decoded_r.is_some()))
+        {
             let pr = &self.s.params;
             let ((az, el, r), _) = crate::dsp::tone::rest_pose(pr);
             (self.tele.az, self.tele.el, self.tele.r) = (az, el, r);
@@ -2023,6 +2063,15 @@ impl App {
             ui.horizontal(|ui| {
                 self.ui_radar(ui, 192.0);
                 ui.vertical(|ui| {
+                    if self.listening() {
+                        let info = if self.listen_has_pose() {
+                            t("显示实际播放位置。", "Showing live playback position.")
+                        } else {
+                            t("位置预览。播放音频时会显示实际声源位置。", "Position preview. Play audio to see the live source position.")
+                        };
+                        ui.weak(info);
+                        return;
+                    }
                     let tl = self.tele;
                     let dbs = |v: f32| if v < -100.0 { "—".to_string() } else { format!("{v:.0} dB") };
                     Self::meter(ui, t("输入", "In"), (tl.in_db + 60.0) / 60.0, tl.in_db > -3.0, dbs(tl.in_db));
@@ -2122,12 +2171,50 @@ impl App {
             ui.set_width(ui.available_width());
             self.ui_duo_block(ui, false, true);
         });
+        #[cfg(windows)]
+        {
+            self.apo.ensure_status(ui.ctx());
+            if self.direct_mic.is_none() {
+                self.direct_mic = self.apo.capture_registered();
+            }
+            let mut direct = self.direct_mic.unwrap_or(false);
+            if ui.selectable_label(direct, t("直接处理默认麦克风（实验）", "Process default microphone (experimental)")).clicked() {
+                self.stop();
+                self.status.clear();
+                direct = !direct;
+                self.direct_mic = Some(direct);
+            }
+            if direct {
+                ui.horizontal_wrapped(|ui| {
+                    self.ui_input_channel(ui);
+                    self.ui_apo_output(ui);
+                });
+                self.apo.ui(ui, &self.s, windows_apo::Target::Capture);
+                return;
+            }
+        }
         let background_output = self.rt_background.then(|| (self.s.host.clone(), self.s.output.clone(), self.s.buffer));
         self.ui_devices(ui, true);
         if background_output.is_some_and(|(host, output, buffer)| host != self.s.host || output != self.s.output || buffer != self.s.buffer) {
             self.stop_background();
         }
         self.ui_status(ui);
+        #[cfg(windows)]
+        let apo_blocks_mic = self.apo.capture_may_duplicate(self.s.input.as_deref());
+        #[cfg(not(windows))]
+        let apo_blocks_mic = false;
+        #[cfg(windows)]
+        if apo_blocks_mic {
+            let note = if self.apo.checking_status() {
+                t("正在检查麦克风的 Windows 效果。", "Checking Windows microphone effects.")
+            } else {
+                t(
+                    "所选输入可能已经通过 Windows APO 处理。请在「直接处理默认麦克风」中卸载效果，或选择另一个输入设备。",
+                    "The selected input may already be processed by Windows APO. Remove the effect under Process default microphone or choose another input.",
+                )
+            };
+            ui.label(RichText::new(note).small());
+        }
         ui.horizontal_wrapped(|ui| {
             let running = self.microphone_running();
             let audition = if self.rt_background { t("停止试听", "Stop preview") } else { t("试听背景音", "Preview background audio") };
@@ -2142,7 +2229,7 @@ impl App {
                     self.start_background();
                 }
             }
-            if ui.add_enabled(!running, egui::Button::new(RichText::new(t("开始", "Start")).strong()).min_size(egui::vec2(96.0, 30.0))).clicked() {
+            if ui.add_enabled(!running && !apo_blocks_mic, egui::Button::new(RichText::new(t("开始", "Start")).strong()).min_size(egui::vec2(96.0, 30.0))).clicked() {
                 self.start_mic();
             }
             if ui.add_enabled(self.microphone_running(), egui::Button::new(t("停止", "Stop")).min_size(egui::vec2(96.0, 30.0))).clicked() {
@@ -2166,6 +2253,34 @@ impl App {
             .small()
             .weak(),
         );
+    }
+
+    #[cfg(windows)]
+    fn ui_apo_output(&mut self, ui: &mut egui::Ui) {
+        ui.radio_value(&mut self.s.dry, false, t("输出效果", "Effect"));
+        ui.radio_value(&mut self.s.dry, true, t("旁路效果", "Bypass"));
+    }
+
+    #[cfg(windows)]
+    fn ui_listen(&mut self, ui: &mut egui::Ui) {
+        self.apo.ui_listen(ui, &self.s);
+        let pose = self.apo.listen_pose(ui.ctx());
+        if self.listen_has_pose && pose.is_none() {
+            self.trail.clear();
+            self.view3d.clear_trail();
+        }
+        self.listen_has_pose = pose.is_some();
+        self.pair_tele.clear();
+        let (az, el, r) = if let Some(pose) = pose {
+            if let Some(pair) = pose.sources {
+                self.pair_tele.extend(pair.map(|[az, el, r]| [az, el, r, 0.0]));
+            }
+            (pose.az, pose.el, pose.r)
+        } else {
+            crate::dsp::tone::rest_pose(&self.s.params).0
+        };
+        self.tele = Telemetry { az, el, r, in_db: -120.0, out_db: -120.0, ..Default::default() };
+        self.ui_status(ui);
     }
 
     /// 文件页上方：待转换的文件列表（可多选添加、拖进窗口、点选试听），以及输出位置。
@@ -3562,7 +3677,7 @@ impl App {
             if mode == MotionMode::Manual {
                 self.auto_mode = self.last_mode;
                 self.auto_level_follow = self.sent.level_follow;
-                if self.rt.is_some() && !self.rt_background
+                if (self.listening() || (self.rt.is_some() && !self.rt_background))
                     && self.s.params.manual_az == self.sent.manual_az
                     && self.s.params.manual_dist == self.sent.manual_dist
                     && self.s.params.manual_tilt == self.sent.manual_tilt
@@ -3778,6 +3893,11 @@ impl App {
             if self.rt_background {
                 self.stop_background();
             }
+            #[cfg(windows)]
+            if self.listen_tab {
+                self.stop();
+                self.listen_tab = false;
+            }
             self.add_files(dropped, true);
             self.s.tab = Tab::File;
         }
@@ -3818,17 +3938,34 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(windows)]
+        self.apo.poll();
         self.poll(&ctx);
         egui::Panel::top("top").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.heading("auto-asmr");
                 ui.add_space(12.0);
-                let before = self.s.tab;
-                ui.selectable_value(&mut self.s.tab, Tab::Realtime, RichText::new(t("  实时（主播）  ", "  Real-time  ")).size(15.0));
-                ui.selectable_value(&mut self.s.tab, Tab::File, RichText::new(t("  文件转换  ", "  File  ")).size(15.0));
-                if before != self.s.tab {
+                let before = (self.s.tab, self.listening());
+                if ui.selectable_label(self.s.tab == Tab::Realtime && !self.listening(), RichText::new(t("  主播模式  ", "  Streamer  ")).size(15.0)).clicked() {
+                    self.s.tab = Tab::Realtime;
+                    #[cfg(windows)]
+                    { self.listen_tab = false; }
+                }
+                #[cfg(windows)]
+                if ui.selectable_label(self.listen_tab, RichText::new(t("  收听  ", "  Listen  ")).size(15.0)).clicked() {
+                    self.s.tab = Tab::Realtime;
+                    self.listen_tab = true;
+                }
+                if ui.selectable_label(self.s.tab == Tab::File, RichText::new(t("  文件转换  ", "  File  ")).size(15.0)).clicked() {
+                    self.s.tab = Tab::File;
+                    #[cfg(windows)]
+                    { self.listen_tab = false; }
+                }
+                if before != (self.s.tab, self.listening()) {
                     self.stop();
+                    self.trail.clear();
+                    self.view3d.clear_trail();
                     self.status.clear();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3870,6 +4007,11 @@ impl eframe::App for App {
             });
             egui::ScrollArea::vertical().id_salt("leftscroll").show(ui, |ui| {
                 ui.add_space(6.0);
+                #[cfg(windows)]
+                if self.listening() {
+                    self.ui_listen(ui);
+                    return;
+                }
                 match self.s.tab {
                     Tab::Realtime => self.ui_realtime(ui),
                     Tab::File => self.ui_file(ui),
@@ -3918,10 +4060,27 @@ impl eframe::App for App {
         // 3D 观察窗：只有打开时才绘制。合成时画每个音源（各自的颜色和编号）
         if self.s.view3d {
             let mut open = true;
-            let (tele, active) = (self.tele, self.rt.is_some());
+            let (tele, active) = (self.tele, self.rt.is_some() || self.listen_has_pose());
+            let listen_pair = self.listening() && if active {
+                self.pair_tele.len() == 2
+            } else {
+                self.s.params.stereo_width > 0.0
+            };
             let dots: Vec<view3d::Dot> = if mix {
                 let live = active && self.rt_mix;
                 self.mix_positions().iter().enumerate().map(|(k, q)| view3d::Dot { xyz: view3d::to_xyz(q[0], q[1], q[2]), col: VOICE_COLORS[k], label: (k + 1).to_string(), speaking: live && q[3] > 0.5 }).collect()
+            } else if listen_pair {
+                let positions = if active {
+                    [self.pair_tele[0], self.pair_tele[1]]
+                } else {
+                    mix::pair_offsets(self.s.params.stereo_width).map(|offset| [(tele.az + offset).rem_euclid(360.0), tele.el, tele.r, 0.0])
+                };
+                positions.into_iter().enumerate().map(|(k, position)| view3d::Dot {
+                    xyz: view3d::to_xyz(position[0], position[1], position[2]),
+                    col: VOICE_COLORS[k],
+                    label: [t("左", "L"), t("右", "R")][k].into(),
+                    speaking: false,
+                }).collect()
             } else {
                 Vec::new()
             };
@@ -3933,7 +4092,7 @@ impl eframe::App for App {
                 .default_size([360.0, 400.0])
                 .min_size([240.0, 280.0])
                 .resizable(true)
-                .show(&ctx, |ui| v.ui(ui, &tele, active, params, &dots));
+                .show(&ctx, |ui| v.ui(ui, &tele, active, params, &dots, listen_pair));
             if !open {
                 self.s.view3d = false;
             }
@@ -3942,6 +4101,11 @@ impl eframe::App for App {
         }
 
         self.sync_params();
+        #[cfg(windows)]
+        {
+            let listen_settings = self.listening().then_some(&self.s);
+            self.apo.update_render_config(&ctx, listen_settings);
+        }
 
         if self.rt.is_some() || self.job.is_some() || self.decoding.is_some() || self.mix_decoding.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));

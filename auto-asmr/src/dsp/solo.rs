@@ -58,7 +58,8 @@ impl Solo {
         }
     }
 
-    pub(crate) fn set_mono_output(&mut self) {
+    /// 单声道输出时，在开始处理前对齐两耳的直达声。
+    pub fn set_mono_output(&mut self) {
         self.mono_output = true;
         self.one.set_mono_output();
         if let Some(pair) = &mut self.pair {
@@ -76,6 +77,17 @@ impl Solo {
 
     pub fn config(&self) -> &Arc<EngineConfig> {
         self.one.config()
+    }
+
+    /// 在替换 APO 引擎时延续走位。单／双声源切换时，以原走位的中心衔接。
+    pub fn continue_motion_from(&mut self, previous: &Self) {
+        let sources = previous.pair().unwrap_or([&previous.one; 2]);
+        self.one.continue_motion_from(sources[0]);
+        if let Some(pair) = &mut self.pair {
+            for (channel, source) in sources.into_iter().enumerate() {
+                pair.engine_mut(channel).continue_motion_from(source);
+            }
+        }
     }
 
     /// 上一段是不是按立体声对处理的。
