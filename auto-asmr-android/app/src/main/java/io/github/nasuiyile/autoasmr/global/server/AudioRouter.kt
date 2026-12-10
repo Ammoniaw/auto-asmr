@@ -26,7 +26,7 @@ import kotlin.math.min
  * 1. 先建两条输出流（拿到会话号）。
  * 2. 注册动态音频策略，里面两个混音（一路一个），按用途分；都排除自己的 UID 和两条输出流的会话号，只回环（ROUTE_FLAG_LOOP_BACK）。
  * 3. 从策略给每个混音建录音端并开始录：这一刻起，匹配到的 App 的声音改送进 remote submix，不再出现在耳机里。
- * 4. 每路一个音频线程：录音端来多少取多少 → 引擎处理（每路一个处理器，参数共用；监听原声时不处理，同安卓版）→
+ * 4. 每路一个音频线程：录音端来多少取多少 → 引擎处理（每路一个处理器，参数共用）→
  *    输出节拍（rust/src/pace.rs）→ 写进这一路的输出流。连续 2 秒全是静音就暂停这一路的输出流，所以没有通话时通话一路不占输出。
  *
  * 延迟：截到的声音一阵一阵地来（remote submix 每次交出约 21 ms），输出流按声卡的时钟取走，中间攒着的就是我们多出来的延迟。
@@ -259,7 +259,7 @@ internal class AudioRouter(private val emit: (String) -> Unit) {
     /**
      * 找出绕开了拦截规则的播放，单独截下来（统计线程每秒调一次）。
      *
-     * App 给播放流指定了输出设备（`AudioTrack.setPreferredDevice`，AAudio / Oboe 的 `setDeviceId`；语音房这类 App 的
+     * App 给播放流指定了输出设备（`AudioTrack.setPreferredDevice`，AAudio / Oboe 的 `setDeviceId`；语音房、通话这类 App 的
      * 语音 SDK 自己管耳机 / 蓝牙 / 外放时常这样做）时，系统先按指定的设备放，根本不看动态音频策略
      * （AOSP `AudioPolicyMixCollection::getOutputForAttr`："Explicit routing is higher priority than dynamic policy"），
      * 回环规则截不到，原声直接进耳机。只有二级混音（ROUTE_FLAG_LOOP_BACK_RENDER）不管去向都会复制一份，所以：
@@ -267,10 +267,19 @@ internal class AudioRouter(private val emit: (String) -> Unit) {
      * 1. 每秒看一遍各 App 正在放的播放器：用途在拦截范围里、去向不是 remote submix 的，就是绕开了的。
      * 2. 按 (UID, 是不是通话) 分组，每组建一路：二级混音（只要这个 App 的这类用途）→ 录音端 → 处理器 → 自己的输出流。
      * 3. 这一路录到声音（说明真的截得到）之后，才把那几个播放器的音量系数设成 0（原声静音），同时这一路开始出声；
-     *    录不到（低延迟直通流、App 禁止被录等）就不静音，照常放原声，不会变成没声音。之后每秒重设一次 0（系统通话结束时会把它恢复成 1）。
-     * 4. 这一组 [TEE_IDLE_MS] 没再出现绕开的播放器、或者同一组里出现了被正常截到的播放器（二级混音会把它再录一份、处理两遍），
-     *    就撤掉这一路，静音过的播放器恢复音量。停止拦截时也一样。
+     *    录不到（App 禁止被录、低延迟直通流等）就不静音，照常放原声，不会变成没声音。之后每秒重设一次 0（系统通话结束时会把它恢复成 1）。
+     *    谁都不许录（ALLOW_CAPTURE_BY_NONE）的一看就知道录不到，不建。
+     * 4. 这一组 [TEE_IDLE_MS] 没再出现绕开的播放器就撤掉这一路，静音过的播放器恢复音量。停止拦截时也撤掉。
      *
+     * 同一类声音（通话、媒体各算一类）里有别的声音正被规则正常截着时不单独截（已经在截的撤掉）：这时系统会把这一类的播放流
+     * 不停地作废重建，每秒七八次，两边的声音都一卡一卡的（模拟器上实测：别的 App 或同一个 App 的同类声音被正常截着、
+     * 再单独截一个指定了设备的，就会这样；不单独截、或者两者不是同一类时不会）。看 AOSP 的源码，大概是单独截的那一路开始放时，
+     * 系统按"指定了设备的播放开始了"重查这一类声音的去向（`AudioPolicyManager::startSource` → `checkStrategyRoute`），
+     * 发现这一类还在别的输出（正常截着的那个 remote submix）上，就作废这一类的全部播放流，重建之后又是一遍。
+     * 同一个 App 里有的声音指定了设备、有的被正常截到时，二级混音还会把截到的那些再录一份。所以这些时候指定了设备的那些照常放原声，
+     * 原因写进日志和 [bypassNote]（界面上显示）。
+     *
+     * 截到的组也写进日志（每组一次），某个 App 没有效果时看得出它是没截到，还是截到了但从单声道的设备放出（见 [Lane.checkChannels]）。
      * 服务进程被强行杀掉时来不及恢复：那几个播放器会一直静音，直到 App 重新建播放流（比如退出语音房再进）。
      */
     @Synchronized
@@ -288,17 +297,51 @@ internal class AudioRouter(private val emit: (String) -> Unit) {
         for (p in players) {
             if (!p.started || p.uid in excludeUids || (onlyUids.isNotEmpty() && p.uid !in onlyUids)) continue
             val voice = p.usage in VOICE_USAGES
-            if (!voice && p.usage !in MEDIA_USAGES) continue
-            val dev = p.deviceType ?: continue
-            val key = p.uid to voice
-            if (dev == AudioDeviceInfo.TYPE_REMOTE_SUBMIX) captured += key else bypass.getOrPut(key) { mutableListOf() } += p
-        }
-        for ((key, ps) in bypass) {
-            if (key in captured) {
-                warnOnce("mixed$key", "${appName(key.first)} 有的声音指定了输出设备、有的没有：单独截会把没指定的那些再录一份，所以不单独截，指定了设备的那些还是原声")
+            if (!voice && p.usage !in MEDIA_USAGES) {
+                logOnce("other${p.uid}/${p.usage}", "${appName(p.uid)} 在放「${usageName(p.usage)}」用途的声音：不在拦截范围（只截媒体、游戏、未知、语音通话），照常放出")
                 continue
             }
-            val tee = tees[key] ?: openTee(key, ps.first().deviceType) ?: continue
+            val key = p.uid to voice
+            val dev = p.deviceType
+            if (dev == null) {
+                warnOnce("nodev$key", "${groupName(key)} 在出声，系统却没说它从哪个设备放出：看不出有没有绕开拦截")
+                continue
+            }
+            if (dev == AudioDeviceInfo.TYPE_REMOTE_SUBMIX) captured += key else bypass.getOrPut(key) { mutableListOf() } += p
+        }
+        for (key in captured) logOnce("cap$key", "截到 ${groupName(key)} 的声音，在处理")
+
+        for ((key, tee) in tees.toList()) {
+            when {
+                key in captured -> closeTee(key, if (key in bypass) "同一个 App 里有的声音被正常截到了" else "它的声音又能被正常截到了")
+                captured.any { it.second == key.second } -> closeTee(key, "同时有别的${kindName(key.second)}被正常截着，再单独截会让系统不停地重建播放流")
+                key !in bypass && now - tee.lastBypass > TEE_IDLE_MS -> closeTee(key, "${TEE_IDLE_MS / 1000} 秒没再放")
+            }
+        }
+        val stuck = ArrayList<String>()
+        for ((key, ps) in bypass) {
+            val head = "${groupName(key)} 的声音指定了输出设备（${deviceName(ps.first().deviceType)}），绕开了拦截规则"
+            val why = when {
+                key in captured -> "有的指定了输出设备、有的被截到了".also {
+                    warnOnce("mixed$key", "$head；它还有别的声音被正常截到了。这时单独截会把截到的那些再录一份，还会让系统不停地重建它的播放流（一卡一卡的），所以不单独截，指定了设备的那些照常放原声")
+                }
+                captured.any { it.second == key.second } -> "指定了输出设备，同时有别的${kindName(key.second)}在处理".also {
+                    warnOnce("busy$key", "$head；同时有别的${kindName(key.second)}被正常截着，这时单独截会让系统不停地重建这一类的播放流（两边都一卡一卡的），所以先不单独截，它照常放原声。别的${kindName(key.second)}停下后会再试")
+                }
+                ps.any { it.capturePolicy == AudioAttributes.ALLOW_CAPTURE_BY_NONE } -> "指定了输出设备，又不许任何录音".also {
+                    warnOnce("nocap$key", "$head；它又不许任何录音（包括系统），单独截也录不到，照常放原声")
+                }
+                else -> null
+            }
+            if (why != null) {
+                stuck += "${groupName(key)}（$why）"
+                continue
+            }
+            val tee = tees[key] ?: openTee(key, ps.first().deviceType)
+            if (tee == null) {
+                stuck += "${groupName(key)}（指定了输出设备，单独截建不起来）"
+                continue
+            }
             tee.lastBypass = now
             if (tee.heard) {
                 for (p in ps) {
@@ -310,25 +353,52 @@ internal class AudioRouter(private val emit: (String) -> Unit) {
                     emit("log 已截到 ${tee.name} 的声音，原声静音（${tee.muted.size} 个播放器）")
                 }
             } else if (now - tee.since > TEE_DEAF_MS) {
-                warnOnce("deaf$key", "${tee.name}：单独截的这一路 ${TEE_DEAF_MS / 1000} 秒里还没录到声音。它一直在出声的话，说明这样也截不到（例如低延迟直通流、App 禁止被录），原声照常放")
+                warnOnce("deaf$key", "${tee.name}：单独截的这一路 ${TEE_DEAF_MS / 1000} 秒里还没录到声音。它一直在出声的话，说明这样也截不到（例如 App 禁止被录、低延迟直通流），原声照常放")
+                stuck += "${tee.name}（指定了输出设备，单独截也录不到）"
             }
         }
-        for ((key, tee) in tees.toList()) {
-            when {
-                key in captured -> closeTee(key, "它的声音又能被正常截到了")
-                now - tee.lastBypass > TEE_IDLE_MS -> closeTee(key, "${TEE_IDLE_MS / 1000} 秒没再放")
-            }
-        }
-        bypassNote = tees.values.joinToString("，") { "${it.name}${if (it.hold) "（等声音）" else ""}" }
+        updateNote(stuck)
     }
 
-    private val warned = HashSet<String>()
+    /** 界面上那一行：单独截下的、截不到的（[stuck] 是截不到的组和原因）。 */
+    private fun updateNote(stuck: List<String> = emptyList()) {
+        val done = tees.values.filter { !it.hold }.map { it.name }
+        val waiting = tees.values.filter { it.hold && SystemClock.elapsedRealtime() - it.since <= TEE_DEAF_MS }.map { it.name }
+        bypassNote = listOfNotNull(
+            done.takeIf { it.isNotEmpty() }?.joinToString("、", "单独截下："),
+            waiting.takeIf { it.isNotEmpty() }?.joinToString("、", "正在单独截："),
+            stuck.takeIf { it.isNotEmpty() }?.joinToString("、", "截不到："),
+        ).joinToString("\n")
+    }
+
+    /** 记过一次的日志（音频线程之外，查声道数的线程也会记，所以要线程安全）。 */
+    private val warned: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
 
     private fun warnOnce(key: String, msg: String) {
         if (warned.add(key)) emit("warn $msg")
     }
 
+    private fun logOnce(key: String, msg: String) {
+        if (warned.add(key)) emit("log $msg")
+    }
+
     private fun appName(uid: Int): String = HiddenAudio.packageOf(uid) ?: "UID $uid"
+
+    private fun groupName(key: Pair<Int, Boolean>): String = appName(key.first) + if (key.second) "（通话）" else ""
+
+    private fun kindName(voice: Boolean): String = if (voice) "通话声音" else "媒体声音"
+
+    private fun usageName(usage: Int): String = when (usage) {
+        AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING -> "通话提示音"
+        AudioAttributes.USAGE_ALARM -> "闹钟"
+        AudioAttributes.USAGE_NOTIFICATION, AudioAttributes.USAGE_NOTIFICATION_EVENT -> "通知"
+        AudioAttributes.USAGE_NOTIFICATION_RINGTONE -> "铃声"
+        AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY -> "无障碍"
+        AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE -> "导航语音"
+        AudioAttributes.USAGE_ASSISTANCE_SONIFICATION -> "系统提示音"
+        AudioAttributes.USAGE_ASSISTANT -> "语音助手"
+        else -> "用途 $usage"
+    }
 
     private fun deviceName(type: Int?): String = when (type) {
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "扬声器"
@@ -346,7 +416,7 @@ internal class AudioRouter(private val emit: (String) -> Unit) {
         val now = SystemClock.elapsedRealtime()
         teeFailed[key]?.let { if (now - it < TEE_RETRY_MS) return null }
         val (uid, voice) = key
-        val name = appName(uid) + if (voice) "（通话）" else ""
+        val name = groupName(key)
         val l = Lane(name, voice, if (voice) VOICE_USAGES else MEDIA_USAGES, tee = true)
         try {
             emit("warn $name 的声音指定了输出设备（${deviceName(device)}），绕开了拦截规则：单独截一份来处理，截到后把原声静音")
@@ -391,7 +461,7 @@ internal class AudioRouter(private val emit: (String) -> Unit) {
         releaseLane(l)
         warned.remove("deaf$key")
         emit("log 不再单独截 ${l.name}（$why）" + if (l.muted.isNotEmpty()) "，原声恢复音量" else "")
-        bypassNote = tees.values.joinToString("，") { it.name }
+        updateNote()
     }
 
     private fun closeTees(why: String) {
@@ -464,6 +534,7 @@ internal class AudioRouter(private val emit: (String) -> Unit) {
         @Volatile var wantVoice = voice
         private var lastCheck = -CHECK_GAP_MS
         private var lastChannels: Int? = null
+        private var lastDevice: Int? = null
 
         @Volatile var peakIn = 0f
         @Volatile var peakOut = 0f
@@ -505,13 +576,19 @@ internal class AudioRouter(private val emit: (String) -> Unit) {
                 }
                 if (!running || !outVoice) return@Thread
                 val ch = HiddenAudio.outputChannels(session)
+                val dev = runCatching { track?.routedDevice?.type }.getOrNull()
                 if (ch == 1) {
                     wantVoice = false
                     emit("warn 这台手机把语音通话用途的声音放在单声道输出上，通话一路改用媒体用途（处理后的通话声音跟媒体音量走）")
-                } else if (ch != lastChannels) {
-                    emit("log 通话一路的输出：${ch?.let { "$it 声道" } ?: "声道数查不到"}")
+                } else if (ch != lastChannels || dev != lastDevice) {
+                    emit("log ${name}一路的输出：${dev?.let { deviceName(it) } ?: "设备查不到"}，${ch?.let { "$it 声道" } ?: "声道数查不到"}")
+                }
+                // 听筒、蓝牙耳机的通话协议本身只有一个声道：处理过了，但左右的效果听不出来
+                if (dev == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE || dev == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                    warnOnce("mono$dev", "${name}一路现在从${deviceName(dev)}放出，只有一个声道：声音处理过了，但听不出左右和远近的效果（戴有线耳机就听得出来）")
                 }
                 lastChannels = ch
+                lastDevice = dev
             }, "asmr-check").apply { isDaemon = true; start() }
         }
 
@@ -675,7 +752,6 @@ internal class AudioRouter(private val emit: (String) -> Unit) {
                         quietRun = 0
                     }
                 }
-                // 原声时也交给处理器：Rust 那边不进引擎，只乘输出增益、过峰值限制器
                 if (proc != 0L) {
                     val t0 = System.nanoTime()
                     Engine.procProcess(proc, buf, frames)

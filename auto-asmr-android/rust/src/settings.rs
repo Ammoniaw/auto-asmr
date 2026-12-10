@@ -1,7 +1,7 @@
 //! 全局设置：整份共用的 [`Saved`]（桌面版的配置文件格式，见 `auto_asmr::config`），其中的参数生成引擎配置。
 //!
 //! - 导入桌面版的配置时整份换掉，桌面版独有的设置（音频设备、缓冲、文件转换……）原样留着，导出时一起写回去，
-//!   带回电脑照样能用。安卓用得上的是 `params` 和 `dry`（输出效果 / 监听原声）。
+//!   带回电脑照样能用。安卓用得上的是 `params`；桌面版的「监听原声」（`dry`）也只是原样留着——安卓版没有原声，总是加效果。
 //! - 界面（Kotlin）按字段读写参数（JSON）。几个界面上的换算量（贴耳距离、离头距离、移动频率、降噪滑条）是
 //!   「虚拟字段」，读写都调用库里 `Params` 的同名方法，和桌面版界面的操作完全一样；换左右移动的方式时
 //!   「响度随位置变化」跟着换成默认值，也和桌面版一样。
@@ -12,7 +12,7 @@
 //! - 主播模式（拦截麦克风，见 `crate::Processor` 的 `mic`）用的是桌面版实时页那一份：延迟是 `rt_duo_ms`，引擎配置带着
 //!   背景音（雨声和人声一起送出去，同桌面版主播模式），合成配置在 [`Global::mic_duo`]。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use auto_asmr::config::{self, ConfigError, Saved};
@@ -56,8 +56,6 @@ fn voice_params(p: &Params) -> Params {
 pub static GLOBAL: Mutex<Option<Global>> = Mutex::new(None);
 /// 配置的版本号：每换一次加一，音频线程据此决定要不要换配置。
 pub static CFG_VER: AtomicU64 = AtomicU64::new(1);
-/// 监听原声（配置里的 `dry`）：音频线程每次回调直接读它（[`crate::Processor`] 原声时不进引擎，只乘输出增益、过限制器）。
-pub static DRY: AtomicBool = AtomicBool::new(false);
 
 pub fn with_global<R>(f: impl FnOnce(&mut Global) -> R) -> R {
     let mut g = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -88,7 +86,6 @@ fn commit(g: &mut Global) {
     g.cfg_voice = Arc::new(EngineConfig::new(voice_params(&g.saved.params), Some(&g.cfg_voice)));
     g.duo = duo_for(&g.saved, &g.cfg_voice, g.duo.as_deref());
     g.mic_duo = mic_duo_for(&g.saved, &g.cfg, g.mic_duo.as_deref());
-    DRY.store(g.saved.dry, Ordering::Relaxed);
     CFG_VER.fetch_add(1, Ordering::Release);
 }
 
@@ -140,11 +137,6 @@ pub fn update_doc(key: &str, v: Value) -> Result<(), String> {
         }
         Ok(())
     })
-}
-
-pub fn set_dry(dry: bool) {
-    with_global(|g| g.saved.dry = dry);
-    DRY.store(dry, Ordering::Relaxed);
 }
 
 // ------------------------------------------------------------------ 配置文件
@@ -204,9 +196,6 @@ pub fn describe_config(text: &str) -> Result<String, ConfigError> {
     if s.duo_ms > 0.0 {
         parts.push(format!("左右双人（第 2 个声音晚 {:.0} ms）", s.duo_ms));
     }
-    if s.dry {
-        parts.push("原声（不加效果）".to_string());
-    }
     Ok(parts.join(" · "))
 }
 
@@ -248,7 +237,7 @@ pub fn set_doc_field(s: &mut Saved, key: &str, v: Value) -> Result<(), String> {
 
 /// 界面要的全部字段：[`params_json`] 加上左右双人那几项。
 pub fn saved_json(s: &Saved) -> Value {
-    let mut v = params_json(&s.params, s.dry);
+    let mut v = params_json(&s.params);
     if let Some(m) = v.as_object_mut() {
         m.insert("duo_ms".into(), json!(s.duo_ms));
         m.insert("rt_duo_ms".into(), json!(s.rt_duo_ms));
@@ -265,8 +254,8 @@ pub fn saved_json(s: &Saved) -> Value {
     v
 }
 
-/// 全部参数（JSON 对象，键就是 `Params` 的字段名），加上虚拟字段和 `dry`。
-pub fn params_json(p: &Params, dry: bool) -> Value {
+/// 全部参数（JSON 对象，键就是 `Params` 的字段名），加上虚拟字段。
+pub fn params_json(p: &Params) -> Value {
     let mut v = serde_json::to_value(p).unwrap_or(Value::Null);
     if let Some(m) = v.as_object_mut() {
         m.insert("ear_cm".into(), json!(p.ear_cm()));
@@ -275,7 +264,6 @@ pub fn params_json(p: &Params, dry: bool) -> Value {
         m.insert("denoise_slider".into(), json!(p.denoise_slider()));
         // 选中的风格（action 名，参数和哪个风格都对不上时为空串）：界面上把那个风格按钮标出来
         m.insert("active_style".into(), json!(p.active_style().unwrap_or("")));
-        m.insert("dry".into(), json!(dry));
     }
     v
 }
@@ -554,19 +542,19 @@ mod tests {
         assert!(run_action("no_such").is_err());
     }
 
-    /// 导入桌面版的配置后再导出：参数和桌面版独有的设置都还在。
+    /// 导入桌面版的配置后再导出：参数和桌面版独有的设置（含安卓版不用的「监听原声」）都还在。
     #[test]
     fn desktop_config_round_trips() {
         let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         provide_repo_data();
-        let desk = Saved { buffer: 512, input: Some("Mic".into()), params: Params { puff: 2.5, ..Params::default() }, ..Saved::default() };
+        let desk = Saved { buffer: 512, input: Some("Mic".into()), dry: true, params: Params { puff: 2.5, ..Params::default() }, ..Saved::default() };
         load_config(&config::to_text(&desk).unwrap()).unwrap();
         update_params(|p| set_field(p, "presence_db", json!(5.0))).unwrap();
         update_params(|p| set_field(p, "static_ambience", json!(true))).unwrap();
         update_params(|p| set_field(p, "breath_deboom_db", json!(4.5))).unwrap();
         update_params(|p| set_field(p, "breath_tone", json!(0.65))).unwrap();
         update_params(|p| set_field(p, "breath_pause_switch", json!(true))).unwrap();
-        set_dry(true);
+        assert!(current_params_json().get("dry").is_none(), "安卓版界面不该再有原声开关");
         let back = config::parse(&export_config().unwrap()).unwrap();
         assert!(back.buffer == 512 && back.input.as_deref() == Some("Mic") && back.dry);
         assert!(back.params.static_ambience);
@@ -575,7 +563,7 @@ mod tests {
         assert!(back.params.breath_pause_switch);
         assert_eq!((back.params.puff, back.params.presence_db), (2.5, 5.0));
         assert!(load_config("not ron").is_err());
-        set_dry(false); // 别让后面的处理器测试跑在原声里
+        load_config("()").unwrap();
     }
 
     /// 别的 App 传来的文件：桌面版 / 安卓版导出的配置能认出来并给出概要；别的文件认不出来；检查不会改当前设置。
@@ -586,7 +574,7 @@ mod tests {
         let before = export_config().unwrap();
         let desk = Saved { dry: true, params: Params { bg_level: 55.0, ..Params::default().style_ku100() }, ..Saved::default() };
         let d = describe_config(&config::to_text(&desk).unwrap()).unwrap();
-        assert!(d.contains("风格：KU100 实录") && d.contains("随机走位") && d.contains("真实房间") && d.contains("比人声低 18 dB") && d.contains("原声"), "{d}");
+        assert!(d.contains("风格：KU100 实录") && d.contains("随机走位") && d.contains("真实房间") && d.contains("比人声低 18 dB") && !d.contains("原声"), "{d}");
         assert!(!d.contains("呼吸音（"), "{d}");
         let d = describe_config(&config::to_text(&Saved { params: Params::default().blow_ear(), ..Saved::default() }).unwrap()).unwrap();
         assert!(d.contains("风格：贴耳加强") && d.contains("呼吸音（吹气，比人声低 20 dB）") && !d.contains("自动掏耳（"), "{d}");

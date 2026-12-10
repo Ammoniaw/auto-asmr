@@ -31,11 +31,8 @@ object NativeHook {
     /** 加载 KU100 数据、生成默认配置（较慢，放后台线程）。返回 0 = 成功。 */
     @JvmStatic external fun initEngine(): Int
 
-    /** 调试用：0 = 直通，1 = ASMR，2 = 左右互换，3 = 静音。界面上的开关用 [setDry]。 */
+    /** 调试用：0 = 直通，1 = ASMR，2 = 左右互换，3 = 静音。 */
     @JvmStatic external fun setMode(mode: Int)
-
-    /** 输出效果（false）/ 监听原声（true）：存进配置（和电脑版共用）。原声时不加效果，只乘输出增益、过峰值限制器。 */
-    @JvmStatic external fun setDry(dry: Boolean)
 
     /** 风格按钮：0 = 贴耳加强，1 = KU100 实录，2 = 掏耳，3 = 呼吸音，4 = 听歌。 */
     @JvmStatic external fun setStyle(style: Int): Int
@@ -46,7 +43,7 @@ object NativeHook {
     /** 改一个参数：字段名或虚拟字段（ear_cm、manual_cm、moves_per_min、denoise_slider），值是 JSON。 */
     @JvmStatic external fun setField(key: String, valueJson: String): Int
 
-    /** 全部参数（JSON 对象，含虚拟字段和 dry）。 */
+    /** 全部参数（JSON 对象，含虚拟字段）。 */
     @JvmStatic external fun getParamsJson(): String?
 
     /** 界面用的参数表（JSON）。 */

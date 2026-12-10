@@ -19,10 +19,9 @@ import java.util.Locale
  * - `hello` → 版本、身份、系统版本、机型
  * - `start [only=UID,UID]` / `stop` → `ok` 或 `error …`
  * - `params <base64 的 RON>`：换参数（App 改了参数就推过来，和配置文件里 params 那一段同一格式）
- * - `dry 0|1`：监听原声（不经过引擎，只乘输出增益、过峰值限制器）/ 输出效果
- * - `config <base64 的 .ron>`：导入整份配置（调试用；App 用 params + dry）
+ * - `config <base64 的 .ron>`：导入整份配置（App 每次改动都推整份）。安卓版没有原声：配置里桌面版的 `dry` 不起作用，拦截着就加效果
  * - `style 0..3`、`action <名字>`：调试用，直接改服务进程里的参数
- * - `poll` → JSON：是否在拦截、原声、雨声、位置等状态（和安卓版 telemetry() 同一排列）、统计、日志序号
+ * - `poll` → JSON：是否在拦截、雨声、位置等状态（和安卓版 telemetry() 同一排列）、统计、日志序号
  * - `logs <序号>` → 这个序号之后的日志，一行一条
  * - `status` → `running` / `stopped`
  * - 主播模式（拦截麦克风，见 [MicRouter]）：`mic start [block=0|1] [monitor=0|1] [keep=0|1] [noise=<dB>|off]`、`mic set <同上>`（只改设置）、
@@ -52,7 +51,6 @@ internal object EngineCore {
     @Volatile private var peakIn = 0f
     @Volatile private var peakOut = 0f
     @Volatile private var bgLevel = 0.0
-    @Volatile private var dry = false
     @Volatile private var micCpuPct = 0f
     @Volatile private var micPeakIn = 0f
     @Volatile private var micPeakOut = 0f
@@ -132,10 +130,6 @@ internal object EngineCore {
             emit("state stopped")
             "ok"
         }
-        "dry" -> {
-            setDry(arg == "1" || arg == "true")
-            "ok"
-        }
         "params" -> {
             val ron = decode(arg) ?: return "error 参数不是 base64"
             if (Engine.setParamsRon(ron) == 0) {
@@ -148,7 +142,7 @@ internal object EngineCore {
         "config" -> {
             val text = decode(arg) ?: return "error 配置不是 base64"
             if (Engine.loadConfig(text) == 0) {
-                readParams(applyDry = true)
+                readParams()
                 "ok"
             } else {
                 "error 导入配置失败：${Engine.lastError()}"
@@ -208,25 +202,19 @@ internal object EngineCore {
     private fun decode(b64: String): String? =
         runCatching { String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8) }.getOrNull()
 
-    private fun setDry(value: Boolean) {
-        dry = value
-        Engine.setDry(value)
+    /** 参数换过之后：记下背景音、呼吸音、自动掏耳里最大的音量（决定那条输出流开不开）。 */
+    private fun readParams() {
+        val p = Engine.getParamsJson()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
+        bgLevel = maxOf(p.optDouble("bg_level", 0.0), p.optDouble("blow_level", 0.0), p.optDouble("pick_level", 0.0))
         syncRain()
     }
 
-    /** 参数换过之后：记下背景音、呼吸音、自动掏耳里最大的音量（决定那条输出流开不开）；导入整份配置时连原声开关一起用配置里的。 */
-    private fun readParams(applyDry: Boolean = false) {
-        val p = Engine.getParamsJson()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
-        bgLevel = maxOf(p.optDouble("bg_level", 0.0), p.optDouble("blow_level", 0.0), p.optDouble("pick_level", 0.0))
-        if (applyDry) setDry(p.optBoolean("dry", false)) else syncRain()
-    }
-
     /**
-     * 雨声、呼吸音和自动掏耳：在拦截、不是原声、几样里有音量 > 0 的时开（和安卓版一样，监听原声时没有效果也没有这几样）。
+     * 雨声、呼吸音和自动掏耳：在拦截、几样里有音量 > 0 的时开。
      * 主播模式在返听时不开：麦克风那一路的引擎里已经带着雨声（和人声一起送出去、一起返听），再放一份就响两份。
      */
     private fun syncRain() {
-        rain.set(router.isRunning && !dry && bgLevel > 0 && !mic.monitoring)
+        rain.set(router.isRunning && bgLevel > 0 && !mic.monitoring)
     }
 
     /** 停掉一切（退出前调用）。 */
@@ -241,7 +229,6 @@ internal object EngineCore {
     private fun poll(): String {
         val o = JSONObject()
         o.put("running", running)
-        o.put("dry", dry)
         o.put("log", logSeq)
         fatal?.let { o.put("fatal", it) }
         if (!::router.isInitialized) return o.toString()
@@ -299,7 +286,7 @@ internal object EngineCore {
         val a = r.lagInMs.takeIf { it.isFinite() } ?: 0f
         val b = r.lagBufMs.takeIf { it.isFinite() } ?: 0f
         val c = r.lagDevMs.takeIf { it.isFinite() } ?: 0f
-        return a + b + c + r.paceLatencyMs + (if (dry) 0f else r.engineLatencyMs)
+        return a + b + c + r.paceLatencyMs + r.engineLatencyMs
     }
 
     private fun logsSince(seq: Long): String = synchronized(logs) {

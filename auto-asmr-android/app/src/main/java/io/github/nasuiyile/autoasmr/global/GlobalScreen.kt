@@ -80,10 +80,9 @@ fun globalStatusLine(): String {
         c.poll.fatal != null -> "服务进程出错：${c.poll.fatal}"
         !c.poll.running -> "已暂停拦截"
         tele.isEmpty() || tele[0] <= 0f -> if (c.poll.rain) "${io.github.nasuiyile.autoasmr.Settings.bgName} · 其他 App 没在出声" else "其他 App 没在出声"
-        c.poll.dry -> String.format(Locale.ROOT, "原声（不加效果）· 延迟约 %.0f ms", tele[6])
         else -> String.format(
             Locale.ROOT, "正在处理其他 App 的声音 · 延迟约 %.0f ms · 占用 %.1f%%%s",
-            tele[6], tele[5], if (tele[10] > 0f) " · 引擎出错，已改原声" else "",
+            tele[6], tele[5], if (tele[10] > 0f) " · 引擎出错，暂时没加效果" else "",
         )
     }
 }
@@ -118,10 +117,12 @@ private fun globalHelp(): List<HelpItem> = listOf(
             "延迟主要在「设备」上时，换有线耳机或低延迟的蓝牙耳机才降得下来。",
     ),
     HelpItem(
-        "单独截下",
+        "单独截下 / 截不到",
         "有的 App（语音房、通话类 App 常见）给自己的声音指定了输出设备，系统就不按拦截规则走，原声会直接进耳机。" +
-            "发现这种情况时，服务进程单独录一份这个 App 的声音来处理，录到后把它的原声静音；这时拦截开关下面会显示「单独截下：包名」。" +
-            "录不到的（极少数低延迟直通的声音）不静音，照常放原声，日志里有说明。",
+            "发现这种情况时，服务进程单独录一份这个 App 的声音来处理，录到后把它的原声静音；这时拦截开关下面会显示「单独截下：包名」。\n" +
+            "这样也录不到的（App 禁止被录、极少数低延迟直通的声音）不静音，照常放原声，开关下面显示「截不到：包名（原因）」，日志里有详细说明。\n" +
+            "同一类声音（通话、媒体各算一类）里有别的声音正在处理时不单独截：这时单独截会让系统不停地重建播放流，两边的声音都一卡一卡的。\n" +
+            "某个 App 没有效果时，看看日志：截到了的会有「截到 … 的声音」，不在拦截范围的用途（铃声、通知等）也会写出来。",
     ),
     HelpItem("效果参数", "下面的效果参数和「网页」页共用一份配置；输出增益只调实时听到的音量，不影响文件转换。"),
     HelpItem("版本", BuildConfig.VERSION_NAME),
@@ -213,12 +214,12 @@ private fun InterceptRow() {
             Text(
                 if (p.running) {
                     String.format(Locale.ROOT, "峰值 %.2f → %.2f · 断流 %d", p.inPeak, p.outPeak, p.underruns) + latencyParts(p) +
-                        (if (p.bypass.isNotEmpty()) "\n单独截下：${p.bypass}" else "")
+                        (if (p.bypass.isNotEmpty()) "\n${p.bypass}" else "")
                 } else {
                     "已暂停：各 App 的声音照常直接放出"
                 },
                 style = MaterialTheme.typography.bodySmall,
-                maxLines = 3,
+                maxLines = 6,
                 overflow = TextOverflow.Ellipsis,
             )
         }

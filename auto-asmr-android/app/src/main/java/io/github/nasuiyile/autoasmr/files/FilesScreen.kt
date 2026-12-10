@@ -119,7 +119,6 @@ fun FilesScreen(onImport: () -> Unit, onExport: () -> Unit) {
         onImport = onImport,
         onExport = onExport,
         modifier = Modifier.safeDrawingPadding(),
-        showDry = false,
         map = if (mixing) ({ MixMap(st) }) else null,
         header = {
             item { PageHeader("文件转换", help = FILES_HELP) }

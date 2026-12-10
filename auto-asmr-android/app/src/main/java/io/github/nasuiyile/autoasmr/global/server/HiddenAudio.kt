@@ -65,6 +65,8 @@ internal object HiddenAudio {
     /**
      * 二级混音（录屏内录那种）的规则：只要 [uid] 这个 App、用途是 [usages] 之一的播放（不同类的条件要同时满足）。
      * 用途里有语音通话时要打开 voiceCommunicationCaptureAllowed（需要 CAPTURE_VOICE_COMMUNICATION_OUTPUT，shell / root 有）。
+     * 二级混音录不到谁都不许录（ALLOW_CAPTURE_BY_NONE）的声音；媒体用途里只许系统录的（清单里 allowAudioPlaybackCapture=false）
+     * 也录不到：放开它的 allowPrivilegedPlaybackCapture 只许 16 kHz 以下的格式（AudioMix 里的检查），对双耳效果没有用。
      */
     fun buildTeeRule(uid: Int, usages: IntArray): Any {
         val b = clsRuleBuilder.getConstructor().newInstance()
@@ -93,8 +95,12 @@ internal object HiddenAudio {
         return call { clsMixBuilder.getMethod("build").invoke(b) }!!
     }
 
-    /** 一个正在放声音的播放器（系统的 AudioPlaybackConfiguration）。[deviceType] 是它此刻的去向（AudioDeviceInfo.TYPE_*）。 */
-    class Player(val piid: Int, val uid: Int, val usage: Int, val started: Boolean, val deviceType: Int?, val proxy: Any?)
+    /**
+     * 一个正在放声音的播放器（系统的 AudioPlaybackConfiguration）。[deviceType] 是它此刻的去向（AudioDeviceInfo.TYPE_*），
+     * [capturePolicy] 是它自己的 AudioAttributes 里写的"谁能录"（AudioAttributes.ALLOW_CAPTURE_BY_*；
+     * App 在清单里或给整个 App 设的不在这里）。
+     */
+    class Player(val piid: Int, val uid: Int, val usage: Int, val started: Boolean, val deviceType: Int?, val capturePolicy: Int, val proxy: Any?)
 
     /** AudioPlaybackConfiguration 的系统接口（用到时才找：老系统上缺哪个，只影响 [players]，不影响拦截本身）。 */
     private class Apc {
@@ -123,6 +129,7 @@ internal object HiddenAudio {
                 usage = c.audioAttributes.usage,
                 started = a.state.invoke(c) as Int == a.started,
                 deviceType = runCatching { (a.device?.invoke(c) as android.media.AudioDeviceInfo?)?.type }.getOrNull(),
+                capturePolicy = c.audioAttributes.allowedCapturePolicy,
                 proxy = runCatching { a.proxy.invoke(c) }.getOrNull(),
             )
         }

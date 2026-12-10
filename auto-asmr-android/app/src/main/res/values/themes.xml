@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        跟随系统的深色 / 浅色：白天用浅色主题，系统开了深色模式时换成 values-night 里的深色主题。
+        界面本身是 Compose（AsmrTheme 自己看系统设置），这里主要管两样：启动时的窗口背景，
+        以及内嵌浏览器——WebView 按 App 主题是不是浅色（isLightTheme）决定网页里的 prefers-color-scheme
+        和要不要把不支持深色的网页自动调暗（Android 13 起）。
+    -->
+    <style name="Theme.AutoAsmr" parent="@android:style/Theme.Material.Light.NoActionBar" />
+</resources>

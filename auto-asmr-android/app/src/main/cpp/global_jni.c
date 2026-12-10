@@ -55,11 +55,6 @@ JNIEXPORT jfloat JNICALL JNI_FN(procLatencyMs)(JNIEnv *env, jclass cls, jlong p)
     return asmr_proc_latency_ms((const AsmrProcessor *)(intptr_t)p);
 }
 
-JNIEXPORT void JNICALL JNI_FN(setDry)(JNIEnv *env, jclass cls, jboolean dry) {
-    (void)env, (void)cls;
-    asmr_set_dry(dry ? 1 : 0);
-}
-
 JNIEXPORT jint JNICALL JNI_FN(setStyle)(JNIEnv *env, jclass cls, jint style) {
     (void)env, (void)cls;
     return asmr_set_style(style);

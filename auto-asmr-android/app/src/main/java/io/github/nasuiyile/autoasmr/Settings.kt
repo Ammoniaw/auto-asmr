@@ -8,7 +8,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.nasuiyile.autoasmr.global.Controller
-import io.github.nasuiyile.autoasmr.global.InterceptService
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -21,8 +20,9 @@ import java.util.concurrent.TimeUnit
  * - 改参数在后台单线程里调用 Rust（生成引擎配置要几毫秒），同一个参数连续改只送最新的值；改完把全部参数读回来
  *   （有些改动会连带改别的参数，比如换移动方式会改「响度随位置变化」，和电脑版一样）。
  * - 每次改动后 1 秒自动保存到 `files/auto-asmr.ron`，格式和电脑版的配置文件相同，可以直接拷过去用。
- * - 全局模式（[Controller]）连着服务进程时，每次改动后把整份配置（和保存的文件一样，含左右双人、原声开关）推给它；
+ * - 全局模式（[Controller]）连着服务进程时，每次改动后把整份配置（和保存的文件一样，含左右双人）推给它；
  *   服务进程里的引擎用它处理其他 App 的声音。
+ * - 安卓版没有原声：配置里电脑版的「监听原声」（`dry`）原样留着、导出时写回去，但安卓上不起作用，总是加效果。
  * - 手动摆位的开关逻辑照搬电脑版：打开时记下原来的移动方式和「响度随位置变化」，播放中打开时声源停在此刻的位置；
  *   关掉时恢复。
  */
@@ -34,7 +34,7 @@ object Settings {
     var spec by mutableStateOf<JSONObject?>(null)
         private set
 
-    /** 全部参数（JSON，键是 Params 的字段名，另有虚拟字段和 dry）。 */
+    /** 全部参数（JSON，键是 Params 的字段名，另有虚拟字段）。 */
     var params by mutableStateOf(JSONObject())
         private set
 
@@ -53,7 +53,7 @@ object Settings {
     private var autoMode = "Sweep"
     private var autoLevelFollow = 0.2
 
-    /** 背景音那条输出流（雨声、呼吸音、自动掏耳）在不在开（几样里有音量 > 0 的，且不是原声）。 */
+    /** 背景音那条输出流（雨声、呼吸音、自动掏耳）在不在开（几样里有音量 > 0 的）。 */
     var rainOn by mutableStateOf(false)
         private set
     private var rainSent: Boolean? = null
@@ -88,7 +88,6 @@ object Settings {
         }
         val s = NativeHook.uiSpec()?.let { JSONObject(it) }
         val p = NativeHook.getParamsJson()?.let { JSONObject(it) } ?: JSONObject()
-        NativeHook.setDry(p.optBoolean("dry", false))
         syncRain(p)
         main.post {
             spec = s
@@ -101,11 +100,6 @@ object Settings {
     private fun setParams(p: JSONObject, initial: Boolean = false) {
         val old = params
         params = p
-        if (p.optBoolean("dry") != old.optBoolean("dry")) {
-            // 效果开关变了（底栏、通知栏、导入配置……）：两条通知马上跟着换
-            PlaybackService.instance?.update()
-            InterceptService.instance?.refresh()
-        }
         val mode = p.optString("mode")
         if (initial) {
             autoMode = if (mode == "Manual") "Sweep" else mode
@@ -131,14 +125,6 @@ object Settings {
     fun action(name: String) {
         worker.execute {
             if (NativeHook.action(name) != 0) notify(NativeHook.lastError() ?: "操作失败")
-            refresh()
-        }
-    }
-
-    /** 输出效果 / 监听原声（电脑版的「输出效果 / 监听原声」）。 */
-    fun setDry(dry: Boolean) {
-        worker.execute {
-            NativeHook.setDry(dry)
             refresh()
         }
     }
@@ -196,7 +182,7 @@ object Settings {
     }
 
     /**
-     * 雨声、呼吸音和自动掏耳单独一条输出流：其中有音量 > 0 的、而且不是原声时打开（和电脑版一样，监听原声时没有效果也没有这几样）。
+     * 雨声、呼吸音和自动掏耳单独一条输出流：其中有音量 > 0 的时打开。
      * 全局模式在拦截时雨声由服务进程放，这里关掉，免得响两份。从通知栏退出后也关掉。
      * 主播模式在返听时也关掉：麦克风那一路的引擎里带着雨声（和人声一起送出去、一起返听）。
      */
@@ -204,7 +190,7 @@ object Settings {
         val on = listOf("雨声" to "bg_level", "呼吸音" to "blow_level", "掏耳声" to "pick_level").filter { p.optDouble(it.second, 0.0) > 0 }.map { it.first }
         val name = if (on.isEmpty()) "雨声" else on.joinToString(" + ")
         if (name != bgName) main.post { bgName = name }
-        val want = on.isNotEmpty() && !p.optBoolean("dry") && !Playback.pausedByUser && !Controller.intercepting && !Controller.micMonitoring && !Playback.exited
+        val want = on.isNotEmpty() && !Playback.pausedByUser && !Controller.intercepting && !Controller.micMonitoring && !Playback.exited
         if (want != rainSent) {
             rainSent = want
             NativeHook.setRain(want)
@@ -243,7 +229,6 @@ object Settings {
             val err = if (ok) null else NativeHook.lastError()
             val p = NativeHook.getParamsJson()?.let { JSONObject(it) }
             if (ok && p != null) {
-                NativeHook.setDry(p.optBoolean("dry", false))
                 syncRain(p)
                 push(p)
             }

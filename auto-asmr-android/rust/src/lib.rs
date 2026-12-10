@@ -10,8 +10,7 @@
 //! - **左右双人**（配置里的 `duo_ms` 大于 0）：同一路声音交给库里的 [`LiveMix`]——一个在左耳、一个在右耳，第 2 个
 //!   从输入的历史里晚一点取（和桌面版主播模式同一套做法），自动平衡的输入响度边听边算。开 / 关、换排布时在音频线程里
 //!   重新建一份（只在用户改这两项的那一下），延迟、位置、强度这些改动直接换配置。
-//! - **监听原声**（配置里的 `dry`）：不进引擎，只乘输出增益、过峰值限制器（库里的 [`DryOut`]，在流本身的采样率上做），
-//!   所以原声时音量滑条照样起作用。
+//! - **没有原声**：安卓版总是加效果。桌面版配置里的「监听原声」（`dry`）导入时原样留着、导出时写回，但这里不读它。
 //! - **主播模式**（[`Processor::new_mic`]，全局模式的服务进程拦截麦克风时用）：输入是麦克风（单声道，放在左右两个声道里），
 //!   总是一个声源；动作按桌面版主播模式（停顿超过 1 秒恢复正常速度）；左右双人的延迟取实时页的 `rt_duo_ms`；
 //!   引擎配置带着背景音（雨声和人声一起送给录音的 App）。
@@ -22,7 +21,6 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, TryLockError};
 
-use auto_asmr::dsp::dynamics::DryOut;
 use auto_asmr::dsp::engine::PostMode;
 use auto_asmr::dsp::mix::{LiveMix, MixSetup};
 use auto_asmr::dsp::solo::Solo;
@@ -40,7 +38,7 @@ pub mod files;
 pub mod pace;
 pub mod rain;
 pub mod settings;
-use settings::{current_cfg, update_params, with_global, CFG_VER, DRY, GLOBAL};
+use settings::{current_cfg, update_params, with_global, CFG_VER, GLOBAL};
 
 fn set_error(msg: String) {
     log(6, &msg);
@@ -212,7 +210,7 @@ pub unsafe extern "C" fn asmr_set_field(key: *const c_char, value: *const c_char
     }))
 }
 
-/// 全部参数（JSON 对象，含虚拟字段和 `dry`），返回完整长度。
+/// 全部参数（JSON 对象，含虚拟字段），返回完整长度。
 ///
 /// # Safety
 /// `buf` 可写 `cap` 字节（可以为空，只取长度）。
@@ -220,12 +218,6 @@ pub unsafe extern "C" fn asmr_set_field(key: *const c_char, value: *const c_char
 pub unsafe extern "C" fn asmr_get_params_json(buf: *mut c_char, cap: usize) -> c_int {
     let s = catch_unwind(|| settings::current_params_json().to_string()).unwrap_or_default();
     write_c(&s, buf, cap)
-}
-
-/// 输出效果 / 监听原声（存进配置文件的 `dry`，和桌面版共用）。
-#[no_mangle]
-pub extern "C" fn asmr_set_dry(dry: c_int) {
-    let _ = catch_unwind(|| settings::set_dry(dry != 0));
 }
 
 /// 导入配置文件（桌面版或安卓版导出 / 保存的文件）：整份换掉。返回 0 = 成功。
@@ -369,9 +361,6 @@ pub struct Processor {
     r: Vec<f32>,
     failed: bool,
     tele: Arc<Tele>,
-    /// 监听原声时的输出级（输出增益 + 峰值限制器，流本身的采样率），以及上一次是不是原声（刚切到原声时清掉旧状态）。
-    dry_out: DryOut,
-    was_dry: bool,
     /// 主播模式：输入是麦克风（左右声道一样），见文件开头的说明。
     mic: bool,
 }
@@ -418,8 +407,6 @@ impl Processor {
             r: vec![0.0; n48],
             failed: false,
             tele: Arc::new(Tele::default()),
-            dry_out: DryOut::new(rate as f32),
-            was_dry: false,
             mic,
         }
     }
@@ -458,18 +445,6 @@ impl Processor {
     /// 处理一段交错的立体声（原地改写）。
     fn process(&mut self, data: &mut [f32]) {
         self.sync_config();
-        if DRY.load(Ordering::Relaxed) {
-            // 监听原声：不进引擎，只乘输出增益、过峰值限制器（同效果那一路的收尾），音量滑条照样起作用
-            if !self.was_dry {
-                self.dry_out.reset();
-                self.was_dry = true;
-            }
-            let p = &self.solo.config().params;
-            let (gain, ceiling) = (p.out_gain_db, p.ceiling_db);
-            self.dry_out.process_interleaved(data, gain, ceiling);
-            return;
-        }
-        self.was_dry = false;
         let Processor { solo, duo, rs, inl, inr, mono, l, r, tele, mic, .. } = self;
         let mic = *mic;
         // 左右双人打开时把左右合成单声道交给两个声音；否则交给 Solo（它按「立体声宽度」决定合成单声道还是左右各一个声源）
@@ -1038,53 +1013,29 @@ mod tests {
         settings::load_config("()").unwrap();
     }
 
-    /// 网页声音里没有雨声：打开雨声、再改别的参数之后，处理器换上的仍是去掉背景音的配置（雨声只在单独的输出流里），
-    /// 左右双人时也一样。
-    /// 监听原声：不加效果（两耳一样），但输出增益照样起作用；调大了被峰值上限压住；切回效果又有空间感。
+    /// 安卓版没有原声：导入桌面版「监听原声」（`dry: true`）的配置后，网页声音照样加效果（两耳不一样），48 / 44.1 kHz 都是。
     #[test]
-    fn dry_still_follows_output_gain() {
+    fn desktop_dry_config_still_gets_effect() {
         let _g = settings::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         settings::provide_repo_data();
-        settings::load_config("()").unwrap();
-        let rms = |x: &[f32]| (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
-        let run = |p: &mut Processor, x: &mut [f32]| {
-            for c in x.chunks_mut(2 * 441) {
+        let desk = auto_asmr::config::Saved { dry: true, ..Default::default() };
+        settings::load_config(&auto_asmr::config::to_text(&desk).unwrap()).unwrap();
+        for rate in [48_000usize, 44_100] {
+            let mut p = Processor::new(rate);
+            let mut w = tone(rate, 4.0);
+            for c in w.chunks_mut(2 * 441) {
                 p.process(c);
             }
-        };
-        for rate in [48_000usize, 44_100] {
-            let src = tone(rate, 2.0);
-            let mut p = Processor::new(rate);
-            asmr_set_dry(1);
-            let mut x = src.clone();
-            run(&mut p, &mut x);
-            let k = 2 * (rate / 100); // 跳过开头限制器的延时
-            assert!(x[k..].chunks(2).all(|f| f[0] == f[1]), "{rate} Hz 原声两耳应一样");
-            let base = rms(&x[src.len() / 2..]);
-            assert!((base / rms(&src[src.len() / 2..]) - 1.0).abs() < 0.01, "{rate} Hz 0 dB 时原声音量不变");
-            assert_eq!(set_field("out_gain_db", "-12"), 0);
-            let mut y = src.clone();
-            run(&mut p, &mut y);
-            let db = 20.0 * (rms(&y[src.len() / 2..]) / base).log10();
-            assert!((db + 12.0).abs() < 0.2, "{rate} Hz 原声时输出增益没起作用：{db:.2} dB");
-            // 调大 24 dB（0.2 → 3.2）：被峰值上限（−1 dB）压住
-            assert_eq!(set_field("out_gain_db", "12"), 0);
-            let mut z: Vec<f32> = src.iter().map(|v| v * 4.0).collect();
-            run(&mut p, &mut z);
-            let pk = z[src.len() / 2..].iter().fold(0f32, |m, v| m.max(v.abs()));
-            assert!(pk < 0.9 && pk > 0.8, "{rate} Hz 峰值 {pk}");
-            // 切回效果：两耳不一样
-            asmr_set_dry(0);
-            assert_eq!(set_field("out_gain_db", "0"), 0);
-            let mut w = tone(rate, 4.0);
-            run(&mut p, &mut w);
             let tail = &w[w.len() / 2..];
             let (el, er) = tail.chunks(2).fold((0.0f64, 0.0f64), |(a, b), f| (a + (f[0] as f64).powi(2), b + (f[1] as f64).powi(2)));
-            assert!((10.0 * (el / er).log10()).abs() > 1.0, "{rate} Hz 切回效果后应有空间感");
+            assert!(el + er > 1e-3, "{rate} Hz 没有声音");
+            assert!((10.0 * (el / er).log10()).abs() > 1.0, "{rate} Hz 应有空间感（不是原声）：{el} {er}");
         }
         settings::load_config("()").unwrap();
     }
 
+    /// 网页声音里没有雨声：打开雨声、再改别的参数之后，处理器换上的仍是去掉背景音的配置（雨声只在单独的输出流里），
+    /// 左右双人时也一样。
     #[test]
     fn web_audio_never_gets_the_rain() {
         let _g = settings::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1334,12 +1285,11 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        // 原声：不进引擎，输入原样出来（只晚限制器的那一点）
-        asmr_set_dry(1);
-        let x = run(&mut mic, 1.0);
-        let (el, er) = energy(&x);
-        assert!((el / er - 1.0).abs() < 1e-6, "原声时左右应当一样：{el} {er}");
-        asmr_set_dry(0);
+        // 导入桌面版「监听原声」的配置：安卓版没有原声，麦克风照样加效果
+        let desk = auto_asmr::config::Saved { dry: true, ..Default::default() };
+        settings::load_config(&auto_asmr::config::to_text(&desk).unwrap()).unwrap();
+        let (el, er) = energy(&run(&mut mic, 4.0));
+        assert!((10.0 * (el / er).log10()).abs() > 1.0, "导入 dry 的配置后两耳仍应不一样：{el} {er}");
         settings::load_config("()").unwrap();
     }
 }

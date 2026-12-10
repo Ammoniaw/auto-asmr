@@ -5,7 +5,7 @@
     <!-- 后台播放 + App 开着时的常驻通知：媒体播放类型的前台服务，通知栏控制 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
-    <!-- 通知：App 开着时通知栏里常驻 auto-asmr（启用 / 关闭效果）。第一次打开时问一次（Android 13 起要用户同意）；
+    <!-- 通知：App 开着时通知栏里常驻 auto-asmr（暂停 / 继续、退出）。第一次打开时问一次（Android 13 起要用户同意）；
          拒绝了前台服务照常运行，只是通知栏里不显示，可以在系统设置里给 auto-asmr 打开通知 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 全局模式：连着服务进程时的前台服务（通知栏控制，root 方式下也让 App 进程不容易被清掉） -->
@@ -16,7 +16,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="auto-asmr"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:theme="@style/Theme.AutoAsmr"
         android:usesCleartextTraffic="false">
         <activity
             android:name=".MainActivity"

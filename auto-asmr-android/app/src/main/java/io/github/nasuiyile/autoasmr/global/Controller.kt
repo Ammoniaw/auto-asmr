@@ -44,7 +44,6 @@ object Controller {
     /** 服务进程的状态（`poll` 的回复）。[tele] 和安卓版 NativeHook.telemetry() 同一排列。 */
     data class Poll(
         val running: Boolean = false,
-        val dry: Boolean = false,
         val rain: Boolean = false,
         val tele: FloatArray = FloatArray(0),
         val inPeak: Float = 0f,
@@ -57,7 +56,7 @@ object Controller {
         val underruns: Int = 0,
         /** 积压太多、丢掉旧声音追上实时的次数。 */
         val drops: Int = 0,
-        /** 指定了输出设备、绕开拦截规则而被单独截下来的 App（服务进程给的说明，没有时为空）。 */
+        /** 指定了输出设备、绕开拦截规则的 App：单独截下的、截不到的和原因（服务进程给的说明，一类一行；没有时为空）。 */
         val bypass: String = "",
         val fatal: String? = null,
     )
@@ -356,7 +355,7 @@ object Controller {
 
     /**
      * 配置变了（[Settings] 调用）：把整份配置文件推给服务进程，连续改动只推最新的一份。
-     * 推整份而不是只推 `params`：左右双人的延迟、排布、自动平衡存在配置文件里 `params` 之外，原声开关也在里面，
+     * 推整份而不是只推 `params`：左右双人的延迟、排布、自动平衡存在配置文件里 `params` 之外，
      * 两种模式这样用的是同一份配置。
      */
     fun pushConfig(text: String) {
@@ -503,7 +502,6 @@ object Controller {
         val t = o.optJSONArray("tele")
         val p = Poll(
             running = o.optBoolean("running"),
-            dry = o.optBoolean("dry"),
             rain = o.optBoolean("rain"),
             tele = if (t != null) FloatArray(t.length()) { t.optDouble(it).toFloat() } else FloatArray(0),
             inPeak = o.optDouble("in").toFloat(),

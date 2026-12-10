@@ -19,13 +19,11 @@ object Engine {
     @JvmStatic external fun procLatencyMs(p: Long): Float
     /** 处理器此刻的状态：方位角、仰角、距离、说话活动、断流次数、是否出过错、是不是左右双人、2 号的方位角 / 仰角 / 距离 / 说话活动。 */
     @JvmStatic external fun procTele(p: Long): FloatArray
-    /** 「输出效果 / 监听原声」（存进配置）。原声时处理器不进引擎，只乘输出增益、过峰值限制器。 */
-    @JvmStatic external fun setDry(dry: Boolean)
     /** 0 = 贴耳加强，1 = KU100 实录，2 = 掏耳，3 = 呼吸音，4 = 听歌。 */
     @JvmStatic external fun setStyle(style: Int): Int
     /** 按钮：style_ear / style_ku100 / style_earclean / style_breath / style_music / reset / bg_rain_night / bg_off / blow_hot / blow_soft / blow_pillow / blow_pant / blow_ear / blow_off / pick_swab / pick_scoop / pick_finger / pick_puff / pick_off。 */
     @JvmStatic external fun action(name: String): Int
-    /** 全部参数（JSON 对象，含虚拟字段和 dry）。 */
+    /** 全部参数（JSON 对象，含虚拟字段）。 */
     @JvmStatic external fun getParamsJson(): String?
     /** 换参数（RON 格式的 Params，与配置文件里 params 那一段相同）。 */
     @JvmStatic external fun setParamsRon(ron: String): Int

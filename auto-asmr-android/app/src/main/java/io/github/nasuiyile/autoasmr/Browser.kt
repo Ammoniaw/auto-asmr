@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -197,6 +198,11 @@ class Browser(private val context: Context) {
             builtInZoomControls = true
             displayZoomControls = false
             userAgentString = mobileUa
+        }
+        // 系统深色模式：网页收到 prefers-color-scheme: dark（WebView 看 App 主题，见 res/values-night/themes.xml），
+        // 自己有深色样式的网站换成深色；没有的由 WebView 自动调暗，免得深色模式下网页一片白
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(web.settings, true)
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         return web

@@ -23,7 +23,9 @@ import kotlin.math.sin
  * - `voice`：模拟语音通话类 App（QQ 通话、语音房）：先把音频模式设成 MODE_IN_COMMUNICATION，
  *   再用"语音通话"用途（USAGE_VOICE_COMMUNICATION）播放，用来验证全局模式截得到这类声音；
  * - `pref`：像有的语音 SDK 那样给播放流指定输出设备（扬声器），这种流不按拦截规则走（见 AudioRouter.watchBypass）；
- * - `lowlat`：低延迟模式。
+ * - `lowlat`：低延迟模式；
+ * - `nocap`：像禁止被录的 App（清单里 allowAudioPlaybackCapture=false）那样只许系统录（ALLOW_CAPTURE_BY_SYSTEM）；
+ * - `nocapall`：谁都不许录（ALLOW_CAPTURE_BY_NONE）。
  * 开始放 1.5 秒后打印播放流实际的去向（AudioDeviceInfo 的类型：25 = remote submix，也就是被截到了）。
  * 测单独截的那一路时，探针不要以 root 身份跑：root 进程的播放在系统的播放器列表里记成 UID 0，在音频策略里却是 1000，
  * 按 UID 写的规则匹配不上；可以用 `run-as <可调试的 App>` 以普通 App 的 UID 跑。
@@ -42,11 +44,14 @@ object LatencyProbe {
         val block = 480
         // 通话模式由持有这个 token 的进程占着，进程退出时系统自动恢复
         val modeToken = if (voice) setCommunicationMode() else null
-        val attrs = if (voice) {
-            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        val ab = if (voice) {
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         } else {
-            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         }
+        if ("nocap" in opts) ab.setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_SYSTEM)
+        if ("nocapall" in opts) ab.setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE)
+        val attrs = ab.build()
         val t = AudioTrack.Builder()
             .setAudioAttributes(attrs)
             .setAudioFormat(
@@ -63,6 +68,7 @@ object LatencyProbe {
             val spk = outs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
             println("setPreferredDevice(${spk?.type}) = ${spk?.let { t.setPreferredDevice(it) }}")
         }
+        println("session=${t.audioSessionId}")
         t.play()
         Thread {
             Thread.sleep(1500)

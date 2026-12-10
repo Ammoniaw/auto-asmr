@@ -65,7 +65,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -98,7 +97,7 @@ import java.io.File
 
 /**
  * 主界面，四个页面：
- * - **网页**：浏览器（地址栏、标签页）+ 底栏（ASMR 开关、处理状态、标签页、效果面板、菜单）。没有 Shizuku 时用它听效果。
+ * - **网页**：浏览器（地址栏、标签页）+ 底栏（处理状态、效果面板）。没有 Shizuku 时用它听效果；网页的声音总是加效果（安卓版没有原声）。
  * - **全局**（global/GlobalScreen.kt）：有 Shizuku 或 root 时处理任意 App 的声音。
  * - **主播**（global/MicScreen.kt）：有 Shizuku 或 root 时拦截所有 App 的麦克风录音，换成处理后的声音，可以返听（同电脑版的实时页）。
  * - **文件转换**（files/FilesScreen.kt）：和电脑版的文件转换页一样，把音频文件转成双耳效果，可以试听。
@@ -111,7 +110,7 @@ import java.io.File
  * --es action <按钮>（style_ear / style_ku100 / style_earclean / style_breath / style_music / reset / bg_rain_night / bg_off / blow_hot / blow_soft / blow_pillow / blow_pant / blow_ear / blow_off / pick_swab / pick_scoop / pick_finger / pick_puff / pick_off）；
  * --es params '<RON>'；--ei rec <秒>（录下处理前后的声音）；--es ua desktop|mobile；--es mute 1|0；
  * --es import <文件名> / --es export <文件名>（在 /sdcard/Android/data/<包名>/files/ 里，导入 / 导出配置）。
- * 页面：--es page web|global|mic|files。文件转换：--es files_add <文件名,…>（外部文件目录里的）；--es files_op '<JSON 命令>'。全局模式：--es launch shizuku|root；--es intercept 1|0；--es dry 1|0；--es exit 1。
+ * 页面：--es page web|global|mic|files。文件转换：--es files_add <文件名,…>（外部文件目录里的）；--es files_op '<JSON 命令>'。全局模式：--es launch shizuku|root；--es intercept 1|0；--es exit 1。
  * 主播模式：--es mic 1|0（开 / 关）；--es block 1|0（屏蔽 / 恢复麦克风）；--es monitor 1|0|force（返听；force = 没插耳机也返听，模拟器上用）；
  * --es keep 1|0（麦克风常开）；
  * --es launch 和 --es page mic 一起给时按"从主播页启动"算。
@@ -125,7 +124,7 @@ class MainActivity : ComponentActivity() {
         finishAndRemoveTask()
     }
 
-    /** 通知权限（Android 13 起要用户同意）：有了它，App 开着时下拉通知栏能找到 auto-asmr、启用 / 关闭效果。 */
+    /** 通知权限（Android 13 起要用户同意）：有了它，App 开着时下拉通知栏能找到 auto-asmr、暂停 / 继续、退出。 */
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         PlaybackService.instance?.refresh()
         InterceptService.instance?.refresh()
@@ -224,7 +223,6 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra("block")?.let { Controller.setMicBlock(it == "1") }
         intent.getStringExtra("mic")?.let { Controller.setMic(it == "1") }
         intent.getStringExtra("intercept")?.let { Controller.setIntercept(it == "1") }
-        intent.getStringExtra("dry")?.let { Settings.setDry(it == "1") }
         if (intent.getStringExtra("exit") == "1") Controller.exit()
         val tab = browser.current ?: return
         intent.getIntExtra("mode", -1).takeIf { it in 0..3 }?.let { NativeHook.setMode(it) }
@@ -500,13 +498,11 @@ private fun Screen(b: Browser, record: (Int) -> Unit, onImport: () -> Unit, onEx
                 modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
-        // 底栏：ASMR 开关、处理状态（点开效果面板）、效果按钮
-        val dry = Settings.params.optBoolean("dry")
+        // 底栏：处理状态（点开效果面板）、效果按钮
         Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                Switch(checked = !dry, onCheckedChange = { Settings.setDry(!it) }, enabled = Settings.ready)
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp).clickable { showEffects = true }) {
-                    Text(if (dry) "原声" else "ASMR 效果", style = MaterialTheme.typography.titleSmall)
+                Column(Modifier.weight(1f).padding(end = 12.dp).clickable { showEffects = true }) {
+                    Text("ASMR 效果", style = MaterialTheme.typography.titleSmall)
                     Text(
                         if (Playback.pausedByUser) "已暂停（在通知栏里继续）" else statusLine(shown, shownTitle, Settings.rainOn, Settings.bgName),
                         style = MaterialTheme.typography.bodySmall,

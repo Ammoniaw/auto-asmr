@@ -57,7 +57,7 @@ import java.util.Locale
 
 /**
  * 效果面板：按参数表（和电脑版界面同样的分组、标签、范围、说明）生成。网页模式（底部抽屉）和全局模式（整页）共用。
- * 从上到下：[header]（全局模式的服务和保活卡片）、输出效果 / 监听原声、风格按钮、位置图和手动摆位、降噪、各组参数、
+ * 从上到下：[header]（全局模式的服务和保活卡片）、效果状态、风格按钮、位置图和手动摆位、降噪、各组参数、
  * 导入 / 导出配置、[footer]（全局模式的日志）。[status] 是标题下面那一行状态。
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -70,8 +70,6 @@ fun EffectPanel(
     modifier: Modifier = Modifier,
     header: LazyListScope.() -> Unit = {},
     footer: LazyListScope.() -> Unit = {},
-    /** 显示「效果 / 原声」开关（文件转换页不显示：同电脑版，试听总是带效果）。 */
-    showDry: Boolean = true,
     /** 换掉位置图（文件转换页的多音频合成 / 左右双人：几个声音的位置图）。 */
     map: (@Composable () -> Unit)? = null,
     /** 主播页：「左右双人」用实时页的那一份延迟（`rt_duo_ms`，同电脑版实时页），说明换成麦克风的。 */
@@ -94,24 +92,15 @@ fun EffectPanel(
             return@LazyColumn
         }
         item {
-            // 效果开关和状态：开着时用主色的卡片，一眼看出是不是在加效果
-            val on = !showDry || !p.optBoolean("dry")
+            // 效果状态（安卓版没有原声：网页在放、全局模式在拦截时总是加效果）
             Card(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(
-                    containerColor = if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                ),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
             ) {
-                Row(
-                    Modifier.fillMaxWidth().let { m -> if (showDry) m.clickable { Settings.setDry(on) } else m }.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(if (on) "ASMR 效果" else "原声（不加效果）", style = MaterialTheme.typography.titleSmall)
-                        Text(status, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.alpha(0.8f))
-                    }
-                    if (showDry) Switch(checked = on, onCheckedChange = { Settings.setDry(!it) })
+                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    Text("ASMR 效果", style = MaterialTheme.typography.titleSmall)
+                    Text(status, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.alpha(0.8f))
                 }
             }
         }
@@ -274,7 +263,7 @@ private fun LinkRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title
 fun statusLine(tele: FloatArray, audibleTitle: String?, rain: Boolean = false, bgName: String = "雨声"): String {
     if (tele.isEmpty() || tele[0] <= 0f) return if (audibleTitle != null) "等待声音：$audibleTitle" else if (rain) "$bgName · 没有正在出声的网页" else "没有正在出声的网页"
     val rate = if (tele[8] >= 44000f && tele[8] < 45000f) "44.1 kHz" else String.format(Locale.ROOT, "%.0f kHz", tele[8] / 1000f)
-    val err = if (tele[10] > 0f) " · 引擎出错，已改原声" else ""
+    val err = if (tele[10] > 0f) " · 引擎出错，暂时没加效果" else ""
     return String.format(Locale.ROOT, "正在处理%s · %s · 延迟 %.1f ms · 占用 %.1f%%%s", audibleTitle?.let { "：$it" } ?: "", rate, tele[6], tele[5], err)
 }
 

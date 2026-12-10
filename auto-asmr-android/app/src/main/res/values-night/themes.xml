@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 系统深色模式：见 values/themes.xml -->
+    <style name="Theme.AutoAsmr" parent="@android:style/Theme.Material.NoActionBar" />
+</resources>
