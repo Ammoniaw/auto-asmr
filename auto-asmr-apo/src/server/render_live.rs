@@ -2,17 +2,16 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null_mut;
-use std::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use auto_asmr::apo_live::{
-    CaptureTelemetryExchange, CaptureTelemetryWriter, RenderPose, RenderPoseWriter,
-};
+use auto_asmr::apo_live::{ApoTelemetryExchange, CaptureTelemetryWriter, RenderTelemetryWriter};
 use auto_asmr::config::{self, Saved};
+use auto_asmr::dsp::lin_to_db;
 
-use crate::processor::{Direction, Format, StreamProcessor, BLOCK};
+use crate::processor::{update_peak, Direction, Format, StreamProcessor, BLOCK};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(60);
 const FADE_MS: usize = 20;
@@ -24,53 +23,7 @@ struct Exchange {
     /// 旧引擎由音频线程交给工作线程释放。
     retired: AtomicPtr<StreamProcessor>,
     stopped: AtomicBool,
-    pose: PoseExchange,
-    capture: CaptureTelemetryExchange,
-}
-
-/// 只有声音回调写入，后台读取时检测是否碰上跨字段更新。
-#[derive(Default)]
-struct PoseExchange {
-    serial: AtomicUsize,
-    values: [AtomicU32; 9],
-    stereo: AtomicBool,
-}
-
-impl PoseExchange {
-    fn store(&self, pose: RenderPose) {
-        self.serial.fetch_add(1, Ordering::AcqRel);
-        self.stereo.store(pose.sources.is_some(), Ordering::Relaxed);
-        let [left, right] = pose.sources.unwrap_or_default();
-        let values = [pose.az, pose.el, pose.r]
-            .into_iter()
-            .chain(left)
-            .chain(right);
-        for (slot, value) in self.values.iter().zip(values) {
-            slot.store(value.to_bits(), Ordering::Relaxed);
-        }
-        self.serial.fetch_add(1, Ordering::Release);
-    }
-
-    fn load(&self, previous: &mut usize) -> Option<RenderPose> {
-        let serial = self.serial.load(Ordering::Acquire);
-        if serial == *previous || serial % 2 != 0 {
-            return None;
-        }
-        let stereo = self.stereo.load(Ordering::Relaxed);
-        let [az, el, r, a, b, c, d, e, f] =
-            std::array::from_fn(|i| f32::from_bits(self.values[i].load(Ordering::Relaxed)));
-        fence(Ordering::Acquire);
-        if self.serial.load(Ordering::Relaxed) != serial {
-            return None;
-        }
-        *previous = serial;
-        Some(RenderPose {
-            az,
-            el,
-            r,
-            sources: stereo.then_some([[a, b, c], [d, e, f]]),
-        })
-    }
+    telemetry: ApoTelemetryExchange,
 }
 
 impl Exchange {
@@ -98,6 +51,7 @@ pub(super) struct LiveAudio {
     fade_frames: usize,
     channels: usize,
     direction: Direction,
+    render_peaks: [f32; 2],
     exchange: Arc<Exchange>,
     worker: Option<JoinHandle<()>>,
 }
@@ -157,21 +111,15 @@ impl LiveAudio {
         let worker = thread::Builder::new()
             .name("auto-asmr APO settings".into())
             .spawn(move || {
-                let mut display = None;
-                let mut displayed_pose = 0;
                 let mut capture_display = CaptureTelemetryWriter::default();
-                let mut displayed_capture = 0;
+                let mut render_display = RenderTelemetryWriter::default();
+                let mut displayed = 0;
                 while !background.stopped.load(Ordering::Acquire) {
                     Exchange::drop_pointer(background.retired.swap(null_mut(), Ordering::AcqRel));
-                    if let Some(telemetry) = background.capture.load(&mut displayed_capture) {
-                        capture_display.publish(telemetry);
-                    }
-                    if let Some(pose) = background.pose.load(&mut displayed_pose) {
-                        if display.is_none() {
-                            display = RenderPoseWriter::open();
-                        }
-                        if let Some(display) = &mut display {
-                            display.publish(pose);
+                    if let Some(telemetry) = background.telemetry.load(&mut displayed) {
+                        match direction {
+                            Direction::Capture => capture_display.publish(telemetry),
+                            Direction::Render => render_display.publish(telemetry),
                         }
                     }
                     if let Some(text) = read() {
@@ -204,6 +152,7 @@ impl LiveAudio {
             fade_frames: (format.sample_rate as usize * FADE_MS).div_ceil(1_000),
             channels: format.channels,
             direction,
+            render_peaks: [0.0; 2],
             exchange,
             worker,
         })
@@ -218,14 +167,19 @@ impl LiveAudio {
     }
 
     pub(super) fn process(&mut self, samples: &mut [f32], silent: bool) -> bool {
-        let quiet = self.process_transition(samples, silent);
-        if self.direction == Direction::Capture {
-            self.exchange
-                .capture
-                .store(self.current.capture_telemetry());
-        } else if let Some(pose) = self.current.pose() {
-            self.exchange.pose.store(pose);
+        if self.direction == Direction::Render {
+            let input = if silent { &[] } else { &*samples };
+            self.render_peaks[0] = update_peak(self.render_peaks[0], input);
         }
+        let quiet = self.process_transition(samples, silent);
+        let mut snapshot = self.current.telemetry();
+        if self.direction == Direction::Render {
+            // 读取实际输出，包括 Windows 音频图要求的固定延迟及引擎间淡变。
+            self.render_peaks[1] = update_peak(self.render_peaks[1], samples);
+            snapshot.telemetry.in_db = lin_to_db(self.render_peaks[0]);
+            snapshot.telemetry.out_db = lin_to_db(self.render_peaks[1]);
+        }
+        self.exchange.telemetry.store(snapshot);
         quiet
     }
 
@@ -515,7 +469,7 @@ mod tests {
                 let mut audio = [0.125; BLOCK * 2];
                 graph.process(&mut audio, false);
             }
-            graph.exchange.capture.load(&mut serial).unwrap()
+            graph.exchange.telemetry.load(&mut serial).unwrap()
         };
         let mono = read(&mut graph);
         assert!(!mono.dry && mono.voices.is_none());
@@ -554,6 +508,52 @@ mod tests {
         assert!((measurement.telemetry.out_db - 20.0 * 0.125_f32.log10()).abs() < 0.1);
         assert_eq!(graph.latency_hns(), latency);
         assert_eq!(measurement.latency_ms, latency as f32 / 10_000.0);
+    }
+
+    #[test]
+    fn live_render_meters_track_the_received_and_delayed_output_samples() {
+        let format = Format {
+            channels: 2,
+            sample_rate: 48_000,
+        };
+        let settings = Saved {
+            params: Params {
+                room: false,
+                auto_level: false,
+                ..Params::default().style_music()
+            },
+            ..Saved::default()
+        };
+        let mut graph =
+            LiveAudio::with_config_reader(Direction::Render, format, BLOCK, Some(settings), || {
+                None
+            })
+            .unwrap();
+        let mut serial = 0;
+        let mut block = [0.25; BLOCK * 2];
+        assert!(
+            graph.process(&mut block, false),
+            "the first block is delayed"
+        );
+        let snapshot = graph.exchange.telemetry.load(&mut serial).unwrap();
+        assert_eq!(snapshot.telemetry.in_db, lin_to_db(0.25));
+        assert_eq!(snapshot.telemetry.out_db, lin_to_db(0.0));
+        assert_eq!(snapshot.latency_ms, graph.latency_hns() as f32 / 10_000.0);
+
+        let mut expected_peak = 0.0;
+        for callback in 0..20 {
+            for (sample, frame) in block.chunks_exact_mut(2).enumerate() {
+                let phase = 0.164 * (callback * BLOCK + sample) as f32;
+                frame.copy_from_slice(&[0.25 * phase.sin(), 0.5 * phase.cos()]);
+            }
+            graph.process(&mut block, false);
+            expected_peak = update_peak(expected_peak, &block);
+        }
+        let snapshot = graph.exchange.telemetry.load(&mut serial).unwrap();
+        assert_eq!(snapshot.telemetry.out_db, lin_to_db(expected_peak));
+        assert!(snapshot.telemetry.out_db > -100.0);
+        let [[left, _, _, _], [right, _, _, _]] = snapshot.voices.unwrap();
+        assert!((left - 315.0).abs() < 1.0 && (right - 45.0).abs() < 1.0);
     }
 
     fn wait_for_update(graph: &LiveAudio) {

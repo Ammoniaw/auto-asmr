@@ -1,7 +1,7 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('Status', 'Probe', 'Start', 'Stop', 'Install', 'Update', 'Remove')]
+    [ValidateSet('Status', 'Probe', 'Start', 'Stop', 'Install', 'Update', 'Remove', 'Repair')]
     [string] $Action = 'Status',
     [Parameter(Mandatory)]
     [ValidateSet('Capture', 'Render')]
@@ -978,6 +978,60 @@ function Restart-AudioService {
     }
 }
 
+function Get-CaptureLoad([string] $Id) {
+    Refresh-ControllerHeartbeat
+    $standard = Get-RuntimeEffect $Id
+    Refresh-ControllerHeartbeat
+    $communications = Get-RuntimeEffect $Id 3
+    Refresh-ControllerHeartbeat
+    return [pscustomobject] @{ Standard = $standard; Communications = $communications }
+}
+
+function Restart-CaptureGraph($Endpoint, [switch] $Verify) {
+    Restart-AudioService
+    Refresh-ControllerHeartbeat
+    if (-not $Verify) { return }
+
+    $recovery = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $load = Get-CaptureLoad $Endpoint.Id
+        if ($load.Standard.Effect -eq $true -or $load.Communications.Effect -eq $true) { return }
+        Start-Sleep -Milliseconds 250
+    } while ($recovery.Elapsed.TotalSeconds -lt 5)
+
+    $detail = $load.Standard.Error, $load.Communications.Error |
+        Where-Object { $_ } | Select-Object -Unique
+    if ($detail) { Stop-Action 8 ("Windows could not verify the microphone effect. " + ($detail -join ' / ')) }
+    Stop-Action 8 'Windows did not report the microphone effect after restarting Windows Audio.'
+}
+
+function Refresh-InstalledCapture($Endpoint) {
+    if ($Endpoint.LegacyCableCapture) {
+        Restart-CaptureGraph $Endpoint
+        return
+    }
+    $config = Get-RegistryValue $livePath 'Config'
+    # In original-audio mode the DLL intentionally does not report an active effect.
+    if ($config -match '\bdry\s*:\s*true\b') { return }
+    $load = Get-CaptureLoad $Endpoint.Id
+    if ($load.Standard.Effect -eq $false -and $load.Communications.Effect -eq $false) {
+        Restart-CaptureGraph $Endpoint
+    }
+}
+
+function Repair-Capture($Endpoint) {
+    $status = Get-Status $Endpoint
+    if ($status.State -ne 'Ready' -or $status.BoundEndpointId -ne $Endpoint.Id) {
+        Stop-Action 4 'The selected microphone does not have a complete auto-asmr binding.'
+    }
+    $sid = if ($ControllerSid) { [Security.Principal.SecurityIdentifier]::new($ControllerSid).Value }
+    else { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+    if ($sid -ne (Get-RegistryValue $bindingPath 'ControllerSid') -or -not (Test-RegistryKey $livePath)) {
+        Stop-Action 9 'Start the microphone APO under its current desktop user before repairing it.'
+    }
+    Restart-CaptureGraph $Endpoint -Verify
+}
+
 function Stop-Playback {
     $boundId = Get-RegistryValue $bindingPath 'EndpointId'
     if (-not $boundId) {
@@ -1072,24 +1126,25 @@ try {
     if ($Action -in @('Start', 'Stop') -and $Target -ne 'Render') {
         Stop-Action 3 'Start and Stop are for the Windows playback effect.'
     }
-    if ($Action -in @('Start', 'Install', 'Update')) { Assert-Controller }
+    if ($Action -eq 'Repair' -and $Target -ne 'Capture') {
+        Stop-Action 3 'Repair is for the Windows microphone effect.'
+    }
+    if ($Action -in @('Start', 'Install', 'Update', 'Repair')) { Assert-Controller }
     $default = if ($Action -notin @('Remove', 'Stop') -and (-not $EndpointId -or $ExpectedEndpointId)) {
         Get-DefaultEndpoint
     }
     $endpoint = if ($EndpointId) { Get-Endpoint $EndpointId 'Specified' } else { $default }
-    if ($Action -in @('Install', 'Update', 'Start') -and $ExpectedEndpointId -and
+    if ($Action -in @('Install', 'Update', 'Start', 'Repair') -and $ExpectedEndpointId -and
         ($ExpectedEndpointId -ne $default.Id -or $ExpectedEndpointId -ne $endpoint.Id)) {
         Stop-Action 4 'The default audio endpoint changed. Read status and retry.'
     }
     switch ($Action) {
         'Start' { Start-Playback $endpoint }
         'Stop' { Stop-Playback }
+        'Repair' { Repair-Capture $endpoint }
         'Install' {
             Install-Binding $endpoint
-            if ($endpoint.LegacyCableCapture) {
-                Restart-AudioService
-                Refresh-ControllerHeartbeat
-            }
+            if ($Target -eq 'Capture') { Refresh-InstalledCapture $endpoint }
         }
         'Update' {
             $boundId = Get-RegistryValue $bindingPath 'EndpointId'
@@ -1115,10 +1170,7 @@ try {
                     Complete-Removal
                 }
                 Install-Binding $boundEndpoint
-                if ($boundEndpoint.LegacyCableCapture) {
-                    Restart-AudioService
-                    Refresh-ControllerHeartbeat
-                }
+                Refresh-InstalledCapture $boundEndpoint
                 break
             }
             $config = Get-Config

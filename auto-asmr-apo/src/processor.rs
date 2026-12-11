@@ -1,6 +1,8 @@
 //! 在 Windows 音频引擎的同一条流内复用实时 KU100 引擎。
 
-use auto_asmr::apo_live::{CaptureTelemetry, RenderPose};
+use auto_asmr::apo_live::ApoTelemetry;
+#[cfg(test)]
+use auto_asmr::apo_live::{RenderPose, RenderTelemetry};
 use auto_asmr::config::Saved;
 use auto_asmr::dsp::ambience::AMBIENCE_DELAY;
 use auto_asmr::dsp::engine::{EngineConfig, PostMode, Telemetry};
@@ -263,29 +265,30 @@ impl StreamProcessor {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn pose(&self) -> Option<RenderPose> {
-        let solo = match &self.effect.as_ref()?.engine {
-            Spatializer::Mono(solo) | Spatializer::Playback(solo) => solo,
-            Spatializer::Duo(_) => return None,
-        };
-        let Telemetry { az, el, r, .. } = *solo.tele();
+        let snapshot = RenderTelemetry::from(self.telemetry());
+        let Telemetry { az, el, r, .. } = snapshot.telemetry;
         (r > 0.0).then(|| RenderPose {
             az,
             el,
             r,
-            sources: solo.pair().map(|pair| {
-                pair.map(|engine| {
-                    let position = &engine.tele;
-                    [position.az, position.el, position.r]
-                })
-            }),
+            sources: snapshot.sources,
         })
     }
 
-    pub(crate) fn capture_telemetry(&self) -> CaptureTelemetry {
+    pub(crate) fn telemetry(&self) -> ApoTelemetry {
         let (telemetry, voices) = match &self.effect {
             Some(effect) => match &effect.engine {
-                Spatializer::Mono(solo) | Spatializer::Playback(solo) => (*solo.tele(), None),
+                Spatializer::Mono(solo) | Spatializer::Playback(solo) => {
+                    let voices = solo.pair().map(|pair| {
+                        pair.map(|engine| {
+                            let t = &engine.tele;
+                            [t.az, t.el, t.r, t.act]
+                        })
+                    });
+                    (*solo.tele(), voices)
+                }
                 Spatializer::Duo(duo) => {
                     let mixer = duo.mixer();
                     let voices = std::array::from_fn(|i| {
@@ -304,7 +307,7 @@ impl StreamProcessor {
                 None,
             ),
         };
-        CaptureTelemetry {
+        ApoTelemetry {
             telemetry,
             voices,
             dry: !self.effect_active(),
@@ -391,7 +394,7 @@ impl StreamProcessor {
     }
 }
 
-fn update_peak(previous: f32, samples: &[f32]) -> f32 {
+pub(crate) fn update_peak(previous: f32, samples: &[f32]) -> f32 {
     let peak = samples.iter().fold(0.0_f32, |peak, &sample| {
         peak.max(finite_sample(sample).abs())
     });
@@ -548,15 +551,21 @@ mod tests {
                 ("录音", Direction::Capture, 44_100),
                 ("播放", Direction::Render, 48_000),
             ] {
-                let format = Format { channels: 2, sample_rate };
-                let mut effect = StreamProcessor::new(
-                    direction, format, 480, Some(configuration.clone()),
-                ).unwrap();
+                let format = Format {
+                    channels: 2,
+                    sample_rate,
+                };
+                let mut effect =
+                    StreamProcessor::new(direction, format, 480, Some(configuration.clone()))
+                        .unwrap();
                 let mut audible = 0;
                 for _ in 0..(3 * sample_rate / 480) {
                     let mut block = [f32::NAN; 960];
                     let quiet = effect.process(&mut block, true);
-                    assert!(block.iter().all(|sample| sample.is_finite()), "{path} / {name}");
+                    assert!(
+                        block.iter().all(|sample| sample.is_finite()),
+                        "{path} / {name}"
+                    );
                     if !quiet {
                         assert!(block.iter().any(|&sample| sample != 0.0), "{path} / {name}");
                         audible += 1;

@@ -2109,6 +2109,18 @@ impl App {
         });
     }
 
+    fn signal_meters(ui: &mut egui::Ui, telemetry: Option<Telemetry>) {
+        let readout = |v: f32| if v < -100.0 { "—".to_owned() } else { format!("{v:.0} dB") };
+        let levels = telemetry.unwrap_or(Telemetry { in_db: -120.0, out_db: -120.0, ..Default::default() });
+        Self::meter(ui, t("输入", "In"), (levels.in_db + 60.0) / 60.0, levels.in_db > -3.0, readout(levels.in_db));
+        Self::meter(ui, t("输出", "Out"), (levels.out_db + 60.0) / 60.0, levels.out_db > -1.5, readout(levels.out_db));
+        let reduction = telemetry.map_or_else(|| "—".to_owned(), |sample| format!("{:.1} dB", 0.0 - sample.gr_db.max(0.0)));
+        Self::meter(ui, t("限幅", "Limit"), levels.gr_db / 12.0, levels.gr_db > 6.0, reduction);
+        let gain = telemetry.map_or_else(|| "—".to_owned(), |sample| format!("{:+.1} dB", sample.level_gain_db));
+        let speech = telemetry.map_or("—", |sample| if sample.act > 0.5 { "●" } else { "○" });
+        ui.label(format!("{} {gain}    {} {speech}", t("自动响度", "Auto level"), t("说话", "Speech")));
+    }
+
     fn ui_status(&mut self, ui: &mut egui::Ui) {
         ui.group(|ui| {
             ui.set_width(ui.available_width());
@@ -2116,39 +2128,38 @@ impl App {
                 self.ui_radar(ui, 192.0);
                 ui.vertical(|ui| {
                     if self.listening() {
-                        let info = if self.listen_has_pose() {
-                            t("显示实际播放位置。", "Showing live playback position.")
-                        } else {
-                            t("位置预览。播放音频时会显示实际声源位置。", "Position preview. Play audio to see the live source position.")
-                        };
-                        ui.weak(info);
+                        #[cfg(windows)]
+                        {
+                            let data = self.apo.listen_telemetry();
+                            Self::signal_meters(ui, data.map(|sample| sample.telemetry));
+                            if let Some(sample) = data {
+                                ui.label(format!("{} {:.1} ms", t("算法延迟", "Algorithm latency"), sample.latency_ms));
+                            }
+                            ui.weak(self.apo.listen_monitor_hint());
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            let playing = self.rt.as_ref().filter(|rt| rt.shared.in_frames.load(Ordering::Relaxed) > 0);
+                            Self::signal_meters(ui, playing.map(|_| self.tele));
+                            if let Some(rt) = playing {
+                                ui.label(format!("{} {:.1} ms", t("总延迟约", "Total latency ≈"), rt.latency_ms()))
+                                    .on_hover_text(t("截取缓冲 + 环形缓冲 + 算法 + 输出缓冲，不含设备自身的延迟", "Capture buffer + ring + algorithm + output buffer; excludes the device's own latency"));
+                                let sh = &rt.shared;
+                                ui.label(format!("{} {} µs（{} {}）", t("处理时间", "Processing"), sh.proc_us.load(Ordering::Relaxed), t("最大", "max"), sh.proc_max_us.load(Ordering::Relaxed)));
+                                let drops = sh.playback_dropouts();
+                                if drops > 0 {
+                                    ui.label(format!("{} {drops}", t("断流", "Dropouts")));
+                                }
+                            } else {
+                                ui.weak(if self.rt.is_some() { t("等待播放声音。", "Waiting for playback.") } else { t("未运行", "Stopped") });
+                            }
+                        }
                         if self.s.params.mode == MotionMode::Manual {
                             ui.weak(t("手动摆位已开启，取消勾选可恢复自动走位。", "Manual positioning is on. Uncheck it to resume automatic motion."));
                         }
-                        #[cfg(target_os = "macos")]
-                        if let Some(rt) = self.rt.as_ref().filter(|rt| rt.shared.in_frames.load(Ordering::Relaxed) > 0) {
-                            ui.add_space(4.0);
-                            let tl = self.tele;
-                            let dbs = |v: f32| if v < -100.0 { "—".to_string() } else { format!("{v:.0} dB") };
-                            Self::meter(ui, t("输入", "In"), (tl.in_db + 60.0) / 60.0, tl.in_db > -3.0, dbs(tl.in_db));
-                            Self::meter(ui, t("输出", "Out"), (tl.out_db + 60.0) / 60.0, tl.out_db > -1.5, dbs(tl.out_db));
-                            ui.label(format!("{} {:.1} ms", t("总延迟约", "Total latency ≈"), rt.latency_ms()))
-                                .on_hover_text(t("截取缓冲 + 环形缓冲 + 算法 + 输出缓冲，不含设备自身的延迟", "Capture buffer + ring + algorithm + output buffer; excludes the device's own latency"));
-                            let sh = &rt.shared;
-                            ui.label(format!("{} {} µs（{} {}）", t("处理时间", "Processing"), sh.proc_us.load(Ordering::Relaxed), t("最大", "max"), sh.proc_max_us.load(Ordering::Relaxed)));
-                            let drops = sh.playback_dropouts();
-                            if drops > 0 {
-                                ui.label(format!("{} {drops}", t("断流", "Dropouts")));
-                            }
-                        }
                         return;
                     }
-                    let tl = self.tele;
-                    let dbs = |v: f32| if v < -100.0 { "—".to_string() } else { format!("{v:.0} dB") };
-                    Self::meter(ui, t("输入", "In"), (tl.in_db + 60.0) / 60.0, tl.in_db > -3.0, dbs(tl.in_db));
-                    Self::meter(ui, t("输出", "Out"), (tl.out_db + 60.0) / 60.0, tl.out_db > -1.5, dbs(tl.out_db));
-                    Self::meter(ui, t("限幅", "Limit"), tl.gr_db / 12.0, tl.gr_db > 6.0, format!("{:.1} dB", -tl.gr_db.max(0.0) + 0.0));
-                    ui.label(format!("{} {:+.1} dB    {} {}", t("自动响度", "Auto level"), tl.level_gain_db, t("说话", "Speech"), if tl.act > 0.5 { "●" } else { "○" }));
+                    Self::signal_meters(ui, Some(self.tele));
                     ui.add_space(4.0);
                     if let Some(rt) = &self.rt {
                         let sh = &rt.shared;
@@ -2266,12 +2277,23 @@ impl App {
             if self.direct_mic.is_none() {
                 self.direct_mic = self.apo.capture_registered();
             }
-            let direct = self.direct_microphone();
-            if ui.add_enabled(
-                !direct || !self.apo.capture_busy(),
-                egui::Button::selectable(direct, t("直接处理默认麦克风（实验）", "Process default microphone (experimental)")),
-            ).clicked() {
-                if direct {
+            let previous = self.direct_microphone();
+            let mut direct = previous;
+            let app_mode = t("应用内处理 · 耳机 / 虚拟声卡", "In-app processing · headphones / virtual cable");
+            let apo_mode = t("直接处理默认麦克风（Windows APO）", "Process default microphone (Windows APO)");
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("麦克风处理", "Microphone processing"));
+                ui.add_enabled_ui(!previous || !self.apo.capture_busy(), |ui| {
+                    egui::ComboBox::from_id_salt("mic_processing_mode")
+                        .selected_text(if direct { apo_mode } else { app_mode })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut direct, false, app_mode);
+                            ui.selectable_value(&mut direct, true, apo_mode);
+                        });
+                });
+            });
+            if direct != previous {
+                if previous {
                     self.apo.stop_owned_capture(ui.ctx());
                 }
                 self.stop();
@@ -2280,7 +2302,7 @@ impl App {
                 self.view3d.clear_trail();
                 self.capture_tele = None;
                 self.status.clear();
-                self.direct_mic = Some(!direct);
+                self.direct_mic = Some(direct);
             }
         }
         let direct = self.direct_microphone();
@@ -2313,7 +2335,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             #[cfg(windows)]
             let (running, can_start, can_stop) = if direct {
-                (self.apo.capture_active(), self.apo.can_start_capture(), self.apo.can_stop_capture())
+                (self.apo.capture_active(), self.apo.can_start_capture(self.s.dry), self.apo.can_stop_capture())
             } else {
                 let running = self.microphone_running();
                 (running, !running && !apo_blocks_mic, running)
@@ -2335,10 +2357,17 @@ impl App {
                     self.start_background();
                 }
             }
-            let start = ui.add_enabled(can_start, egui::Button::new(RichText::new(t("开始", "Start")).strong()).min_size(egui::vec2(96.0, 30.0)));
+            let start_label = t("开始", "Start");
+            #[cfg(windows)]
+            let start_label = if direct && self.apo.should_repair_capture(self.s.dry) {
+                t("修复并启动", "Repair and start")
+            } else {
+                start_label
+            };
+            let start = ui.add_enabled(can_start, egui::Button::new(RichText::new(start_label).strong()).min_size(egui::vec2(96.0, 30.0)));
             #[cfg(windows)]
             let start = if direct {
-                let hint = self.apo.capture_start_hint();
+                let hint = self.apo.capture_start_hint(self.s.dry);
                 start.on_hover_text(hint).on_disabled_hover_text(hint)
             } else {
                 start
@@ -2451,7 +2480,7 @@ impl App {
     #[cfg(windows)]
     fn ui_listen(&mut self, ui: &mut egui::Ui) {
         self.apo.ui_listen(ui, &self.s);
-        let pose = self.apo.listen_pose(ui.ctx());
+        let pose = self.apo.listen_pose(ui.ctx()).copied();
         if self.listen_has_pose && pose.is_none() {
             self.trail.clear();
             self.view3d.clear_trail();
@@ -2466,7 +2495,10 @@ impl App {
         } else {
             crate::dsp::tone::rest_pose(&self.s.params).0
         };
-        self.tele = Telemetry { az, el, r, in_db: -120.0, out_db: -120.0, ..Default::default() };
+        self.tele = self.apo.listen_telemetry().map_or(
+            Telemetry { az, el, r, in_db: -120.0, out_db: -120.0, ..Default::default() },
+            |sample| sample.telemetry,
+        );
         self.ui_status(ui);
     }
 

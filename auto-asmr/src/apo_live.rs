@@ -10,8 +10,9 @@ pub use controller::{
     capture_controller_owned, controller_is_running, current_controller, set_controller_enabled,
 };
 pub use pose::{
-    read_capture_telemetry, read_render_pose, CaptureTelemetry, CaptureTelemetryExchange,
-    CaptureTelemetryWriter, RenderPose, RenderPoseWriter,
+    read_capture_telemetry, read_render_pose, read_render_telemetry, ApoTelemetry,
+    ApoTelemetryExchange, CaptureTelemetry, CaptureTelemetryWriter, RenderPose, RenderPoseWriter,
+    RenderTelemetry, RenderTelemetryWriter,
 };
 
 const LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;

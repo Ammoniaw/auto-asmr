@@ -425,14 +425,25 @@ pub fn silent_output(device: Option<&str>) -> Result<SilentOutput, String> {
 #[cfg(windows)]
 pub fn open_capture_monitor(
     device: &str,
+    on_input: impl FnMut() + Send + 'static,
     on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream, String> {
     fn build<T: SizedSample>(
         dev: &cpal::Device,
         cfg: StreamConfig,
+        mut on_input: impl FnMut() + Send + 'static,
         on_error: impl FnMut(cpal::Error) + Send + 'static,
     ) -> Result<cpal::Stream, cpal::Error> {
-        dev.build_input_stream(cfg, |_: &[T], _: &cpal::InputCallbackInfo| {}, on_error, None)
+        dev.build_input_stream(
+            cfg,
+            move |input: &[T], _: &cpal::InputCallbackInfo| {
+                if !input.is_empty() {
+                    on_input();
+                }
+            },
+            on_error,
+            None,
+        )
     }
 
     let id = device.parse().map_err(|_| format!("设备 id 无法识别：{device}"))?;
@@ -445,7 +456,7 @@ pub fn open_capture_monitor(
             on_error(error);
         }
     };
-    by_format!(fmt, build, &dev, cfg, report_error).map_err(|e| err_text("打开麦克风监控失败", e))
+    by_format!(fmt, build, &dev, cfg, on_input, report_error).map_err(|e| err_text("打开麦克风监控失败", e))
 }
 
 /// macOS 的「收听」：截取各应用送到默认输出设备的声音来处理（用到上面的 `by_format!`，要放在它后面）。

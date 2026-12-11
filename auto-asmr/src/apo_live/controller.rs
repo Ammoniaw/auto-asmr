@@ -152,6 +152,10 @@ pub(super) fn active_capture_controller() -> Option<(u32, u64)> {
     active_controller(true)
 }
 
+pub(super) fn active_render_controller() -> Option<(u32, u64)> {
+    active_controller(false)
+}
+
 fn active_controller(capture: bool) -> Option<(u32, u64)> {
     read_config_value(key(capture), VALUE)
         .as_deref()

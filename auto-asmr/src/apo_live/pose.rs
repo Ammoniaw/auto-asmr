@@ -251,20 +251,20 @@ fn read_pose_named(name: &str) -> Option<RenderPose> {
     })
 }
 
-const CAPTURE_VALUES: usize = 24;
-const CAPTURE_DRY: u32 = 1;
-const CAPTURE_DUO: u32 = 2;
+const TELEMETRY_VALUES: usize = 24;
+const TELEMETRY_DRY: u32 = 1;
+const TELEMETRY_PAIR: u32 = 2;
 
 #[derive(Clone, Copy)]
-pub struct CaptureTelemetry {
+pub struct ApoTelemetry {
     pub telemetry: Telemetry,
     pub voices: Option<[[f32; 4]; 2]>,
     pub latency_ms: f32,
     pub dry: bool,
 }
 
-impl CaptureTelemetry {
-    fn publish(self, frame: &SharedFrame<CAPTURE_VALUES>, now: u64) {
+impl ApoTelemetry {
+    fn publish(self, frame: &SharedFrame<TELEMETRY_VALUES>, now: u64) {
         let Telemetry {
             az,
             el,
@@ -304,15 +304,15 @@ impl CaptureTelemetry {
             g,
             h,
         ];
-        let mut values = [0; CAPTURE_VALUES];
+        let mut values = [0; TELEMETRY_VALUES];
         values[..19].copy_from_slice(&samples.map(f32::to_bits));
         values[19..].copy_from_slice(&[n_moves, n_sways, n_tops, n_updowns, n_strokes]);
         let flags =
-            u32::from(self.dry) * CAPTURE_DRY | u32::from(self.voices.is_some()) * CAPTURE_DUO;
+            u32::from(self.dry) * TELEMETRY_DRY | u32::from(self.voices.is_some()) * TELEMETRY_PAIR;
         frame.publish(flags, values, now);
     }
 
-    fn decode((flags, values): (u32, [u32; CAPTURE_VALUES])) -> Option<Self> {
+    fn decode((flags, values): (u32, [u32; TELEMETRY_VALUES])) -> Option<Self> {
         let samples: [f32; 19] = std::array::from_fn(|i| f32::from_bits(values[i]));
         if !samples.iter().all(|value| value.is_finite()) {
             return None;
@@ -337,36 +337,43 @@ impl CaptureTelemetry {
                 n_updowns: values[22],
                 n_strokes: values[23],
             },
-            voices: (flags & CAPTURE_DUO != 0).then_some([[a, b, c, d], [e, f, g, h]]),
+            voices: (flags & TELEMETRY_PAIR != 0).then_some([[a, b, c, d], [e, f, g, h]]),
             latency_ms,
-            dry: flags & CAPTURE_DRY != 0,
+            dry: flags & TELEMETRY_DRY != 0,
         })
     }
 }
 
+pub type CaptureTelemetry = ApoTelemetry;
+
 /// 回调在进程内只写原子量，工作线程再把新读数复制到跨会话共享内存。
 #[derive(Default)]
-pub struct CaptureTelemetryExchange(SharedFrame<CAPTURE_VALUES>);
+pub struct ApoTelemetryExchange(SharedFrame<TELEMETRY_VALUES>);
 
-impl CaptureTelemetryExchange {
-    pub fn store(&self, telemetry: CaptureTelemetry) {
+impl ApoTelemetryExchange {
+    pub fn store(&self, telemetry: ApoTelemetry) {
         telemetry.publish(&self.0, 0);
     }
 
-    pub fn load(&self, previous: &mut u64) -> Option<CaptureTelemetry> {
-        self.0.read(previous, 0).and_then(CaptureTelemetry::decode)
+    pub fn load(&self, previous: &mut u64) -> Option<ApoTelemetry> {
+        self.0.read(previous, 0).and_then(ApoTelemetry::decode)
     }
 }
 
 #[derive(Default)]
-pub struct CaptureTelemetryWriter {
+struct TelemetryWriter {
     controller: Option<(u32, u64)>,
-    mapping: Option<Mapping<CAPTURE_VALUES>>,
+    mapping: Option<Mapping<TELEMETRY_VALUES>>,
 }
 
-impl CaptureTelemetryWriter {
-    pub fn publish(&mut self, telemetry: CaptureTelemetry) {
-        let controller = controller::active_capture_controller();
+impl TelemetryWriter {
+    fn publish(
+        &mut self,
+        controller: Option<(u32, u64)>,
+        registry_path: &str,
+        mapping_name: fn(u32, u64) -> String,
+        telemetry: ApoTelemetry,
+    ) {
         if self.controller != controller {
             self.mapping = None;
             self.controller = controller;
@@ -375,8 +382,7 @@ impl CaptureTelemetryWriter {
             return;
         };
         if self.mapping.is_none() {
-            let Some(sid) = read_config_value("SOFTWARE\\auto-asmr\\APO\\Capture", "ControllerSid")
-            else {
+            let Some(sid) = read_config_value(registry_path, "ControllerSid") else {
                 return;
             };
             if !sid.starts_with("S-1-")
@@ -384,9 +390,9 @@ impl CaptureTelemetryWriter {
             {
                 return;
             }
-            // 掌控当前录音效果的用户才可读取录音电平。
+            // 只允许负责当前效果的用户读取电平。
             let access = format!("D:P(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;BA)(A;;GR;;;{sid})");
-            self.mapping = Mapping::create(&capture_name(pid, created), &access);
+            self.mapping = Mapping::create(&mapping_name(pid, created), &access);
         }
         if let Some(mapping) = &self.mapping {
             telemetry.publish(mapping.state(), unsafe { GetTickCount64() });
@@ -394,8 +400,86 @@ impl CaptureTelemetryWriter {
     }
 }
 
+#[derive(Default)]
+pub struct CaptureTelemetryWriter(TelemetryWriter);
+
+impl CaptureTelemetryWriter {
+    pub fn publish(&mut self, telemetry: CaptureTelemetry) {
+        self.0.publish(
+            controller::active_capture_controller(),
+            "SOFTWARE\\auto-asmr\\APO\\Capture",
+            capture_name,
+            telemetry,
+        );
+    }
+}
+
 fn capture_name(pid: u32, created: u64) -> String {
     format!("Global\\auto-asmr-capture-telemetry-v1-{pid}-{created}")
+}
+
+#[derive(Clone, Copy)]
+pub struct RenderTelemetry {
+    pub telemetry: Telemetry,
+    pub sources: Option<[[f32; 3]; 2]>,
+    pub latency_ms: f32,
+}
+
+impl From<ApoTelemetry> for RenderTelemetry {
+    fn from(snapshot: ApoTelemetry) -> Self {
+        Self {
+            telemetry: snapshot.telemetry,
+            sources: snapshot
+                .voices
+                .map(|pair| pair.map(|[az, el, r, _]| [az, el, r])),
+            latency_ms: snapshot.latency_ms,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct RenderTelemetryWriter {
+    telemetry: TelemetryWriter,
+    pose: Option<RenderPoseWriter>,
+}
+
+impl RenderTelemetryWriter {
+    pub fn publish(&mut self, snapshot: ApoTelemetry) {
+        self.telemetry.publish(
+            controller::active_render_controller(),
+            "SOFTWARE\\auto-asmr\\APO\\Render",
+            render_telemetry_name,
+            snapshot,
+        );
+
+        // 旧版界面还从 v1 读取位置。
+        let preview = RenderTelemetry::from(snapshot);
+        let Telemetry { az, el, r, .. } = preview.telemetry;
+        if r > 0.0 {
+            if self.pose.is_none() {
+                self.pose = RenderPoseWriter::open();
+            }
+            if let Some(writer) = &mut self.pose {
+                writer.publish(RenderPose {
+                    az,
+                    el,
+                    r,
+                    sources: preview.sources,
+                });
+            }
+        }
+    }
+}
+
+fn render_telemetry_name(pid: u32, created: u64) -> String {
+    format!("Global\\auto-asmr-render-telemetry-v2-{pid}-{created}")
+}
+
+pub fn read_render_telemetry() -> Option<RenderTelemetry> {
+    let (pid, created) = controller::current_controller().ok()?;
+    Mapping::read(&render_telemetry_name(pid, created))
+        .and_then(ApoTelemetry::decode)
+        .map(RenderTelemetry::from)
 }
 
 pub fn read_capture_telemetry() -> Option<CaptureTelemetry> {

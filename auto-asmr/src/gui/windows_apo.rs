@@ -10,7 +10,9 @@ use eframe::egui;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const SCRIPT: &str = "Manage-Apo.ps1";
@@ -50,7 +52,7 @@ const RUN_ELEVATED: &str = r#"
     $scriptPath = '{0}{1}{0}' -f [char]34, $env:AUTO_ASMR_APO_TOOL
     $arguments = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
         '-File', $scriptPath, '-Action', $env:AUTO_ASMR_APO_ACTION, '-Target', $env:AUTO_ASMR_APO_TARGET)
-    if ($env:AUTO_ASMR_APO_ACTION -in @('Start', 'Install', 'Update')) {
+    if ($env:AUTO_ASMR_APO_ACTION -in @('Start', 'Install', 'Update', 'Repair')) {
         $arguments += @('-ControllerSid', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
         $arguments += @('-ControllerPid', $env:AUTO_ASMR_APO_PID, '-ControllerCreation', $env:AUTO_ASMR_APO_CREATION)
     }
@@ -106,6 +108,7 @@ impl Target {
 enum Action {
     Install,
     Update,
+    Repair,
     Remove,
     Start,
     Stop,
@@ -117,6 +120,7 @@ impl Action {
         match self {
             Self::Install => "Install",
             Self::Update => "Update",
+            Self::Repair => "Repair",
             Self::Remove => "Remove",
             Self::Start => "Start",
             Self::Stop | Self::StopOwnedCapture => "Stop",
@@ -265,6 +269,8 @@ struct CaptureMonitor {
     stop: Option<mpsc::Sender<()>>,
     errors: Receiver<String>,
     error: Option<String>,
+    got_input: Arc<AtomicBool>,
+    last_verified_at: Option<Instant>,
 }
 
 impl CaptureMonitor {
@@ -273,6 +279,8 @@ impl CaptureMonitor {
         let (stop, stopped) = mpsc::channel();
         let (errors_tx, errors) = mpsc::channel();
         let worker_endpoint = endpoint.clone();
+        let got_input = Arc::new(AtomicBool::new(false));
+        let callback_input = got_input.clone();
         let thread = std::thread::Builder::new()
             .name("auto-asmr microphone monitor".into())
             .spawn(move || {
@@ -281,11 +289,14 @@ impl CaptureMonitor {
                 }
                 let callback_errors = errors_tx.clone();
                 let callback_ctx = ctx.clone();
-                let result =
-                    crate::realtime::open_capture_monitor(&worker_endpoint, move |error| {
+                let result = crate::realtime::open_capture_monitor(
+                    &worker_endpoint,
+                    move || callback_input.store(true, Ordering::Relaxed),
+                    move |error| {
                         let _ = callback_errors.send(error.to_string());
                         callback_ctx.request_repaint();
-                    });
+                    },
+                );
                 let stream = match result {
                     Ok(stream) => stream,
                     Err(error) => {
@@ -310,6 +321,8 @@ impl CaptureMonitor {
             stop: Some(stop),
             errors,
             error: thread.err().map(|e| e.to_string()),
+            got_input,
+            last_verified_at: None,
         }
     }
 
@@ -318,6 +331,21 @@ impl CaptureMonitor {
             self.error = Some(error);
             self.stop = None;
         }
+    }
+
+    fn record_verification(&mut self, received_telemetry: bool) {
+        if received_telemetry
+            || (self.last_verified_at.is_none() && self.got_input.load(Ordering::Relaxed))
+        {
+            self.last_verified_at = Some(Instant::now());
+        }
+    }
+
+    fn effect_missing(&self) -> bool {
+        self.error.is_none()
+            && self
+                .last_verified_at
+                .is_some_and(|time| time.elapsed() >= Duration::from_millis(1500))
     }
 }
 
@@ -462,10 +490,12 @@ impl LiveSettings {
 pub(super) struct Controls {
     report: Option<Report>,
     job: Option<Receiver<Report>>,
+    capture_change_pending: bool,
     error: Option<String>,
     live_render: LiveSettings,
     live_capture: LiveSettings,
     render_pose: Option<auto_asmr::apo_live::RenderPose>,
+    render_telemetry: Option<auto_asmr::apo_live::RenderTelemetry>,
     render_pose_read_at: Option<Instant>,
     capture_telemetry: Option<CaptureTelemetry>,
     capture_telemetry_read_at: Option<Instant>,
@@ -517,6 +547,7 @@ impl Controls {
     ) -> Option<&auto_asmr::apo_live::RenderPose> {
         if !self.render_active() {
             self.render_pose = None;
+            self.render_telemetry = None;
             self.render_pose_read_at = None;
             return None;
         }
@@ -527,11 +558,34 @@ impl Controls {
         {
             ctx.request_repaint_after(delay);
         } else {
-            self.render_pose = auto_asmr::apo_live::read_render_pose();
+            self.render_telemetry = apo_live::read_render_telemetry();
+            self.render_pose = self
+                .render_telemetry
+                .map(|sample| apo_live::RenderPose {
+                    az: sample.telemetry.az,
+                    el: sample.telemetry.el,
+                    r: sample.telemetry.r,
+                    sources: sample.sources,
+                })
+                .or_else(apo_live::read_render_pose);
             self.render_pose_read_at = Some(Instant::now());
             ctx.request_repaint_after(interval);
         }
         self.render_pose.as_ref()
+    }
+
+    pub(super) fn listen_telemetry(&self) -> Option<apo_live::RenderTelemetry> {
+        self.render_telemetry
+    }
+
+    pub(super) fn listen_monitor_hint(&self) -> &'static str {
+        if !self.render_active() {
+            t("未运行", "Stopped")
+        } else if self.render_pose.is_some() {
+            t("正在处理 Windows 播放", "Processing Windows playback")
+        } else {
+            t("等待播放声音。", "Waiting for playback.")
+        }
     }
 
     pub(super) fn update_render_config(&mut self, ctx: &egui::Context, saved: Option<&Saved>) {
@@ -554,7 +608,7 @@ impl Controls {
             .capture_status()
             .filter(|status| {
                 visible
-                    && self.job.is_none()
+                    && !self.capture_change_pending
                     && status.state == "Ready"
                     && status.controller_active == Some(true)
                     && !status.capture_needs_update()
@@ -572,6 +626,7 @@ impl Controls {
         }
         if let Some(monitor) = &mut self.capture_monitor {
             monitor.poll();
+            monitor.record_verification(self.capture_telemetry.is_some());
         }
     }
 
@@ -652,18 +707,40 @@ impl Controls {
         self.job.is_some()
     }
 
-    pub(super) fn can_start_capture(&self) -> bool {
+    pub(super) fn should_repair_capture(&self, dry: bool) -> bool {
+        !dry && self.capture_telemetry.is_none()
+            && self
+                .capture_monitor
+                .as_ref()
+                .is_some_and(CaptureMonitor::effect_missing)
+            && self.capture_status().is_some_and(|status| {
+                status.state == "Ready"
+                    && status.controller_active == Some(true)
+                    && !status.capture_needs_update()
+                    && status.runtime_effect == Some(false)
+                    && status.communications_effect == Some(false)
+            })
+    }
+
+    pub(super) fn can_start_capture(&self, dry: bool) -> bool {
         self.job.is_none()
             && self.capture_status().is_some_and(|status| {
                 !status.endpoint_id.is_empty()
                     && (status.state == "NotInstalled"
                         || (status.state == "Ready"
                             && (status.controller_active != Some(true)
-                                || status.capture_needs_update())))
+                                || status.capture_needs_update()
+                                || self.should_repair_capture(dry))))
             })
     }
 
-    pub(super) fn capture_start_hint(&self) -> &'static str {
+    pub(super) fn capture_start_hint(&self, dry: bool) -> &'static str {
+        if self.should_repair_capture(dry) {
+            return t(
+                "重新加载 Windows 录音效果。需要管理员授权，Windows 音频服务会短暂重启。",
+                "Reload the Windows capture effect. Requires administrator approval and briefly restarts Windows Audio.",
+            );
+        }
         let Some(status) = self.capture_status() else {
             return t(
                 "等待 Windows 麦克风状态。",
@@ -708,12 +785,27 @@ impl Controls {
         saved: &Saved,
         voices: &[Voice; 2],
     ) {
-        if !self.can_start_capture() {
+        if !self.can_start_capture(saved.dry) {
             return;
         }
         let Some(status) = self.capture_status() else {
             return;
         };
+        if self.should_repair_capture(saved.dry) {
+            let expected_endpoint = Some(status.endpoint_id.clone());
+            self.start(
+                ctx,
+                Some(Change {
+                    action: Action::Repair,
+                    target: Target::Capture,
+                    expected_endpoint,
+                    config: None,
+                    local: false,
+                }),
+                Some(Target::Capture),
+            );
+            return;
+        }
         let action = if status.state == "NotInstalled" {
             Action::Install
         } else {
@@ -798,11 +890,20 @@ impl Controls {
             }
         }
         self.job = None;
+        self.capture_change_pending = false;
     }
 
     fn start(&mut self, ctx: &egui::Context, change: Option<Change>, probe: Option<Target>) {
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
+        let capture_change = change
+            .as_ref()
+            .is_some_and(|change| change.target == Target::Capture);
+        if capture_change {
+            self.capture_monitor = None;
+            self.capture_telemetry = None;
+            self.capture_telemetry_read_at = None;
+        }
         let live_job = change.as_ref().and_then(|change| match change.target {
             Target::Capture => self.live_capture.before_change(),
             Target::Render => self.live_render.before_change(),
@@ -833,6 +934,7 @@ impl Controls {
             Ok(_) => {
                 self.error = None;
                 self.job = Some(rx);
+                self.capture_change_pending = capture_change;
             }
             Err(e) => self.error = Some(e.to_string()),
         }
@@ -937,6 +1039,7 @@ impl Controls {
                     Ok(()) => ui.label(match action {
                         Action::Install => t("录音端点配置已写入，加载结果见下方监控。", "Capture endpoint configured. See the monitor for the Windows verification result."),
                         Action::Update => t("麦克风 APO 已启用，加载结果见下方监控。", "Microphone APO enabled. See the monitor for the Windows verification result."),
+                        Action::Repair => t("Windows 录音效果已重新加载。", "Windows capture effect reloaded."),
                         Action::Remove => t("端点配置已移除。请重启 Windows 让卸载生效。", "Endpoint settings removed. Restart Windows to complete removal."),
                         Action::Stop | Action::StopOwnedCapture => t("已停止处理麦克风", "Microphone processing stopped"),
                         Action::Start => unreachable!("capture either installs or updates"),
@@ -1315,7 +1418,7 @@ fn apply_change(files: &ApoFiles, change: &Change) -> Result<(), String> {
         .env_remove("AUTO_ASMR_APO_CREATION");
     if matches!(
         change.action,
-        Action::Start | Action::Install | Action::Update
+        Action::Start | Action::Install | Action::Update | Action::Repair
     ) {
         let (pid, creation) = auto_asmr::apo_live::current_controller()?;
         command
@@ -1344,7 +1447,7 @@ fn apply_change(files: &ApoFiles, change: &Change) -> Result<(), String> {
     if result.status.success() {
         if matches!(
             change.action,
-            Action::Start | Action::Install | Action::Update
+            Action::Start | Action::Install | Action::Update | Action::Repair
         ) {
             return auto_asmr::apo_live::set_controller_enabled(
                 change.target == Target::Capture,
