@@ -5,6 +5,7 @@ use crate::config::Saved;
 use crate::dsp::mix::Voice;
 use crate::dsp::params::Params;
 use auto_asmr::apo_live::{self, CaptureTelemetry};
+use cpal::traits::StreamTrait;
 use eframe::egui;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -259,6 +260,67 @@ struct Report {
     probed: Option<Target>,
 }
 
+struct CaptureMonitor {
+    endpoint: String,
+    stop: Option<mpsc::Sender<()>>,
+    errors: Receiver<String>,
+    error: Option<String>,
+}
+
+impl CaptureMonitor {
+    fn start(ctx: &egui::Context, endpoint: String) -> Self {
+        let ctx = ctx.clone();
+        let (stop, stopped) = mpsc::channel();
+        let (errors_tx, errors) = mpsc::channel();
+        let worker_endpoint = endpoint.clone();
+        let thread = std::thread::Builder::new()
+            .name("auto-asmr microphone monitor".into())
+            .spawn(move || {
+                if !matches!(stopped.try_recv(), Err(TryRecvError::Empty)) {
+                    return;
+                }
+                let callback_errors = errors_tx.clone();
+                let callback_ctx = ctx.clone();
+                let result =
+                    crate::realtime::open_capture_monitor(&worker_endpoint, move |error| {
+                        let _ = callback_errors.send(error.to_string());
+                        callback_ctx.request_repaint();
+                    });
+                let stream = match result {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        let _ = errors_tx.send(error);
+                        ctx.request_repaint();
+                        return;
+                    }
+                };
+                if !matches!(stopped.try_recv(), Err(TryRecvError::Empty)) {
+                    return;
+                }
+                if let Err(error) = stream.play() {
+                    let _ = errors_tx.send(error.to_string());
+                    ctx.request_repaint();
+                    return;
+                }
+                let _ = stopped.recv();
+                drop(stream);
+            });
+        Self {
+            endpoint,
+            stop: Some(stop),
+            errors,
+            error: thread.err().map(|e| e.to_string()),
+        }
+    }
+
+    fn poll(&mut self) {
+        if let Ok(error) = self.errors.try_recv() {
+            self.error = Some(error);
+            self.stop = None;
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct EffectSettings {
     params: Params,
@@ -407,6 +469,7 @@ pub(super) struct Controls {
     render_pose_read_at: Option<Instant>,
     capture_telemetry: Option<CaptureTelemetry>,
     capture_telemetry_read_at: Option<Instant>,
+    capture_monitor: Option<CaptureMonitor>,
 }
 
 impl Controls {
@@ -437,8 +500,14 @@ impl Controls {
         if !self.render_active() {
             return None;
         }
-        let status = self.report.as_ref()?.statuses.as_ref().ok()?[1].as_ref().ok()?;
-        let id = if status.bound_id.is_empty() { &status.endpoint_id } else { &status.bound_id };
+        let status = self.report.as_ref()?.statuses.as_ref().ok()?[1]
+            .as_ref()
+            .ok()?;
+        let id = if status.bound_id.is_empty() {
+            &status.endpoint_id
+        } else {
+            &status.bound_id
+        };
         (!id.is_empty()).then(|| format!("wasapi:{id}"))
     }
 
@@ -480,18 +549,68 @@ impl Controls {
             .is_some_and(|status| status.state == "Ready" && status.controller_active == Some(true))
     }
 
+    pub(super) fn update_capture_monitor(&mut self, ctx: &egui::Context, visible: bool) {
+        let endpoint = self
+            .capture_status()
+            .filter(|status| {
+                visible
+                    && self.job.is_none()
+                    && status.state == "Ready"
+                    && status.controller_active == Some(true)
+                    && !status.capture_needs_update()
+                    && !status.bound_id.is_empty()
+                    && apo_live::capture_controller_owned()
+            })
+            .map(|status| format!("wasapi:{}", status.bound_id));
+        if self
+            .capture_monitor
+            .as_ref()
+            .map(|monitor| &monitor.endpoint)
+            != endpoint.as_ref()
+        {
+            self.capture_monitor = endpoint.map(|id| CaptureMonitor::start(ctx, id));
+        }
+        if let Some(monitor) = &mut self.capture_monitor {
+            monitor.poll();
+        }
+    }
+
+    pub(super) fn capture_monitor_error(&self) -> Option<&str> {
+        self.capture_monitor.as_ref()?.error.as_deref()
+    }
+
     pub(super) fn capture_stream_hint(&self, dry: bool) -> &'static str {
-        if !self.capture_active() {
+        let Some(status) = self.capture_status() else {
+            return t(
+                "正在读取 Windows 麦克风状态。",
+                "Checking Windows microphone status.",
+            );
+        };
+        if status.state == "Ready" && status.capture_needs_update() {
+            return t(
+                "点击「开始」更新麦克风 APO，再重新打开录音。",
+                "Click Start to update the microphone APO, then reopen the recording.",
+            );
+        }
+        if status.state != "Ready" {
+            return t(
+                "请查看音频设备中的麦克风状态。",
+                "Check the microphone status under Audio devices.",
+            );
+        }
+        if status.controller_active != Some(true) {
             return t("未运行", "Stopped");
         }
         if dry {
-            return t("已选择监听原声，等待录音应用打开麦克风。", "Original audio selected. Waiting for a recording app to open the microphone.");
+            return t(
+                "原声直通，点「输出效果」可查看声源移动。",
+                "Passing through original audio. Select Effect to see source movement.",
+            );
         }
-        match self.capture_status().map(|status| (status.runtime_effect, status.communications_effect)) {
-            Some((Some(true), _) | (_, Some(true))) => t("测试流已确认 APO，等待录音应用传入音频。", "Windows reported the APO in the test stream. Waiting for recording audio."),
-            Some((Some(false), Some(false))) => t("Windows 未在普通或通信共享录音测试流中加载 APO。", "Windows did not load the APO in the standard or communications shared capture stream."),
-            Some((Some(false), _)) => t("Windows 未在普通共享录音测试流中加载 APO。", "Windows did not load the APO in the standard shared capture stream."),
-            _ => t("等待确认 Windows 录音链路。", "Waiting for Windows capture verification."),
+        match (status.runtime_effect, status.communications_effect) {
+            (Some(false), Some(false)) => t("Windows 未在普通或通信共享录音测试流中加载 APO。", "Windows did not load the APO in the standard or communications shared capture stream."),
+            (Some(false), None) => t("Windows 未在普通共享录音测试流中加载 APO。", "Windows did not load the APO in the standard shared capture stream."),
+            _ => t("正在等待麦克风监控数据。", "Waiting for microphone monitor data."),
         }
     }
 
@@ -557,8 +676,7 @@ impl Controls {
                 "The first start installs the microphone APO and requires administrator approval.",
             );
         }
-        if status.state == "Ready"
-            && (status.capture_needs_update() || !status.controller_writable)
+        if status.state == "Ready" && (status.capture_needs_update() || !status.controller_writable)
         {
             return t(
                 "更新麦克风 APO 需要管理员授权。",
@@ -702,9 +820,7 @@ impl Controls {
                 (change.target, change.action, outcome)
             });
             let statuses = files.map(|files| {
-                Target::ALL.map(|target| {
-                    read_status(&files, target, probe == Some(target))
-                })
+                Target::ALL.map(|target| read_status(&files, target, probe == Some(target)))
             });
             let _ = tx.send(Report {
                 statuses,
@@ -754,14 +870,27 @@ impl Controls {
             ui.weak(status.label());
             if let Some(channels) = status.runtime_channels {
                 ui.weak(if channels == 1 {
-                    t("共享录音格式为单声道，左右耳会合并。", "The shared capture format is mono and combines both ears.").to_owned()
+                    t(
+                        "共享录音格式为单声道，左右耳会合并。",
+                        "The shared capture format is mono and combines both ears.",
+                    )
+                    .to_owned()
                 } else {
-                    format!("{} {channels}", t("共享录音测试流声道数", "Shared capture test channels"))
+                    format!(
+                        "{} {channels}",
+                        t("共享录音测试流声道数", "Shared capture test channels")
+                    )
                 });
             }
             if status.runtime_channels != status.communications_channels {
                 if let Some(channels) = status.communications_channels {
-                    ui.weak(format!("{} {channels}", t("通信录音测试流声道数", "Communications capture test channels")));
+                    ui.weak(format!(
+                        "{} {channels}",
+                        t(
+                            "通信录音测试流声道数",
+                            "Communications capture test channels"
+                        )
+                    ));
                 }
             }
             if !status.runtime_error.is_empty() && status.registered {
@@ -1124,8 +1253,15 @@ fn status_output(command: &mut Command) -> Result<Option<Output>, String> {
     let deadline = Instant::now() + Duration::from_secs(12);
     // Status responses are compact. Leave administrator prompts on their separate path.
     loop {
-        if child.try_wait().map_err(|error| error.to_string())?.is_some() {
-            return child.wait_with_output().map(Some).map_err(|error| error.to_string());
+        if child
+            .try_wait()
+            .map_err(|error| error.to_string())?
+            .is_some()
+        {
+            return child
+                .wait_with_output()
+                .map(Some)
+                .map_err(|error| error.to_string());
         }
         if Instant::now() >= deadline {
             let _ = child.kill();

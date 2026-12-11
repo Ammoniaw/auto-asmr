@@ -421,6 +421,33 @@ pub fn silent_output(device: Option<&str>) -> Result<SilentOutput, String> {
     Ok(SilentOutput { _stream: stream })
 }
 
+/// 在已绑定的 WASAPI 麦克风上打开采集流，让 Windows 运行 APO。输入数据在回调里直接丢弃。
+#[cfg(windows)]
+pub fn open_capture_monitor(
+    device: &str,
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
+) -> Result<cpal::Stream, String> {
+    fn build<T: SizedSample>(
+        dev: &cpal::Device,
+        cfg: StreamConfig,
+        on_error: impl FnMut(cpal::Error) + Send + 'static,
+    ) -> Result<cpal::Stream, cpal::Error> {
+        dev.build_input_stream(cfg, |_: &[T], _: &cpal::InputCallbackInfo| {}, on_error, None)
+    }
+
+    let id = device.parse().map_err(|_| format!("设备 id 无法识别：{device}"))?;
+    let host = cpal::default_host();
+    let dev = host.device_by_id(&id).ok_or("找不到已绑定的麦克风")?;
+    let (cfg, fmt) = pick_config(&dev, true, 0).map_err(|e| format!("读取麦克风监控格式失败：{e}"))?;
+    let mut on_error = on_error;
+    let report_error = move |error: cpal::Error| {
+        if error.kind() != cpal::ErrorKind::Xrun && !realtime_denied(&error) {
+            on_error(error);
+        }
+    };
+    by_format!(fmt, build, &dev, cfg, report_error).map_err(|e| err_text("打开麦克风监控失败", e))
+}
+
 /// macOS 的「收听」：截取各应用送到默认输出设备的声音来处理（用到上面的 `by_format!`，要放在它后面）。
 #[cfg(target_os = "macos")]
 mod macos_listen;

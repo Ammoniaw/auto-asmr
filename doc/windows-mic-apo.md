@@ -14,11 +14,13 @@ Windows x64 桌面版在「主播模式」和「收听」提供两个独立的�
 ### 主播模式
 
 1. 在「主播模式」点「直接处理默认麦克风（实验）」，选好输入声道和效果，点底部的「开始」。首次安装或更新时确认管理员授权。
-2. 点「刷新状态」检查 Windows 的共享录音测试流和声道数。首次安装后如果还未加载效果，重启 Windows，再打开程序点「开始」。在 OBS 中选界面显示的同一支麦克风。录音应用打开共享模式采集流且 Windows 加载效果后，位置图、3D 视图和电平表会显示实时数据。取消勾选「手动摆位」会恢复原来的移动方式。
-3. 使用同一设备时，可以用普通权限点击「开始」「停止」。拖动声源或调整参数会同步到已打开的录音流。「监听原声」会把麦克风原声送给录音应用。停止或退出程序后恢复直通。想单独试听背景音时，先停止麦克风处理，再点「试听背景音」。音频设备区可设置本地试听的输出设备和缓冲。
+2. 「直接处理默认麦克风」启动后，主播页会为已绑定的麦克风打开一条监控流。位置图、3D 视图和电平表可直接显示 APO 的实时数据。程序只使用位置和电平，丢弃监控流的音频样本。点「停止」、切离主播页或最小化时会关闭这条流。在 OBS 中选界面显示的同一支麦克风。点「刷新状态」可以查看 Windows 的共享录音测试流和声道数。如果提示更新麦克风 APO，点「开始」更新，再重新打开录音。如果首次安装后仍未加载效果，重启 Windows，再打开程序点「开始」。
+3. 使用同一设备时，可以用普通权限点击「开始」「停止」。拖动声源或调整参数会同步到已打开的录音流。取消勾选「手动摆位」会恢复原来的移动方式。「监听原声」会把麦克风原声送给录音应用，电平表仍显示实时电平，位置图显示灰色预览点。停止或退出程序后恢复直通。想单独试听背景音时，先停止麦克风处理，再点「试听背景音」。音频设备区可设置本地试听的输出设备和缓冲。
 4. 点「卸载」移除麦克风的系统效果，然后重启 Windows。若音频服务仍占用 DLL，重启后再点一次「卸载」。换默认麦克风前可先卸载，换好后再安装到新设备。
 
 「入梦麦克风」（VB-CABLE A 1.0.3.5）已用 44.1 kHz 双声道共享流实测。普通和通信录音测试流均报告 auto-asmr。合成输入的手动摆位测试中，摆向左耳时左声道高约 66 dB，摆向右耳时右声道高约 66 dB。在同一条录音流里从手动切到环绕后，实时位置越过了左右两侧，左右电平差随之变化。实测还覆盖左右双人、输入声道选择、原声旁路和静音输入时分别生成雨声、呼吸音、自动掏耳。连续切换设置的录音测试出现了驱动不连续标记，随后在常用设置下持续录音 12 秒，未收到此类标记。
+
+Windows 内置高清音频驱动的物理麦克风也已验证。普通和通信共享测试流均报告双声道及 auto-asmr。没有录音应用采集时，打开主播页使用的监控流，界面使用的共享通道连续收到 24 帧位置数据，方位角从 257.5° 变为 252.2°。
 
 ### 收听
 
@@ -33,6 +35,8 @@ Windows x64 桌面版在「主播模式」和「收听」提供两个独立的�
 HUAWEI FreeBuds SE 3（Stereo）已实测通过。在同一条持续打开的 48 kHz 播放流里送入居中测试音，运行中将手动声源从 270° 改到 90°。声源在左时左声道高 21.93 dB，改到右侧后右声道高 22.77 dB。手动切回环绕后，2.2 秒内的累计角度变化为 651.3°。立体声宽度设为 85° 时，14 次采样都读到了两个独立声源的位置。
 
 PHL 345M2R 经 NVIDIA 显示音频输出的 48 kHz 双声道共享流已实测通过。测试确认左右手动定位、自动环绕、立体声宽度、旁路和静音输入时分别生成雨声、呼吸音、自动掏耳。自动环绕测试中，回录的左右声道电平差由左侧高约 16 dB 变到右侧高约 16 dB。想从手动摆位恢复自动走位时，取消勾选「手动摆位」。
+
+使用 Windows 内置高清音频驱动的 48 kHz 双声道扬声器已验证。保持共享播放流打开，测试声源放左时左声道高 19.25 dB，移到右侧后右声道高 20.45 dB。普通权限启停、退出自动停止和卸载恢复也已验证。
 
 ### 查询状态
 
@@ -64,7 +68,7 @@ APO    原麦克风 → Windows 录音图里的 Rust 引擎 → OBS
 
 系统 APO 是由 Windows 音频引擎加载的原生 COM DLL。Windows 的组件化安装将 APO 注册为目标音频设备的组件。扩展 INF 可以匹配指定的硬件 ID 或兼容 ID，因此可为选定型号做安装包。切换默认麦克风只是切换应用要打开的端点，新端点也得具备对应的 APO 注册和兼容格式。Windows 11 的 Audio Effects Pack 查询接口只供厂商查询自己的效果包状态。 [Microsoft APO 的组件化安装](https://learn.microsoft.com/windows-hardware/drivers/audio/implementing-audio-processing-objects#componentized-apo-installation) [扩展 INF](https://learn.microsoft.com/windows-hardware/drivers/install/using-an-extension-inf-file) [AudioEffectsPackConfiguration](https://learn.microsoft.com/uwp/api/windows.media.audio.audioeffectspackconfiguration)
 
-实验版通过设备现有的 `FxProperties` 挂接系统效果。普通录音端点使用复合模式效果（MFX）。VB-CABLE A 的 1.0.3.5 版驱动使用旧式录音前置效果（LFX）。该版本已绑到旧 MFX 槽时，点「开始」会迁移配置并重载 Windows 音频服务。播放 APO 会检查当前端点的可用位置，普通端点使用可用的端点效果（EFX）槽。部分合并式蓝牙端点和使用 Windows 内置 WM 音效链的 NVIDIA HDMI / DisplayPort 端点走单一 MFX 槽。auto-asmr 在此路径中继续调用原有的 WM 模式效果，保留驱动的流效果。APO 在后台检查启用它的桌面进程是否仍存活，停止或退出后恢复直通。卸载时恢复端点注册。 [Microsoft WM 音频效果](https://learn.microsoft.com/windows-hardware/drivers/audio/windows-11-apis-for-audio-processing-objects#reuse-of-the-wm-sfx-and-mfx-apos-in-windows-11-version-22h2) [复合模式效果属性](https://learn.microsoft.com/windows-hardware/drivers/audio/pkey-compositefx-modeeffectclsid)
+实验版通过设备现有的 `FxProperties` 挂接系统效果。普通录音端点使用复合模式效果（MFX）。VB-CABLE A 的 1.0.3.5 版驱动使用旧式录音前置效果（LFX）。该版本已绑到旧 MFX 槽时，点「开始」会迁移配置并重载 Windows 音频服务。普通播放端点使用可用的端点效果（EFX）槽。部分合并式蓝牙端点，以及使用 Windows 内置 WM 音效链的高清音频扬声器和 NVIDIA HDMI / DisplayPort 端点使用原有的单一 MFX 槽。auto-asmr 继续调用原有的 WM 模式效果，并保留驱动的流效果。APO 在后台检查启用它的桌面进程是否仍存活，停止或退出后恢复直通。卸载时恢复端点注册。 [Microsoft WM 音频效果](https://learn.microsoft.com/windows-hardware/drivers/audio/windows-11-apis-for-audio-processing-objects#reuse-of-the-wm-sfx-and-mfx-apos-in-windows-11-version-22h2) [复合模式效果属性](https://learn.microsoft.com/windows-hardware/drivers/audio/pkey-compositefx-modeeffectclsid)
 
 VB-CABLE 和 VB-CABLE A 的录音端点按驱动硬件 ID 识别，改过显示名称也能进入 APO 安装流程。端点仍须通过音频增强和效果配置检查，安装后可重开共享模式录音验证 Windows 是否加载了效果。
 

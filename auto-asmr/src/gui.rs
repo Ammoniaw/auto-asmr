@@ -2176,12 +2176,15 @@ impl App {
                         if let Some(sample) = &self.capture_tele {
                             ui.label(format!("{} {:.1} ms", t("算法延迟", "Algorithm latency"), sample.latency_ms));
                             ui.weak(if sample.dry {
-                                t("正在输出原声", "Passing through original audio")
+                                t("原声直通，点「输出效果」可查看声源移动。", "Passing through original audio. Select Effect to see source movement.")
                             } else {
                                 t("正在处理 Windows 录音", "Processing Windows capture")
                             });
                         } else {
                             ui.weak(self.apo.capture_stream_hint(self.s.dry));
+                            if let Some(error) = self.apo.capture_monitor_error() {
+                                ui.weak(format!("{} {error}", t("麦克风监控失败", "Microphone monitor failed")));
+                            }
                         }
                         if self.s.params.mode == MotionMode::Manual && (!self.mic_duo() || self.s.mix_follow) {
                             ui.weak(t("手动摆位已开启，取消勾选可恢复自动走位。", "Manual positioning is on. Uncheck it to resume automatic motion."));
@@ -4375,6 +4378,8 @@ impl eframe::App for App {
         self.sync_params();
         #[cfg(windows)]
         {
+            let visible = ctx.input(|input| input.viewport().minimized != Some(true));
+            self.apo.update_capture_monitor(&ctx, self.direct_microphone() && visible);
             let capture_settings = self.direct_microphone().then_some(&self.s);
             self.apo.update_capture_config(&ctx, capture_settings, &self.duo_voices);
             let listen_settings = self.listening().then_some(&self.s);

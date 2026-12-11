@@ -314,6 +314,8 @@ function Get-Endpoint([string] $Id, [string] $Role) {
             $hardwareId -match '^HDAUDIO\\FUNC_01&VEN_10DE&DEV_[0-9A-F]{4}(?:&|$)' -and
             (Get-RegistryValue "$path\Properties" $formFactor) -eq $digitalAudioDisplayDevice -and
             [bool] $driverNode
+        InboxHdAudio = $Target -eq 'Render' -and $enumerator -eq 'HDAUDIO' -and
+            $driverInf -eq 'hdaudio.inf' -and [bool] $driverNode
         DriverNode = $driverNode
         Combined = [bool] $combinedDevice
     }
@@ -400,6 +402,25 @@ function Get-LegacyCaptureSlot($Endpoint, [switch] $Migrating) {
     } finally { $fx.Dispose() }
 }
 
+function Test-InboxWmChain($Endpoint, $Fx, $ModeEffect = $inboxWmMfx) {
+    if (-not ($Endpoint.InboxHdAudio -or $Endpoint.NvidiaDisplayAudio)) { return $false }
+    $names = $Fx.GetValueNames()
+    $modes = $Fx.GetValue($mfxModes)
+    return $names -contains $scalarSfx -and $names -contains $scalarMfx -and
+        $names -notcontains $compositeSfx -and $names -notcontains $compositeMfx -and
+        $Fx.GetValueKind($scalarSfx) -eq 'String' -and $Fx.GetValue($scalarSfx) -eq $inboxWmSfx -and
+        $Fx.GetValueKind($scalarMfx) -eq 'String' -and $Fx.GetValue($scalarMfx) -eq $ModeEffect -and
+        $modes -is [string[]] -and $modes.Count -eq 1 -and $modes[0] -eq $defaultModes[0]
+}
+
+function Test-ScalarEfxMigration($Endpoint, [string] $Slot) {
+    if ($Slot -ne 'ScalarEfx' -or -not $Endpoint) { return $false }
+    $fx = $registry.OpenSubKey($Endpoint.FxPath)
+    if (-not $fx) { return $false }
+    try { return Test-InboxWmChain $Endpoint $fx }
+    finally { $fx.Dispose() }
+}
+
 function Get-PlaybackSlot($Endpoint) {
     $key = $registry.OpenSubKey($Endpoint.FxPath)
     if ($null -eq $key) { Stop-Action 6 'The playback endpoint has no FxProperties.' }
@@ -411,17 +432,11 @@ function Get-PlaybackSlot($Endpoint) {
         if ($names -contains "$effectPrefix,1" -or $names -contains "$effectPrefix,2") {
             Stop-Action 4 'The endpoint uses legacy LFX or GFX effects (LegacyEffects).' 'LegacyEffects'
         }
-        # These display endpoints expose the Windows Home Theater SFX/MFX chain.
-        # Use its existing MFX placement and leave the SFX and mode list intact.
-        $displayWmChain = $Endpoint.NvidiaDisplayAudio -and
-            $key.GetValue($scalarSfx) -eq $inboxWmSfx -and $key.GetValue($scalarMfx) -eq $inboxWmMfx
-        if ($Endpoint.Combined -or $displayWmChain) {
+        # Keep the driver's own stream and mode effects in the active graph.
+        $inboxWmChain = Test-InboxWmChain $Endpoint $key
+        if ($Endpoint.Combined -or $inboxWmChain) {
             $slot = Get-EffectSlot $Endpoint
-            $displayMode = $displayWmChain -and $names -notcontains $compositeMfx -and
-                $names -notcontains $compositeSfx -and $key.GetValueKind($scalarSfx) -eq 'String' -and
-                $key.GetValueKind($scalarMfx) -eq 'String' -and $slot.Modes -is [string[]] -and
-                $slot.Modes.Count -eq 1 -and $slot.Modes[0] -eq $defaultModes[0]
-            if (-not $slot.MigratedScalar -and -not $displayMode) {
+            if (-not $slot.MigratedScalar -and -not $inboxWmChain) {
                 Stop-Action 4 'The endpoint does not expose the supported Windows mode effect chain.' 'UnsupportedWmMfx'
             }
             return [pscustomobject] @{
@@ -616,8 +631,7 @@ function Get-Status($Endpoint) {
     $controller = if ($registered) { Get-ControllerStatus }
     $renderNeedsUpdate = $Target -eq 'Render' -and $registered -and (
         (Get-RegistryValue $registrationPath 'Flags') -ne 14 -or
-        ($playbackSlot -eq 'ScalarEfx' -and $bound.NvidiaDisplayAudio -and
-            (Get-RegistryValue $bound.FxPath $scalarMfx) -eq $inboxWmMfx))
+        (Test-ScalarEfxMigration $bound $playbackSlot))
     $enabled = $bound.Active -and -not $boundSlot.Disabled -and
         $effectBound -and
         $path -eq $installedDll -and (Test-Path -LiteralPath $installedDll -PathType Leaf) -and
@@ -695,7 +709,7 @@ function Remove-Binding([switch] $KeepBinary) {
             if ($playbackSlot -eq 'ScalarMfx' -and $fx.GetValue($scalarMfx) -eq $clsid) {
                 $modes = $fx.GetValue($mfxModes)
                 if ($originalScalar -and $names -notcontains $compositeMfx -and
-                    ($bound.InboxA2dp -or ($bound.NvidiaDisplayAudio -and $fx.GetValue($scalarSfx) -eq $inboxWmSfx)) -and
+                    ($bound.InboxA2dp -or (Test-InboxWmChain $bound $fx $clsid)) -and
                     $bound.DriverNode -ceq $driverNode -and
                     $modes -is [string[]] -and ($modes -join '|') -ceq ($originalModes -join '|')) {
                     $fx.SetValue($scalarMfx, $originalScalar, 'String')
@@ -993,11 +1007,10 @@ function Start-Playback($Endpoint) {
     $source = Get-SourceDll
     $boundId = Get-RegistryValue $bindingPath 'EndpointId'
     $installedSlot = Get-RegistryValue $bindingPath 'PlaybackSlot'
-    $legacyDisplaySlot = $installedSlot -eq 'ScalarEfx' -and $Endpoint.NvidiaDisplayAudio -and
-        (Get-RegistryValue $Endpoint.FxPath $scalarMfx) -eq $inboxWmMfx
+    $needsSlotMigration = Test-ScalarEfxMigration $Endpoint $installedSlot
     $sid = if ($ControllerSid) { [Security.Principal.SecurityIdentifier]::new($ControllerSid).Value }
     else { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
-    if ($installedSlot -and -not $legacyDisplaySlot -and $boundId -eq $Endpoint.Id -and
+    if ($installedSlot -and -not $needsSlotMigration -and $boundId -eq $Endpoint.Id -and
         (Get-RegistryValue $registrationPath 'Flags') -eq 14 -and
         $sid -eq (Get-RegistryValue $bindingPath 'ControllerSid') -and
         (Test-RegistryKey $livePath) -and
@@ -1014,8 +1027,14 @@ function Start-Playback($Endpoint) {
         $runtime = Get-RuntimeEffect $Endpoint.Id
         if ($runtime.Effect -ne $true) {
             Restart-AudioService
-            Refresh-ControllerHeartbeat
-            $runtime = Get-RuntimeEffect $Endpoint.Id
+            # AudioEndpointBuilder can recreate the endpoint graph after Audiosrv reports Running.
+            $recovery = [Diagnostics.Stopwatch]::StartNew()
+            do {
+                Refresh-ControllerHeartbeat
+                $runtime = Get-RuntimeEffect $Endpoint.Id
+                if ($runtime.Effect -eq $true) { break }
+                Start-Sleep -Milliseconds 250
+            } while ($recovery.Elapsed.TotalSeconds -lt 5)
         }
         if ($runtime.Effect -ne $true) {
             if ($runtime.Error) { Stop-Action 8 "Windows could not verify the playback effect. $($runtime.Error)" }
