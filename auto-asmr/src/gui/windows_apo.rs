@@ -2,11 +2,13 @@
 
 use super::t;
 use crate::config::Saved;
+use crate::dsp::mix::Voice;
 use crate::dsp::params::Params;
+use auto_asmr::apo_live::{self, CaptureTelemetry};
 use eframe::egui;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -32,7 +34,9 @@ const READ_STATUS: &str = r#"
         $status.State, $status.EndpointId, $status.EndpointName,
         $status.BoundEndpointId, $status.BoundEndpointName, $status.Registered,
         $status.Role, $status.ConflictReason, $status.RuntimeEffect, $status.RuntimeError,
-        $status.InstalledDllMatches, $status.ControllerActive, $status.ControllerWritable
+        $status.InstalledDllMatches, $status.ControllerActive, $status.ControllerWritable,
+        $status.RuntimeChannels, $status.CommunicationsEffect, $status.CommunicationsChannels,
+        $status.CaptureSlotNeedsUpdate, $status.RenderSlotNeedsUpdate
     )
     [Console]::Write([string]::Join([char]0, $fields))
 "#;
@@ -74,7 +78,7 @@ const RUN_ELEVATED: &str = r#"
 "#;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Target {
+enum Target {
     Capture,
     Render,
 }
@@ -104,6 +108,7 @@ enum Action {
     Remove,
     Start,
     Stop,
+    StopOwnedCapture,
 }
 
 impl Action {
@@ -113,7 +118,7 @@ impl Action {
             Self::Update => "Update",
             Self::Remove => "Remove",
             Self::Start => "Start",
-            Self::Stop => "Stop",
+            Self::Stop | Self::StopOwnedCapture => "Stop",
         }
     }
 }
@@ -137,6 +142,11 @@ struct Status {
     conflict_reason: String,
     runtime_effect: Option<bool>,
     runtime_error: String,
+    runtime_channels: Option<u32>,
+    communications_effect: Option<bool>,
+    communications_channels: Option<u32>,
+    capture_slot_needs_update: bool,
+    render_slot_needs_update: bool,
     installed_dll_matches: Option<bool>,
     controller_active: Option<bool>,
     controller_writable: bool,
@@ -146,7 +156,7 @@ impl Status {
     fn parse(stdout: Vec<u8>) -> Result<Self, String> {
         let data = String::from_utf8(stdout).map_err(|e| e.to_string())?;
         let fields: Vec<_> = data.split('\0').collect();
-        let [state, endpoint_id, name, bound_id, bound_name, registered, role, conflict_reason, runtime_effect, runtime_error, installed_dll_matches, controller_active, controller_writable] =
+        let [state, endpoint_id, name, bound_id, bound_name, registered, role, conflict_reason, runtime_effect, runtime_error, installed_dll_matches, controller_active, controller_writable, runtime_channels, communications_effect, communications_channels, capture_slot_needs_update, render_slot_needs_update] =
             fields.as_slice()
         else {
             return Err(t("无法读取 APO 状态", "Could not parse APO status").into());
@@ -162,6 +172,11 @@ impl Status {
             conflict_reason: (*conflict_reason).into(),
             runtime_effect: parse_status_bool(runtime_effect),
             runtime_error: (*runtime_error).into(),
+            runtime_channels: runtime_channels.parse().ok(),
+            communications_effect: parse_status_bool(communications_effect),
+            communications_channels: communications_channels.parse().ok(),
+            capture_slot_needs_update: parse_status_bool(capture_slot_needs_update) == Some(true),
+            render_slot_needs_update: parse_status_bool(render_slot_needs_update) == Some(true),
             installed_dll_matches: parse_status_bool(installed_dll_matches),
             controller_active: parse_status_bool(controller_active),
             controller_writable: parse_status_bool(controller_writable) == Some(true),
@@ -206,13 +221,23 @@ impl Status {
             && self.endpoint_id.eq_ignore_ascii_case(&self.bound_id)
     }
 
+    fn can_start_render_locally(&self) -> bool {
+        self.can_enable_locally()
+            && !self.render_slot_needs_update
+            && !(self.controller_active == Some(true) && self.runtime_effect == Some(false))
+    }
+
+    fn capture_needs_update(&self) -> bool {
+        self.capture_slot_needs_update || self.installed_dll_matches == Some(false)
+    }
+
     fn conflict_label(&self) -> &str {
         match self.conflict_reason.as_str() {
-            "LegacyEffects" | "MixedMfx" | "ScalarMfx" => t(
+            "LegacyEffects" | "MixedMfx" | "ScalarMfx" | "UnsupportedWmMfx" | "ExistingEfx" => t(
                 "此设备已有驱动音效，当前安装器无法把 3D 效果加入同一条音效链。",
                 "The installer cannot add the 3D effect to this device's existing driver effect chain.",
             ),
-            "MalformedMfx" | "MissingMfxModes" | "UnsupportedMfxModes" => t(
+            "MalformedMfx" | "MissingMfxModes" | "UnsupportedMfxModes" | "UnsupportedEfxModes" => t(
                 "此设备的 Windows 音效配置不支持安装 3D 效果。",
                 "This device's Windows audio effect configuration does not support installing the 3D effect.",
             ),
@@ -231,25 +256,77 @@ fn parse_status_bool(field: &str) -> Option<bool> {
 struct Report {
     statuses: Result<[Result<Status, String>; 2], String>,
     change: Option<(Target, Action, Result<(), String>)>,
-    probed_render: bool,
+    probed: Option<Target>,
+}
+
+#[derive(Clone, PartialEq)]
+struct EffectSettings {
+    params: Params,
+    dry: bool,
+    in_channel: usize,
+    duo_ms: f32,
+    mix_follow: bool,
+    mix_balance: f32,
+    voices: Option<[Voice; 2]>,
+}
+
+impl EffectSettings {
+    fn render(saved: &Saved) -> Self {
+        Self {
+            params: saved.params.clone(),
+            dry: false,
+            in_channel: 0,
+            duo_ms: 0.0,
+            mix_follow: false,
+            mix_balance: 0.0,
+            voices: None,
+        }
+    }
+
+    fn capture(saved: &Saved, voices: &[Voice; 2]) -> Self {
+        Self {
+            params: saved.params.clone(),
+            dry: saved.dry,
+            in_channel: saved.in_channel,
+            duo_ms: saved.rt_duo_ms,
+            mix_follow: saved.mix_follow,
+            mix_balance: saved.mix_balance,
+            voices: Some(*voices),
+        }
+    }
+
+    fn serialize(self) -> Result<String, String> {
+        let snapshot = Saved {
+            params: self.params,
+            dry: self.dry,
+            in_channel: self.in_channel,
+            rt_duo_ms: self.duo_ms,
+            mix_follow: self.mix_follow,
+            mix_balance: self.mix_balance,
+            apo_capture_voices: self.voices,
+            ..Saved::default()
+        };
+        ron::to_string(&snapshot).map_err(|e| e.to_string())
+    }
 }
 
 /// 拖动时只保留最新的参数。RON 序列化和进程间传输在后台完成。
 #[derive(Default)]
-struct LiveRender {
-    params: Option<Params>,
+struct LiveSettings {
+    settings: Option<EffectSettings>,
     pending: bool,
     job: Option<Receiver<Result<(), String>>>,
     last_attempt: Option<Instant>,
     error: Option<String>,
 }
 
-impl LiveRender {
-    fn update(&mut self, ctx: &egui::Context, active: bool, params: Option<&Params>) {
+impl LiveSettings {
+    fn update(&mut self, ctx: &egui::Context, target: Target, settings: Option<EffectSettings>) {
+        let active = settings.is_some();
         if let Some(job) = &self.job {
             let result = match job.try_recv() {
                 Ok(result) => result,
-                Err(TryRecvError::Empty) => return self.record(active, params),
+                Err(TryRecvError::Empty) => return self.record(settings),
                 Err(TryRecvError::Disconnected) => Err(t(
                     "参数传输任务意外结束",
                     "The settings update worker stopped unexpectedly.",
@@ -260,7 +337,7 @@ impl LiveRender {
             self.error = result.err();
             self.pending |= self.error.is_some();
         }
-        self.record(active, params);
+        self.record(settings);
         if !active || !self.pending {
             return;
         }
@@ -272,19 +349,19 @@ impl LiveRender {
             ctx.request_repaint_after(delay);
             return;
         }
-        let Some(params) = self.params.clone() else {
+        let Some(settings) = self.settings.clone() else {
             return;
         };
         let (tx, rx) = mpsc::channel();
         let repaint = ctx.clone();
         let task = std::thread::Builder::new().spawn(move || {
-            let config = Saved {
-                params,
-                ..Saved::default()
-            };
-            let result = ron::to_string(&config)
-                .map_err(|e| e.to_string())
-                .and_then(|text| auto_asmr::apo_live::publish_render_config(&text));
+            let result = settings.serialize().and_then(|text| match target {
+                Target::Capture if apo_live::capture_controller_owned() => {
+                    apo_live::publish_capture_config(&text)
+                }
+                Target::Capture => Ok(()),
+                Target::Render => apo_live::publish_render_config(&text),
+            });
             let _ = tx.send(result);
             repaint.request_repaint();
         });
@@ -301,14 +378,21 @@ impl LiveRender {
         }
     }
 
-    fn record(&mut self, active: bool, params: Option<&Params>) {
-        let Some(params) = params.filter(|_| active) else {
+    fn record(&mut self, settings: Option<EffectSettings>) {
+        let Some(settings) = settings else {
             return;
         };
-        if self.params.as_ref() != Some(params) {
-            self.pending |= self.params.is_some();
-            self.params = Some(params.clone());
+        if self.settings.as_ref() != Some(&settings) {
+            self.pending = true;
+            self.settings = Some(settings);
         }
+    }
+
+    fn before_change(&mut self) -> Option<Receiver<Result<(), String>>> {
+        self.pending = false;
+        self.error = None;
+        self.last_attempt = None;
+        self.job.take()
     }
 }
 
@@ -317,15 +401,18 @@ pub(super) struct Controls {
     report: Option<Report>,
     job: Option<Receiver<Report>>,
     error: Option<String>,
-    live_render: LiveRender,
+    live_render: LiveSettings,
+    live_capture: LiveSettings,
     render_pose: Option<auto_asmr::apo_live::RenderPose>,
     render_pose_read_at: Option<Instant>,
+    capture_telemetry: Option<CaptureTelemetry>,
+    capture_telemetry_read_at: Option<Instant>,
 }
 
 impl Controls {
     pub(super) fn ensure_status(&mut self, ctx: &egui::Context) {
         if self.report.is_none() && self.job.is_none() && self.error.is_none() {
-            self.start(ctx, None, false);
+            self.start(ctx, None, None);
         }
     }
 
@@ -380,12 +467,185 @@ impl Controls {
 
     pub(super) fn update_render_config(&mut self, ctx: &egui::Context, saved: Option<&Saved>) {
         let active = self.job.is_none() && self.render_active();
-        self.live_render
-            .update(ctx, active, saved.map(|saved| &saved.params));
+        let settings = saved.filter(|_| active).map(EffectSettings::render);
+        self.live_render.update(ctx, Target::Render, settings);
     }
 
     pub(super) fn capture_registered(&self) -> Option<bool> {
         self.capture_status().map(|status| status.registered)
+    }
+
+    pub(super) fn capture_active(&self) -> bool {
+        self.capture_status()
+            .is_some_and(|status| status.state == "Ready" && status.controller_active == Some(true))
+    }
+
+    pub(super) fn capture_stream_hint(&self, dry: bool) -> &'static str {
+        if !self.capture_active() {
+            return t("未运行", "Stopped");
+        }
+        if dry {
+            return t("已选择监听原声，等待录音应用打开麦克风。", "Original audio selected. Waiting for a recording app to open the microphone.");
+        }
+        match self.capture_status().map(|status| (status.runtime_effect, status.communications_effect)) {
+            Some((Some(true), _) | (_, Some(true))) => t("测试流已确认 APO，等待录音应用传入音频。", "Windows reported the APO in the test stream. Waiting for recording audio."),
+            Some((Some(false), Some(false))) => t("Windows 未在普通或通信共享录音测试流中加载 APO。", "Windows did not load the APO in the standard or communications shared capture stream."),
+            Some((Some(false), _)) => t("Windows 未在普通共享录音测试流中加载 APO。", "Windows did not load the APO in the standard shared capture stream."),
+            _ => t("等待确认 Windows 录音链路。", "Waiting for Windows capture verification."),
+        }
+    }
+
+    pub(super) fn capture_telemetry(&mut self, ctx: &egui::Context) -> Option<CaptureTelemetry> {
+        if !self.capture_active() {
+            self.capture_telemetry = None;
+            self.capture_telemetry_read_at = None;
+            return None;
+        }
+        let interval = Duration::from_millis(40);
+        let delay = if let Some(delay) = self
+            .capture_telemetry_read_at
+            .and_then(|last| interval.checked_sub(last.elapsed()))
+        {
+            delay
+        } else {
+            self.capture_telemetry = apo_live::read_capture_telemetry();
+            self.capture_telemetry_read_at = Some(Instant::now());
+            interval
+        };
+        ctx.request_repaint_after(delay);
+        self.capture_telemetry
+    }
+
+    pub(super) fn update_capture_config(
+        &mut self,
+        ctx: &egui::Context,
+        saved: Option<&Saved>,
+        voices: &[Voice; 2],
+    ) {
+        let active = self.job.is_none() && self.capture_active();
+        let settings = saved
+            .filter(|_| active)
+            .map(|saved| EffectSettings::capture(saved, voices));
+        self.live_capture.update(ctx, Target::Capture, settings);
+    }
+
+    pub(super) fn capture_busy(&self) -> bool {
+        self.job.is_some()
+    }
+
+    pub(super) fn can_start_capture(&self) -> bool {
+        self.job.is_none()
+            && self.capture_status().is_some_and(|status| {
+                !status.endpoint_id.is_empty()
+                    && (status.state == "NotInstalled"
+                        || (status.state == "Ready"
+                            && (status.controller_active != Some(true)
+                                || status.capture_needs_update())))
+            })
+    }
+
+    pub(super) fn capture_start_hint(&self) -> &'static str {
+        let Some(status) = self.capture_status() else {
+            return t(
+                "等待 Windows 麦克风状态。",
+                "Wait for Windows microphone status.",
+            );
+        };
+        if status.state == "NotInstalled" {
+            return t(
+                "首次启动会安装麦克风 APO，需要管理员授权。",
+                "The first start installs the microphone APO and requires administrator approval.",
+            );
+        }
+        if status.state == "Ready"
+            && (status.capture_needs_update() || !status.controller_writable)
+        {
+            return t(
+                "更新麦克风 APO 需要管理员授权。",
+                "Updating the microphone APO requires administrator approval.",
+            );
+        }
+        if status.state == "Ready" {
+            return t(
+                "在 Windows 录音链路中启用效果。",
+                "Enable effects in the Windows recording stream.",
+            );
+        }
+        t(
+            "请查看音频设备中的麦克风状态。",
+            "Check the microphone status under Audio devices.",
+        )
+    }
+
+    pub(super) fn can_stop_capture(&self) -> bool {
+        self.job.is_none()
+            && self.capture_status().is_some_and(|status| {
+                status.controller_writable && status.controller_active == Some(true)
+            })
+    }
+
+    pub(super) fn start_capture(
+        &mut self,
+        ctx: &egui::Context,
+        saved: &Saved,
+        voices: &[Voice; 2],
+    ) {
+        if !self.can_start_capture() {
+            return;
+        }
+        let Some(status) = self.capture_status() else {
+            return;
+        };
+        let action = if status.state == "NotInstalled" {
+            Action::Install
+        } else {
+            Action::Update
+        };
+        let expected_endpoint = Some(status.endpoint_id.clone());
+        let local = status.can_enable_locally() && !status.capture_slot_needs_update;
+        let settings = EffectSettings::capture(saved, voices);
+        match settings.clone().serialize() {
+            Ok(config) => {
+                self.live_capture.settings = Some(settings);
+                self.start(
+                    ctx,
+                    Some(Change {
+                        action,
+                        target: Target::Capture,
+                        expected_endpoint,
+                        config: Some(config),
+                        local,
+                    }),
+                    Some(Target::Capture),
+                );
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    pub(super) fn stop_capture(&mut self, ctx: &egui::Context) {
+        self.stop_capture_with(ctx, Action::Stop);
+    }
+
+    pub(super) fn stop_owned_capture(&mut self, ctx: &egui::Context) {
+        self.stop_capture_with(ctx, Action::StopOwnedCapture);
+    }
+
+    fn stop_capture_with(&mut self, ctx: &egui::Context, action: Action) {
+        if !self.can_stop_capture() {
+            return;
+        }
+        self.start(
+            ctx,
+            Some(Change {
+                action,
+                target: Target::Capture,
+                expected_endpoint: None,
+                config: None,
+                local: true,
+            }),
+            Some(Target::Capture),
+        );
     }
 
     pub(super) fn capture_may_duplicate(&self, selected_input: Option<&str>) -> bool {
@@ -422,20 +682,13 @@ impl Controls {
         self.job = None;
     }
 
-    fn start(&mut self, ctx: &egui::Context, change: Option<Change>, probe_render: bool) {
+    fn start(&mut self, ctx: &egui::Context, change: Option<Change>, probe: Option<Target>) {
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
-        let live_job = if change
-            .as_ref()
-            .is_some_and(|change| change.target == Target::Render)
-        {
-            self.live_render.pending = false;
-            self.live_render.error = None;
-            self.live_render.last_attempt = None;
-            self.live_render.job.take()
-        } else {
-            None
-        };
+        let live_job = change.as_ref().and_then(|change| match change.target {
+            Target::Capture => self.live_capture.before_change(),
+            Target::Render => self.live_render.before_change(),
+        });
         let task = std::thread::Builder::new().spawn(move || {
             if let Some(live_job) = live_job {
                 let _ = live_job.recv();
@@ -450,13 +703,13 @@ impl Controls {
             });
             let statuses = files.map(|files| {
                 Target::ALL.map(|target| {
-                    read_status(&files, target, probe_render && target == Target::Render)
+                    read_status(&files, target, probe == Some(target))
                 })
             });
             let _ = tx.send(Report {
                 statuses,
                 change,
-                probed_render: probe_render,
+                probed: probe,
             });
             ctx.request_repaint();
         });
@@ -469,90 +722,131 @@ impl Controls {
         }
     }
 
-    pub(super) fn ui(&mut self, ui: &mut egui::Ui, saved: &Saved, target: Target) {
-        self.ensure_status(ui.ctx());
-        ui.group(|ui| {
-            ui.set_width(ui.available_width());
-            ui.strong(target.label());
-            ui.label(t(
-                "在 Windows 录音链路中处理。直播软件可以直接选同一支麦克风，双耳效果需要录音链路保留左右声道。",
-                "Processes the Windows capture stream. Streaming apps can use the same microphone. Binaural audio requires both channels to reach the app.",
-            ));
-            let busy = self.job.is_some();
-            let mut selected = None;
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!busy, egui::Button::new(t("刷新状态", "Refresh status"))).clicked() {
-                    selected = Some(None);
-                }
-                if busy {
-                    ui.spinner();
-                }
-            });
-            let error_color = ui.visuals().error_fg_color;
-            if let Some(error) = &self.error {
-                ui.colored_label(error_color, error);
+    pub(super) fn ui_capture_device(&mut self, ui: &mut egui::Ui) {
+        self.ensure_probe(ui.ctx(), Target::Capture);
+        let status = self.capture_status();
+        let busy = self.capture_busy();
+        let mut refresh = false;
+        let mut uninstall = false;
+        ui.horizontal_wrapped(|ui| {
+            let name = status.map_or("", |status| status.name.as_str());
+            ui.label(Target::Capture.label());
+            if !name.is_empty() {
+                ui.label(name);
             }
-            if let Some(report) = &self.report {
-                match &report.statuses {
-                    Ok(statuses) => {
-                        let index = usize::from(target == Target::Render);
-                        match &statuses[index] {
-                            Ok(status) => {
-                                if let Some(change) = status_row(ui, target, status, saved, busy) {
-                                    match change {
-                                        Ok(change) => selected = Some(Some(change)),
-                                        Err(error) => self.error = Some(error),
-                                    }
-                                }
-                            }
-                            Err(error) => { ui.colored_label(error_color, error); }
-                        }
-                    }
-                    Err(error) => { ui.colored_label(error_color, error); }
-                }
-                if let Some((_, action, result)) =
-                    report.change.as_ref().filter(|(changed, _, _)| *changed == target)
-                {
-                    match result {
-                        Ok(()) => {
-                            let message = match action {
-                                Action::Install => t(
-                                    "端点配置已写入。请重启 Windows，再打开录音或播放应用验证效果。",
-                                    "Endpoint settings saved. Restart Windows, then open a capture or playback app to verify the effect.",
-                                ),
-                                Action::Update => t(
-                                    "配置已写入。请关闭并重新打开使用此设备的录音或播放，验证效果。",
-                                    "Settings saved. Close and reopen apps using this device to verify the effect.",
-                                ),
-                                Action::Remove => t(
-                                    "端点配置已移除。请重启 Windows 让卸载生效。",
-                                    "Endpoint settings removed. Restart Windows to complete removal.",
-                                ),
-                                Action::Stop => t("已停止处理麦克风", "Microphone processing stopped"),
-                                Action::Start => unreachable!("render uses its own start control"),
-                            };
-                            ui.label(format!("{} · {message}", target.label()));
-                        }
-                        Err(error) => { ui.colored_label(error_color, format!("{} · {error}", target.label())); }
-                    }
-                }
-            }
-            if let Some(change) = selected {
-                self.start(ui.ctx(), change, false);
+            refresh = ui
+                .add_enabled(!busy, egui::Button::new(t("刷新状态", "Refresh status")))
+                .clicked();
+            uninstall = ui
+                .add_enabled(
+                    !busy && status.is_some_and(|status| status.registered),
+                    egui::Button::new(t("卸载 APO", "Remove APO")),
+                )
+                .clicked();
+            if busy {
+                ui.spinner();
             }
         });
+        if let Some(status) = status {
+            if status.role == "Console" {
+                ui.weak(t("未找到默认通信麦克风，使用系统默认录音设备。", "Using the default recording device because a communications microphone is unavailable."));
+            }
+            ui.weak(status.label());
+            if let Some(channels) = status.runtime_channels {
+                ui.weak(if channels == 1 {
+                    t("共享录音格式为单声道，左右耳会合并。", "The shared capture format is mono and combines both ears.").to_owned()
+                } else {
+                    format!("{} {channels}", t("共享录音测试流声道数", "Shared capture test channels"))
+                });
+            }
+            if status.runtime_channels != status.communications_channels {
+                if let Some(channels) = status.communications_channels {
+                    ui.weak(format!("{} {channels}", t("通信录音测试流声道数", "Communications capture test channels")));
+                }
+            }
+            if !status.runtime_error.is_empty() && status.registered {
+                ui.weak(&status.runtime_error);
+            }
+            if status.state == "Ready" && status.capture_needs_update() {
+                ui.weak(t(
+                    "点击「开始」更新麦克风 APO。",
+                    "Click Start to update the microphone APO.",
+                ));
+            }
+            if !status.bound_id.is_empty()
+                && !status.bound_id.eq_ignore_ascii_case(&status.endpoint_id)
+            {
+                let name = if status.bound_name.is_empty() {
+                    &status.bound_id
+                } else {
+                    &status.bound_name
+                };
+                ui.label(format!("{} · {name}", t("已绑定设备", "Attached device")));
+            }
+        }
+        let error_color = ui.visuals().error_fg_color;
+        if let Some(error) = &self.error {
+            ui.colored_label(error_color, error);
+        }
+        if let Some(error) = &self.live_capture.error {
+            ui.colored_label(
+                error_color,
+                t("正在重试参数更新", "Retrying the settings update"),
+            )
+            .on_hover_text(error);
+        }
+        if let Some(report) = &self.report {
+            if let Err(error) = report
+                .statuses
+                .as_ref()
+                .and_then(|statuses| statuses[0].as_ref())
+            {
+                ui.colored_label(error_color, error);
+            }
+            if let Some((Target::Capture, action, result)) = &report.change {
+                match result {
+                    Ok(()) => ui.label(match action {
+                        Action::Install => t("录音端点配置已写入，加载结果见下方监控。", "Capture endpoint configured. See the monitor for the Windows verification result."),
+                        Action::Update => t("麦克风 APO 已启用，加载结果见下方监控。", "Microphone APO enabled. See the monitor for the Windows verification result."),
+                        Action::Remove => t("端点配置已移除。请重启 Windows 让卸载生效。", "Endpoint settings removed. Restart Windows to complete removal."),
+                        Action::Stop | Action::StopOwnedCapture => t("已停止处理麦克风", "Microphone processing stopped"),
+                        Action::Start => unreachable!("capture either installs or updates"),
+                    }),
+                    Err(error) => ui.colored_label(error_color, error),
+                };
+            }
+        }
+        if uninstall {
+            self.start(
+                ui.ctx(),
+                Some(Change {
+                    action: Action::Remove,
+                    target: Target::Capture,
+                    expected_endpoint: None,
+                    config: None,
+                    local: false,
+                }),
+                Some(Target::Capture),
+            );
+        } else if refresh {
+            self.start(ui.ctx(), None, Some(Target::Capture));
+        }
     }
 
-    pub(super) fn ui_listen(&mut self, ui: &mut egui::Ui, saved: &Saved) {
+    fn ensure_probe(&mut self, ctx: &egui::Context, target: Target) {
         if self.job.is_none()
             && self.error.is_none()
             && self
                 .report
                 .as_ref()
-                .is_none_or(|report| !report.probed_render)
+                .is_none_or(|report| report.probed != Some(target))
         {
-            self.start(ui.ctx(), None, true);
+            self.start(ctx, None, Some(target));
         }
+    }
+
+    pub(super) fn ui_listen(&mut self, ui: &mut egui::Ui, saved: &Saved) {
+        self.ensure_probe(ui.ctx(), Target::Render);
         let status = self.report.as_ref().map(|report| {
             report
                 .statuses
@@ -568,7 +862,9 @@ impl Controls {
         let active = self.render_active();
         let update = ready.is_some_and(|status| {
             status.state == "Ready"
-                && (status.installed_dll_matches == Some(false) || !status.controller_writable)
+                && (status.render_slot_needs_update
+                    || status.installed_dll_matches == Some(false)
+                    || !status.controller_writable)
         });
         let busy = self.job.is_some();
         let mut clicked = false;
@@ -583,7 +879,7 @@ impl Controls {
                     t("启动", "Start")
                 };
                 let local = ready.is_some_and(|status| {
-                    if active && !update { status.controller_writable } else { status.can_enable_locally() }
+                    if active && !update { status.controller_writable } else { status.can_start_render_locally() }
                 });
                 clicked = ui
                     .add_enabled(!busy, egui::Button::new(label).min_size(egui::vec2(96.0, 30.0)))
@@ -610,8 +906,8 @@ impl Controls {
                         ui.label(t("正在处理 Windows 播放", "Processing Windows playback"));
                     } else if status.state == "Ready" && status.controller_active != Some(false) {
                         ui.weak(t(
-                            "已注册，等待 Windows 播放链路加载效果。",
-                            "Registered. Waiting for the Windows playback graph to load the effect.",
+                            "Windows 尚未确认播放效果。点「启动」重新检查音频链路。",
+                            "Windows has not confirmed the playback effect. Press Start to recheck the audio graph.",
                         ));
                     } else {
                         ui.weak(status.label());
@@ -653,125 +949,27 @@ impl Controls {
                 let expected_endpoint = ready
                     .filter(|status| !status.endpoint_id.is_empty())
                     .map(|status| status.endpoint_id.clone());
-                effect_settings(saved, Target::Render).map(|config| Change {
-                    action: Action::Start,
-                    target: Target::Render,
-                    expected_endpoint,
-                    config: Some(config),
-                    local: ready.is_some_and(Status::can_enable_locally),
-                })
+                EffectSettings::render(saved)
+                    .serialize()
+                    .map(|config| Change {
+                        action: Action::Start,
+                        target: Target::Render,
+                        expected_endpoint,
+                        config: Some(config),
+                        local: ready.is_some_and(Status::can_start_render_locally),
+                    })
             };
             match change {
                 Ok(change) => {
                     if matches!(change.action, Action::Start) {
-                        self.live_render.params = Some(saved.params.clone());
+                        self.live_render.settings = Some(EffectSettings::render(saved));
                     }
-                    self.start(ui.ctx(), Some(change), true);
+                    self.start(ui.ctx(), Some(change), Some(Target::Render));
                 }
                 Err(error) => self.error = Some(error),
             }
         }
     }
-}
-
-fn status_row(
-    ui: &mut egui::Ui,
-    target: Target,
-    status: &Status,
-    saved: &Saved,
-    busy: bool,
-) -> Option<Result<Change, String>> {
-    if matches!(target, Target::Capture) && status.role == "Console" {
-        ui.weak(t(
-            "未找到默认通信麦克风，使用系统默认录音设备。",
-            "Using the default recording device because a communications microphone is unavailable.",
-        ));
-    }
-    if !status.name.is_empty() {
-        ui.label(&status.name);
-    }
-    ui.label(status.label());
-    if !status.bound_id.is_empty() && !status.bound_id.eq_ignore_ascii_case(&status.endpoint_id) {
-        let device = if status.bound_name.is_empty() {
-            &status.bound_id
-        } else {
-            &status.bound_name
-        };
-        ui.label(format!("{} · {device}", t("已绑定设备", "Attached device")));
-    }
-    let mut action = None;
-    ui.horizontal_wrapped(|ui| {
-        let install = !busy && status.state == "NotInstalled" && !status.endpoint_id.is_empty();
-        let update = !busy && status.registered && status.state == "Ready";
-        if ui
-            .add_enabled(
-                install,
-                egui::Button::new(t("安装并启用", "Install and enable")),
-            )
-            .clicked()
-        {
-            action = Some(Action::Install);
-        }
-        let update_label = if status.controller_active == Some(false) {
-            t("启用麦克风效果", "Enable microphone effect")
-        } else {
-            t("应用当前参数", "Apply current settings")
-        };
-        if ui
-            .add_enabled(update, egui::Button::new(update_label))
-            .clicked()
-        {
-            action = Some(Action::Update);
-        }
-        if ui
-            .add_enabled(
-                !busy && status.controller_writable && status.controller_active == Some(true),
-                egui::Button::new(t("停止处理", "Stop processing")),
-            )
-            .clicked()
-        {
-            action = Some(Action::Stop);
-        }
-        if ui
-            .add_enabled(
-                !busy && status.registered,
-                egui::Button::new(t("卸载", "Remove")),
-            )
-            .clicked()
-        {
-            action = Some(Action::Remove);
-        }
-    });
-    action.map(|action| {
-        let expected_endpoint =
-            matches!(action, Action::Install | Action::Update).then(|| status.endpoint_id.clone());
-        let config = match action {
-            Action::Install | Action::Update => Some(effect_settings(saved, target)?),
-            Action::Remove | Action::Stop => None,
-            Action::Start => unreachable!("render uses its own start control"),
-        };
-        Ok(Change {
-            action,
-            target,
-            expected_endpoint,
-            config,
-            local: matches!(action, Action::Stop)
-                || (matches!(action, Action::Update) && status.can_enable_locally()),
-        })
-    })
-}
-
-fn effect_settings(saved: &Saved, target: Target) -> Result<String, String> {
-    let snapshot = Saved {
-        params: saved.params.clone(),
-        dry: target == Target::Capture && saved.dry,
-        in_channel: saved.in_channel,
-        rt_duo_ms: saved.rt_duo_ms,
-        mix_follow: saved.mix_follow,
-        mix_balance: saved.mix_balance,
-        ..Saved::default()
-    };
-    ron::to_string(&snapshot).map_err(|e| e.to_string())
 }
 
 struct ApoFiles {
@@ -888,7 +1086,19 @@ fn read_status(files: &ApoFiles, target: Target, probe: bool) -> Result<Status, 
             command.env("AUTO_ASMR_APO_DLL", dll);
         }
     }
-    let result = command.output().map_err(|e| e.to_string())?;
+    let result = if let Some(result) = status_output(&mut command)? {
+        result
+    } else if probe {
+        let mut status = read_status(files, target, false)?;
+        status.runtime_error = t(
+            "Windows 共享音频测试流超时，可以刷新状态重新检测。",
+            "The Windows shared audio test stream timed out. Refresh the status to check again.",
+        )
+        .into();
+        return Ok(status);
+    } else {
+        return Err(t("读取 APO 状态超时", "Reading APO status timed out").into());
+    };
     if !result.status.success() {
         let detail = String::from_utf8_lossy(&result.stderr);
         return Err(if detail.trim().is_empty() {
@@ -904,9 +1114,36 @@ fn read_status(files: &ApoFiles, target: Target, probe: bool) -> Result<Status, 
     Status::parse(result.stdout)
 }
 
+fn status_output(command: &mut Command) -> Result<Option<Output>, String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    // Status responses are compact. Leave administrator prompts on their separate path.
+    loop {
+        if child.try_wait().map_err(|error| error.to_string())?.is_some() {
+            return child.wait_with_output().map(Some).map_err(|error| error.to_string());
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 fn apply_change(files: &ApoFiles, change: &Change) -> Result<(), String> {
     if change.local {
         let capture = change.target == Target::Capture;
+        if matches!(change.action, Action::StopOwnedCapture)
+            && !apo_live::capture_controller_owned()
+        {
+            return Ok(());
+        }
         if let Some(config) = &change.config {
             let current = read_status(files, change.target, false)?;
             if !current.can_enable_locally()
@@ -929,7 +1166,7 @@ fn apply_change(files: &ApoFiles, change: &Change) -> Result<(), String> {
         }
         return auto_asmr::apo_live::set_controller_enabled(
             capture,
-            !matches!(change.action, Action::Stop),
+            !matches!(change.action, Action::Stop | Action::StopOwnedCapture),
         );
     }
     let mut command = command(&files.script, change.target, RUN_ELEVATED);
@@ -1006,8 +1243,8 @@ fn apply_change(files: &ApoFiles, change: &Change) -> Result<(), String> {
             "Could not launch elevated PowerShell",
         ),
         Some(8) => t(
-            "Windows 未确认播放效果。请再次启动重试。",
-            "Windows did not confirm the playback effect. Press Start to retry.",
+            "Windows 未在共享播放测试流中加载 APO。请查看当前播放设备的状态。",
+            "Windows did not load the APO in the shared playback test stream. Check the playback device status.",
         ),
         Some(9) => t(
             "无法验证当前 auto-asmr 进程。请重新打开程序后重试。",

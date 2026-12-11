@@ -6,7 +6,7 @@
 //! 安卓版读写同一个格式：用得上的是 `params`（全部效果参数）和 `dry`（输出效果 / 监听原声）；
 //! 音频设备、缓冲、文件转换这些安卓用不上的设置原样保留，导出后带回桌面版照样能用。
 
-use crate::dsp::mix::DUO_MAX_MS;
+use crate::dsp::mix::{Voice, DUO_MAX_MS};
 use crate::dsp::params::{MotionMode, Params, BREATH_LUFS, EARCLEAN_LUFS, MUSIC_LUFS};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -58,11 +58,14 @@ pub struct Saved {
     /// 实时（主播）模式的左右双人（0 = 关）：麦克风的声音一左一右两个人说，第 2 个晚这么多毫秒。和文件转换的
     /// `duo_ms` 分开记（直播用不用和转换文件用不用互不影响）；两个声音的位置、排布与文件转换的左右双人共用。
     pub rt_duo_ms: f32,
+    /// 临时传给麦克风 APO 的左右双人位置。用户设置和旧版配置省略这一项。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apo_capture_voices: Option<[Voice; 2]>,
 }
 
 impl Default for Saved {
     fn default() -> Self {
-        Saved { params: Params::default(), english: false, tab: Tab::Realtime, host: String::new(), input: None, output: None, buffer: 256, in_channel: 0, dry: false, file_dry: false, bits: 24, file_lufs: -16.0, file_channel: 0, jobs: 0, out_dir: None, view3d: false, mix: false, mix_follow: false, mix_align: false, mix_balance: 0.0, duo_ms: 0.0, rt_duo_ms: 0.0 }
+        Saved { params: Params::default(), english: false, tab: Tab::Realtime, host: String::new(), input: None, output: None, buffer: 256, in_channel: 0, dry: false, file_dry: false, bits: 24, file_lufs: -16.0, file_channel: 0, jobs: 0, out_dir: None, view3d: false, mix: false, mix_follow: false, mix_align: false, mix_balance: 0.0, duo_ms: 0.0, rt_duo_ms: 0.0, apo_capture_voices: None }
     }
 }
 
@@ -160,6 +163,10 @@ mod tests {
         let bare = parse("(params: (seed: 3))").unwrap();
         assert_eq!(bare.params.seed, 3);
         assert_eq!(bare.buffer, 256);
+        assert!(bare.apo_capture_voices.is_none());
+        let voices = [Voice::preset(3), Voice::preset(1)];
+        let capture = Saved { apo_capture_voices: Some(voices), ..Saved::default() };
+        assert_eq!(parse(&ron::to_string(&capture).unwrap()).unwrap().apo_capture_voices, Some(voices));
         assert_eq!(bare.rt_duo_ms, 0.0);
         assert!(!bare.file_dry);
         // 已删除的参数（如响应阈值 gate_db）留在旧配置里也照样能读，直接忽略

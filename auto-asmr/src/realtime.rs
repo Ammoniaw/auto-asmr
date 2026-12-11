@@ -582,7 +582,8 @@ impl Realtime {
         if mono {
             proc.set_mono_output();
         }
-        let mut pump = Pump::with_proc(src, proc, shared.clone(), out_cfg.sample_rate as f64);
+        // 回调只持有 Box，避免 CPAL 逐层转移闭包时把整个处理泵反复放到调用栈上。
+        let mut pump = Box::new(Pump::with_proc(src, proc, shared.clone(), out_cfg.sample_rate as f64));
         #[cfg(windows)]
         if bluetooth_capture {
             // 免提录音包持续有到达抖动。即使播放暂时稳定，也保留覆盖它的余量。

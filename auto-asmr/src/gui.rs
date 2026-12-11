@@ -236,6 +236,8 @@ pub struct App {
     apo: windows_apo::Controls,
     #[cfg(windows)]
     direct_mic: Option<bool>,
+    #[cfg(windows)]
+    capture_tele: Option<auto_asmr::apo_live::CaptureTelemetry>,
     #[cfg(any(windows, target_os = "macos"))]
     listen_tab: bool,
     #[cfg(windows)]
@@ -468,6 +470,8 @@ impl App {
             apo: windows_apo::Controls::default(),
             #[cfg(windows)]
             direct_mic: None,
+            #[cfg(windows)]
+            capture_tele: None,
             #[cfg(any(windows, target_os = "macos"))]
             listen_tab: false,
             #[cfg(windows)]
@@ -664,6 +668,24 @@ impl App {
 
     fn microphone_running(&self) -> bool {
         self.rt.is_some() && !self.rt_preview && !self.rt_background && !self.listening()
+    }
+
+    fn direct_microphone(&self) -> bool {
+        #[cfg(windows)]
+        { self.s.tab == Tab::Realtime && !self.listening() && self.direct_mic == Some(true) }
+        #[cfg(not(windows))]
+        { false }
+    }
+
+    fn capture_has_pose(&self) -> bool {
+        #[cfg(windows)]
+        { self.direct_microphone() && self.capture_tele.as_ref().is_some_and(|sample| !sample.dry) }
+        #[cfg(not(windows))]
+        { false }
+    }
+
+    fn mix_has_pose(&self) -> bool {
+        (self.rt.is_some() && self.rt_mix) || (self.mic_duo() && self.capture_has_pose())
     }
 
     fn stop(&mut self) {
@@ -874,7 +896,7 @@ impl App {
     /// 合成时各音源此刻的位置 [方位角, 仰角, 距离, 说话活动]：试听中用引擎报告的；没在试听时，各自固定是各自摆好的
     /// 位置（带上"高度"），一起移动是开始时的队形（走位的起点，再错开 360°/N）。
     fn mix_positions(&self) -> Vec<[f32; 4]> {
-        let active = self.rt.is_some() && self.rt_mix;
+        let active = self.mix_has_pose();
         let p = &self.s.params;
         let voices = self.mix_voices();
         let start = self.s.mix_follow.then(|| crate::dsp::motion::Motion::new(p.seed).step(p, 0.0, 1.0, 0.0));
@@ -1746,11 +1768,12 @@ impl App {
     }
 
     fn ui_devices(&mut self, ui: &mut egui::Ui, with_input: bool) {
+        let direct = with_input && self.direct_microphone();
         ui.group(|ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(t("音频设备", "Audio devices")).strong());
             egui::Grid::new("dev").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                ui.label(t("设备类型", "Host"));
+                ui.label(if direct { t("试听设备类型", "Preview host") } else { t("设备类型", "Host") });
                 let mut host = self.s.host.clone();
                 let shown = if host.is_empty() { self.hosts.first().map(|h| h.1.clone()).unwrap_or_default() } else { host.clone() };
                 egui::ComboBox::from_id_salt("host").width(300.0).selected_text(shown).show_ui(ui, |ui| {
@@ -1763,20 +1786,20 @@ impl App {
                     self.devices = realtime::list_devices(self.host_id());
                 }
                 ui.end_row();
-                if with_input {
+                if with_input && !direct {
                     ui.label(t("输入设备", "Input"));
                     Self::device_combo(ui, "in", &self.devices.inputs, &mut self.s.input);
                     ui.end_row();
                 }
-                ui.label(t("输出设备", "Output"));
+                ui.label(if direct { t("试听输出", "Preview output") } else { t("输出设备", "Output") });
                 Self::device_combo(ui, "out", &self.devices.outputs, &mut self.s.output);
                 ui.end_row();
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button(t("重载设备列表", "Reload devices")).clicked() {
                     self.reload_devices();
                 }
-                ui.label(t("缓冲", "Buffer"));
+                ui.label(if direct { t("试听缓冲", "Preview buffer") } else { t("缓冲", "Buffer") });
                 egui::ComboBox::from_id_salt("buf").width(70.0).selected_text(if self.s.buffer == 0 { t("默认", "Default").to_string() } else { self.s.buffer.to_string() }).show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.s.buffer, 0, t("默认", "Default"));
                     for n in [64u32, 128, 256, 512, 1024] {
@@ -1788,8 +1811,12 @@ impl App {
                     self.ui_input_channel(ui);
                 }
             });
-            if with_input && self.devices.inputs.is_empty() {
+            if with_input && !direct && self.devices.inputs.is_empty() {
                 ui.colored_label(Color32::from_rgb(220, 150, 60), t("没有找到输入设备（麦克风）", "No input device (microphone) found"));
+            }
+            #[cfg(windows)]
+            if direct {
+                self.apo.ui_capture_device(ui);
             }
         });
     }
@@ -1863,7 +1890,7 @@ impl App {
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(if resp.is_pointer_button_down_on() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
             }
-            if self.rt.is_none() && !self.listen_has_pose() && !mixing {
+            if self.rt.is_none() && !self.listen_has_pose() && !self.capture_has_pose() && !mixing {
                 // 没在运行：圆点直接显示摆好的位置
                 let pr = &self.s.params;
                 let (az, el, r) = lift_tilt(pr.manual_az, pr.manual_dist, 0.0, pr.manual_tilt);
@@ -1931,7 +1958,7 @@ impl App {
         if mixing {
             // 每个音源：彩色实心点 = 此刻的位置（俯视投影），同色的圈 = 摆好的位置（拖它；一起移动时只有手动才有圈），
             // 右侧竖条上是各自的高度
-            let active = self.rt.is_some() && self.rt_mix;
+            let active = self.mix_has_pose();
             let pr = &self.s.params;
             let voices = self.mix_voices();
             let offsets = mix::follow_offsets(voices.len(), follow);
@@ -2002,7 +2029,7 @@ impl App {
             return;
         }
 
-        let active = self.rt.is_some() || self.listen_has_pose();
+        let active = self.rt.is_some() || self.listen_has_pose() || self.capture_has_pose();
         // 立体声对（听歌）：左右声道各一个声源。试听中用引擎报告的位置；没在试听时（文件页、会按立体声处理）按参数画出
         // 摆好的位置，拖「立体声宽度」时马上看得到
         let pair: Vec<[f32; 4]> = if active {
@@ -2095,6 +2122,9 @@ impl App {
                             t("位置预览。播放音频时会显示实际声源位置。", "Position preview. Play audio to see the live source position.")
                         };
                         ui.weak(info);
+                        if self.s.params.mode == MotionMode::Manual {
+                            ui.weak(t("手动摆位已开启，取消勾选可恢复自动走位。", "Manual positioning is on. Uncheck it to resume automatic motion."));
+                        }
                         #[cfg(target_os = "macos")]
                         if let Some(rt) = self.rt.as_ref().filter(|rt| rt.shared.in_frames.load(Ordering::Relaxed) > 0) {
                             ui.add_space(4.0);
@@ -2140,6 +2170,21 @@ impl App {
                                 "录音驱动给音频包加的不连续标记。Windows 上即使采样位置连续，这个数字也可能增长。听到卡顿时可对照上面的「播放断流」。",
                                 "These are flags set by the capture driver. On Windows they can accumulate even while sample positions remain continuous. Check Playback dropouts if you hear interruptions.",
                             ));
+                        }
+                    } else if self.direct_microphone() {
+                        #[cfg(windows)]
+                        if let Some(sample) = &self.capture_tele {
+                            ui.label(format!("{} {:.1} ms", t("算法延迟", "Algorithm latency"), sample.latency_ms));
+                            ui.weak(if sample.dry {
+                                t("正在输出原声", "Passing through original audio")
+                            } else {
+                                t("正在处理 Windows 录音", "Processing Windows capture")
+                            });
+                        } else {
+                            ui.weak(self.apo.capture_stream_hint(self.s.dry));
+                        }
+                        if self.s.params.mode == MotionMode::Manual && (!self.mic_duo() || self.s.mix_follow) {
+                            ui.weak(t("手动摆位已开启，取消勾选可恢复自动走位。", "Manual positioning is on. Uncheck it to resume automatic motion."));
                         }
                     } else {
                         let mut latency = if self.s.params.denoise { 22.4 } else { 2.4 };
@@ -2218,30 +2263,36 @@ impl App {
             if self.direct_mic.is_none() {
                 self.direct_mic = self.apo.capture_registered();
             }
-            let mut direct = self.direct_mic.unwrap_or(false);
-            if ui.selectable_label(direct, t("直接处理默认麦克风（实验）", "Process default microphone (experimental)")).clicked() {
+            let direct = self.direct_microphone();
+            if ui.add_enabled(
+                !direct || !self.apo.capture_busy(),
+                egui::Button::selectable(direct, t("直接处理默认麦克风（实验）", "Process default microphone (experimental)")),
+            ).clicked() {
+                if direct {
+                    self.apo.stop_owned_capture(ui.ctx());
+                }
                 self.stop();
+                self.trail.clear();
+                self.mix_trails.clear();
+                self.view3d.clear_trail();
+                self.capture_tele = None;
                 self.status.clear();
-                direct = !direct;
-                self.direct_mic = Some(direct);
-            }
-            if direct {
-                ui.horizontal_wrapped(|ui| {
-                    self.ui_input_channel(ui);
-                    self.ui_apo_output(ui);
-                });
-                self.apo.ui(ui, &self.s, windows_apo::Target::Capture);
-                return;
+                self.direct_mic = Some(!direct);
             }
         }
+        let direct = self.direct_microphone();
         let background_output = self.rt_background.then(|| (self.s.host.clone(), self.s.output.clone(), self.s.buffer));
         self.ui_devices(ui, true);
         if background_output.is_some_and(|(host, output, buffer)| host != self.s.host || output != self.s.output || buffer != self.s.buffer) {
             self.stop_background();
         }
+        #[cfg(windows)]
+        if direct {
+            self.refresh_capture_telemetry(ui.ctx());
+        }
         self.ui_status(ui);
         #[cfg(windows)]
-        let apo_blocks_mic = self.apo.capture_may_duplicate(self.s.input.as_deref());
+        let apo_blocks_mic = !direct && self.apo.capture_may_duplicate(self.s.input.as_deref());
         #[cfg(not(windows))]
         let apo_blocks_mic = false;
         #[cfg(windows)]
@@ -2257,7 +2308,18 @@ impl App {
             ui.label(RichText::new(note).small());
         }
         ui.horizontal_wrapped(|ui| {
-            let running = self.microphone_running();
+            #[cfg(windows)]
+            let (running, can_start, can_stop) = if direct {
+                (self.apo.capture_active(), self.apo.can_start_capture(), self.apo.can_stop_capture())
+            } else {
+                let running = self.microphone_running();
+                (running, !running && !apo_blocks_mic, running)
+            };
+            #[cfg(not(windows))]
+            let (running, can_start, can_stop) = {
+                let running = self.microphone_running();
+                (running, !running && !apo_blocks_mic, running)
+            };
             let audition = if self.rt_background { t("停止试听", "Stop preview") } else { t("试听背景音", "Preview background audio") };
             if ui.add_enabled(!running, egui::Button::new(audition).min_size(egui::vec2(0.0, 30.0)))
                 .on_hover_text(t("直接播放已开启的雨声、自动呼吸和自动掏耳，无需打开麦克风。", "Plays enabled rain, automatic breathing and ear cleaning without opening a microphone."))
@@ -2270,30 +2332,86 @@ impl App {
                     self.start_background();
                 }
             }
-            if ui.add_enabled(!running && !apo_blocks_mic, egui::Button::new(RichText::new(t("开始", "Start")).strong()).min_size(egui::vec2(96.0, 30.0))).clicked() {
+            let start = ui.add_enabled(can_start, egui::Button::new(RichText::new(t("开始", "Start")).strong()).min_size(egui::vec2(96.0, 30.0)));
+            #[cfg(windows)]
+            let start = if direct {
+                let hint = self.apo.capture_start_hint();
+                start.on_hover_text(hint).on_disabled_hover_text(hint)
+            } else {
+                start
+            };
+            if start.clicked() {
+                #[cfg(windows)]
+                if direct {
+                    self.stop();
+                    self.sync_params();
+                    self.apo.start_capture(ui.ctx(), &self.s, &self.duo_voices);
+                } else {
+                    self.start_mic();
+                }
+                #[cfg(not(windows))]
                 self.start_mic();
             }
-            if ui.add_enabled(self.microphone_running(), egui::Button::new(t("停止", "Stop")).min_size(egui::vec2(96.0, 30.0))).clicked() {
+            if ui.add_enabled(can_stop, egui::Button::new(t("停止", "Stop")).min_size(egui::vec2(96.0, 30.0))).clicked() {
+                #[cfg(windows)]
+                if direct {
+                    self.apo.stop_capture(ui.ctx());
+                }
                 self.stop();
-                self.status = t("已停止", "Stopped").to_string();
+                if !direct {
+                    self.status = t("已停止", "Stopped").to_string();
+                }
             }
             let before = self.s.dry;
             ui.radio_value(&mut self.s.dry, false, t("输出效果", "Effect"));
-            ui.radio_value(&mut self.s.dry, true, t("监听原声", "Monitor dry"));
+            let dry = ui.radio_value(&mut self.s.dry, true, t("监听原声", "Monitor dry"));
+            if direct {
+                dry.on_hover_text(t("将麦克风原声直接交给录音应用。", "Pass the original microphone audio through to recording apps."));
+            }
             if before != self.s.dry && self.microphone_running() {
                 if let Some(rt) = &self.rt {
                     rt.shared.monitor_dry.store(self.s.dry, Ordering::Relaxed);
                 }
             }
         });
-        ui.label(
-            RichText::new(t(
+        let help = if direct {
+            t(
+                "在直播软件中选择同一支麦克风。双耳效果需要录音链路保留左右声道。",
+                "Select the same microphone in your streaming app. Binaural audio requires both channels.",
+            )
+        } else {
+            t(
                 "直播时把输出设备选成虚拟声卡（如 VB-Cable / BlackHole），再在直播软件里把它当作麦克风。自己监听请戴耳机，外放听不出效果。",
                 "For streaming, pick a virtual cable (VB-Cable / BlackHole) as output and use it as the microphone in your streaming app. Use headphones to monitor.",
-            ))
-            .small()
-            .weak(),
-        );
+            )
+        };
+        ui.label(RichText::new(help).small().weak());
+    }
+
+    #[cfg(windows)]
+    fn refresh_capture_telemetry(&mut self, ctx: &egui::Context) {
+        let sample = self.apo.capture_telemetry(ctx).filter(|_| !self.rt_background);
+        if self.capture_tele.is_some_and(|last| !last.dry) && sample.is_none_or(|next| next.dry) {
+            self.trail.clear();
+            self.mix_trails.clear();
+            self.view3d.clear_trail();
+        }
+        self.capture_tele = sample;
+        if self.rt_background {
+            return;
+        }
+        self.mix_tele.clear();
+        if let Some(sample) = sample {
+            self.tele = sample.telemetry;
+            if !sample.dry {
+                self.mix_tele.extend(sample.voices.into_iter().flatten());
+                return;
+            }
+        } else {
+            self.tele = Telemetry { in_db: -120.0, out_db: -120.0, ..Default::default() };
+        }
+        let (az, el, r) = crate::dsp::tone::rest_pose(&self.s.params).0;
+        (self.tele.az, self.tele.el, self.tele.r) = (az, el, r);
     }
 
     /// Windows 的收听：开着背景音、呼吸音或自动掏耳时，在收听的播放端点上开一条静音流。没有别的应用在播放时
@@ -2325,12 +2443,6 @@ impl App {
                 self.status = e;
             }
         }
-    }
-
-    #[cfg(windows)]
-    fn ui_apo_output(&mut self, ui: &mut egui::Ui) {
-        ui.radio_value(&mut self.s.dry, false, t("输出效果", "Effect"));
-        ui.radio_value(&mut self.s.dry, true, t("旁路效果", "Bypass"));
     }
 
     #[cfg(windows)]
@@ -3833,7 +3945,7 @@ impl App {
             if mode == MotionMode::Manual {
                 self.auto_mode = self.last_mode;
                 self.auto_level_follow = self.sent.level_follow;
-                if (self.listening() || (self.rt.is_some() && !self.rt_background))
+                if (self.listening() || self.capture_has_pose() || (self.rt.is_some() && !self.rt_background))
                     && self.s.params.manual_az == self.sent.manual_az
                     && self.s.params.manual_dist == self.sent.manual_dist
                     && self.s.params.manual_tilt == self.sent.manual_tilt
@@ -4220,14 +4332,14 @@ impl eframe::App for App {
         // 3D 观察窗：只有打开时才绘制。合成时画每个音源（各自的颜色和编号）
         if self.s.view3d {
             let mut open = true;
-            let (tele, active) = (self.tele, self.rt.is_some() || self.listen_has_pose());
+            let (tele, active) = (self.tele, self.rt.is_some() || self.listen_has_pose() || self.capture_has_pose());
             let listen_pair = self.listening() && if active {
                 self.pair_tele.len() == 2
             } else {
                 self.s.params.stereo_width > 0.0
             };
             let dots: Vec<view3d::Dot> = if mix {
-                let live = active && self.rt_mix;
+                let live = self.mix_has_pose();
                 self.mix_positions().iter().enumerate().map(|(k, q)| view3d::Dot { xyz: view3d::to_xyz(q[0], q[1], q[2]), col: VOICE_COLORS[k], label: (k + 1).to_string(), speaking: live && q[3] > 0.5 }).collect()
             } else if listen_pair {
                 let positions = if active {
@@ -4263,6 +4375,8 @@ impl eframe::App for App {
         self.sync_params();
         #[cfg(windows)]
         {
+            let capture_settings = self.direct_microphone().then_some(&self.s);
+            self.apo.update_capture_config(&ctx, capture_settings, &self.duo_voices);
             let listen_settings = self.listening().then_some(&self.s);
             self.apo.update_render_config(&ctx, listen_settings);
             self.update_listen_keepalive();

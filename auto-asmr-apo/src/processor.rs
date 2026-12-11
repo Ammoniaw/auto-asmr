@@ -1,13 +1,13 @@
 //! 在 Windows 音频引擎的同一条流内复用实时 KU100 引擎。
 
-use auto_asmr::apo_live::RenderPose;
+use auto_asmr::apo_live::{CaptureTelemetry, RenderPose};
 use auto_asmr::config::Saved;
 use auto_asmr::dsp::ambience::AMBIENCE_DELAY;
 use auto_asmr::dsp::engine::{EngineConfig, PostMode, Telemetry};
 use auto_asmr::dsp::mix::{duo_setup, LiveMix, DUO_VOICES};
 use auto_asmr::dsp::resample::Resampler;
 use auto_asmr::dsp::voice::DENOISE_DELAY;
-use auto_asmr::dsp::{solo::Solo, FS_USIZE};
+use auto_asmr::dsp::{lin_to_db, solo::Solo, FS_USIZE};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,7 +37,7 @@ impl Spatializer {
         if direction == Direction::Capture && saved.rt_duo_ms > 0.0 {
             let setup = duo_setup(
                 &config,
-                &DUO_VOICES,
+                &saved.apo_capture_voices.unwrap_or(DUO_VOICES),
                 saved.rt_duo_ms,
                 saved.mix_follow,
                 saved.mix_balance / 100.0,
@@ -141,7 +141,6 @@ pub(crate) struct Processor {
     conversion: Option<RateConversion>,
     input: [[f32; BLOCK]; 2],
     output: [Vec<f32>; 2],
-    latency_hns: i64,
     latency_samples: usize,
 }
 
@@ -175,10 +174,6 @@ impl Processor {
         let capacity = (BLOCK * FS_USIZE).div_ceil(rate) + 8;
         let conversion = (rate != FS_USIZE).then(|| RateConversion::new(rate, capacity));
         let latency_samples = engine.latency();
-        let latency = (latency_samples * HNS_PER_SECOND).div_ceil(FS_USIZE)
-            + conversion
-                .as_ref()
-                .map_or(0, |r| (r.padding * HNS_PER_SECOND).div_ceil(rate));
         Some(Self {
             format,
             capture_channel,
@@ -186,13 +181,8 @@ impl Processor {
             conversion,
             input: [[0.0; BLOCK]; 2],
             output: std::array::from_fn(|_| vec![0.0; capacity.max(BLOCK)]),
-            latency_hns: latency as i64,
             latency_samples,
         })
-    }
-
-    pub fn latency_hns(&self) -> i64 {
-        self.latency_hns
     }
 
     /// 返回输出是否为静音。输入被标成静音时，Windows 可以不清零实际缓冲。
@@ -246,34 +236,30 @@ impl Processor {
 
 /// Windows 在同一张音频图上只读取一次延迟。预留处理所需的最长延迟，
 /// 让原声、降噪和底响分离在运行中自由切换。
-pub(crate) struct RenderProcessor {
+pub(crate) struct StreamProcessor {
     effect: Option<Processor>,
     delay: Vec<f32>,
     cursor: usize,
     latency_frames: usize,
     latency_hns: i64,
+    capture: bool,
+    dry_peaks: [f32; 2],
 }
 
-impl RenderProcessor {
+impl StreamProcessor {
     pub(crate) fn continue_motion_from(&mut self, previous: &Self) {
-        fn solo(engine: &Spatializer) -> Option<&Solo> {
-            match engine {
-                Spatializer::Mono(solo) | Spatializer::Playback(solo) => Some(solo),
-                Spatializer::Duo(_) => None,
-            }
-        }
-
-        let Some(previous) = previous
-            .effect
-            .as_ref()
-            .and_then(|effect| solo(&effect.engine))
-        else {
+        let (Some(current), Some(previous)) = (&mut self.effect, &previous.effect) else {
             return;
         };
-        if let Some(effect) = &mut self.effect {
-            if let Spatializer::Mono(solo) | Spatializer::Playback(solo) = &mut effect.engine {
-                solo.continue_motion_from(previous);
+        match (&mut current.engine, &previous.engine) {
+            (Spatializer::Duo(duo), Spatializer::Duo(previous)) => {
+                duo.continue_motion_from(previous)
             }
+            (
+                Spatializer::Mono(solo) | Spatializer::Playback(solo),
+                Spatializer::Mono(previous) | Spatializer::Playback(previous),
+            ) => solo.continue_motion_from(previous),
+            _ => {}
         }
     }
 
@@ -296,15 +282,53 @@ impl RenderProcessor {
         })
     }
 
-    pub(crate) fn new(format: Format, max_frames: usize, config: Option<Saved>) -> Option<Self> {
-        let mut saved = config.unwrap_or_else(|| Saved {
-            params: auto_asmr::dsp::params::Params::default().style_music(),
-            ..Saved::default()
+    pub(crate) fn capture_telemetry(&self) -> CaptureTelemetry {
+        let (telemetry, voices) = match &self.effect {
+            Some(effect) => match &effect.engine {
+                Spatializer::Mono(solo) | Spatializer::Playback(solo) => (*solo.tele(), None),
+                Spatializer::Duo(duo) => {
+                    let mixer = duo.mixer();
+                    let voices = std::array::from_fn(|i| {
+                        let t = &mixer.engine(i).tele;
+                        [t.az, t.el, t.r, t.act]
+                    });
+                    (mixer.tele, Some(voices))
+                }
+            },
+            None => (
+                Telemetry {
+                    in_db: lin_to_db(self.dry_peaks[0]),
+                    out_db: lin_to_db(self.dry_peaks[1]),
+                    ..Telemetry::default()
+                },
+                None,
+            ),
+        };
+        CaptureTelemetry {
+            telemetry,
+            voices,
+            dry: !self.effect_active(),
+            latency_ms: self.latency_hns as f32 / 10_000.0,
+        }
+    }
+
+    pub(crate) fn new(
+        direction: Direction,
+        format: Format,
+        max_frames: usize,
+        config: Option<Saved>,
+    ) -> Option<Self> {
+        let mut saved = config.unwrap_or_else(|| {
+            let mut defaults = Saved::default();
+            if direction == Direction::Render {
+                defaults.params = defaults.params.style_music();
+            }
+            defaults
         });
         let dry = std::mem::replace(&mut saved.dry, false);
         let optional_delay = usize::from(saved.params.denoise) * DENOISE_DELAY
             + usize::from(saved.params.static_ambience) * AMBIENCE_DELAY;
-        let effect = Processor::new(Direction::Render, format, max_frames, Some(saved))?;
+        let effect = Processor::new(direction, format, max_frames, Some(saved))?;
         let rate = format.sample_rate as usize;
         let resample = effect
             .conversion
@@ -324,6 +348,8 @@ impl RenderProcessor {
             cursor: 0,
             latency_frames,
             latency_hns: (latency_frames * HNS_PER_SECOND).div_ceil(rate) as i64,
+            capture: direction == Direction::Capture,
+            dry_peaks: [0.0; 2],
         })
     }
 
@@ -345,6 +371,10 @@ impl RenderProcessor {
         } else if silent {
             samples.fill(0.0);
         }
+        let capture_dry = self.capture && self.effect.is_none();
+        if capture_dry {
+            self.dry_peaks[0] = update_peak(self.dry_peaks[0], samples);
+        }
         if !self.delay.is_empty() {
             for sample in samples.iter_mut() {
                 std::mem::swap(sample, &mut self.delay[self.cursor]);
@@ -354,8 +384,18 @@ impl RenderProcessor {
                 }
             }
         }
+        if capture_dry {
+            self.dry_peaks[1] = update_peak(self.dry_peaks[1], samples);
+        }
         samples.iter().all(|&sample| sample == 0.0)
     }
+}
+
+fn update_peak(previous: f32, samples: &[f32]) -> f32 {
+    let peak = samples.iter().fold(0.0_f32, |peak, &sample| {
+        peak.max(finite_sample(sample).abs())
+    });
+    peak.max(previous * 0.95)
 }
 
 fn finite_sample(value: f32) -> f32 {
@@ -472,32 +512,61 @@ mod tests {
         assert!(block.iter().all(|&sample| sample == 0.0));
     }
 
-    /// 收听：Windows 送来的是静音缓冲（没有应用在播放，只有本程序保持播放链路运转的静音流）时，
-    /// 背景音、呼吸音、自动掏耳照样生成，输出不再标成静音。
+    /// 录音或播放链路收到静音缓冲时，生成的背景音、呼吸音和自动掏耳仍有输出。
     #[test]
-    fn playback_generates_effects_on_silent_buffers() {
-        let format = Format {
-            channels: 2,
-            sample_rate: 48_000,
-        };
+    fn capture_and_playback_generate_effects_on_silent_buffers() {
         for (name, params) in [
-            ("雨声", Params { bg_level: 65.0, ..Params::default().style_music() }),
-            ("呼吸音", Params { blow_level: 70.0, blow_rate: 50.0, ..Params::default().style_music() }),
-            ("自动掏耳", Params { pick_level: 70.0, pick_rest: 0.0, ..Params::default().style_music() }),
+            (
+                "雨声",
+                Params {
+                    bg_level: 65.0,
+                    ..Params::default().style_music()
+                },
+            ),
+            (
+                "呼吸音",
+                Params {
+                    blow_level: 70.0,
+                    blow_rate: 50.0,
+                    ..Params::default().style_music()
+                },
+            ),
+            (
+                "自动掏耳",
+                Params {
+                    pick_level: 70.0,
+                    pick_rest: 0.0,
+                    ..Params::default().style_music()
+                },
+            ),
         ] {
-            let configuration = Saved { params, ..Saved::default() };
-            let mut effect = RenderProcessor::new(format, 480, Some(configuration)).unwrap();
-            let mut audible = 0;
-            for _ in 0..(3 * 48_000 / 480) {
-                let mut block = [f32::NAN; 960];
-                let quiet = effect.process(&mut block, true);
-                assert!(block.iter().all(|sample| sample.is_finite()), "{name}");
-                if !quiet {
-                    assert!(block.iter().any(|&sample| sample != 0.0), "{name}");
-                    audible += 1;
+            let configuration = Saved {
+                params,
+                ..Saved::default()
+            };
+            for (path, direction, sample_rate) in [
+                ("录音", Direction::Capture, 44_100),
+                ("播放", Direction::Render, 48_000),
+            ] {
+                let format = Format { channels: 2, sample_rate };
+                let mut effect = StreamProcessor::new(
+                    direction, format, 480, Some(configuration.clone()),
+                ).unwrap();
+                let mut audible = 0;
+                for _ in 0..(3 * sample_rate / 480) {
+                    let mut block = [f32::NAN; 960];
+                    let quiet = effect.process(&mut block, true);
+                    assert!(block.iter().all(|sample| sample.is_finite()), "{path} / {name}");
+                    if !quiet {
+                        assert!(block.iter().any(|&sample| sample != 0.0), "{path} / {name}");
+                        audible += 1;
+                    }
                 }
+                assert!(
+                    audible > 100,
+                    "{path} / {name}：3 秒的静音缓冲里只有 {audible} 块有声音"
+                );
             }
-            assert!(audible > 100, "{name}：3 秒的静音缓冲里只有 {audible} 块有声音");
         }
     }
 }

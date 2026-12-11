@@ -25,13 +25,13 @@ use windows::Win32::System::Registry::{
     RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
 };
 
-use crate::processor::{Direction, Format, Processor};
+use crate::processor::{Direction, Format};
 
 mod aggregation;
 mod controller;
 mod render_live;
 use controller::ControllerWatch;
-use render_live::LiveRender;
+use render_live::LiveAudio;
 
 const CAPTURE_CLSID: GUID = GUID::from_u128(0x6cbe7348_2056_4c30_9130_c2a382f9e8a1);
 const RENDER_CLSID: GUID = GUID::from_u128(0x6cbe7348_2056_4c30_9130_c2a382f9e8a2);
@@ -188,36 +188,8 @@ fn load_wm_effect(_: usize, _: *const u8) -> Result<Option<WmEffect>> {
 struct Graph {
     format: UNCOMPRESSEDAUDIOFORMAT,
     max_frames: u32,
-    processor: Option<GraphProcessor>,
+    processor: Option<Box<LiveAudio>>,
     failed: bool,
-}
-
-enum GraphProcessor {
-    Capture(Box<Processor>),
-    Render(Box<LiveRender>),
-}
-
-impl GraphProcessor {
-    fn process(&mut self, samples: &mut [f32], silent: bool) -> bool {
-        match self {
-            Self::Capture(effect) => effect.process(samples, silent),
-            Self::Render(effect) => effect.process(samples, silent),
-        }
-    }
-
-    fn latency_hns(&self) -> i64 {
-        match self {
-            Self::Capture(effect) => effect.latency_hns(),
-            Self::Render(effect) => effect.latency_hns(),
-        }
-    }
-
-    fn effect_active(&self) -> bool {
-        match self {
-            Self::Capture(_) => true,
-            Self::Render(effect) => effect.effect_active(),
-        }
-    }
 }
 
 impl Graph {
@@ -256,11 +228,8 @@ impl Graph {
             };
             let frames = self.max_frames as usize;
             let saved = read_config(direction);
-            self.processor = catch_unwind(AssertUnwindSafe(|| match direction {
-                Direction::Capture => Processor::new(direction, format, frames, saved)
-                    .map(|effect| GraphProcessor::Capture(Box::new(effect))),
-                Direction::Render => LiveRender::new(format, frames, saved)
-                    .map(|effect| GraphProcessor::Render(Box::new(effect))),
+            self.processor = catch_unwind(AssertUnwindSafe(|| {
+                LiveAudio::new(direction, format, frames, saved).map(Box::new)
             }))
             .unwrap_or(None);
         }
@@ -271,7 +240,7 @@ impl Graph {
             && self
                 .processor
                 .as_ref()
-                .is_some_and(GraphProcessor::effect_active)
+                .is_some_and(|effect| effect.effect_active())
     }
 
     unsafe fn process(
@@ -583,7 +552,7 @@ impl IAudioProcessingObjectConfiguration_Impl for Apo_Impl {
                 graph
                     .processor
                     .as_ref()
-                    .map_or(0, GraphProcessor::latency_hns),
+                    .map_or(0, |effect| effect.latency_hns()),
             ),
             Ordering::Release,
         );
@@ -780,14 +749,6 @@ fn supported_format(
 
 #[cfg(not(test))]
 fn read_config(direction: Direction) -> Option<SavedConfig> {
-    if direction == Direction::Capture {
-        if let Some(saved) = auto_asmr::apo_live::read_capture_config()
-            .as_deref()
-            .and_then(|text| config::parse(text).ok())
-        {
-            return Some(saved);
-        }
-    }
     let value = match direction {
         Direction::Capture => w!("CaptureConfig"),
         Direction::Render => w!("RenderConfig"),

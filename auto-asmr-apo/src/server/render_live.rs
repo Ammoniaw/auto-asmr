@@ -1,4 +1,4 @@
-//! 在非音频线程准备播放效果，用原子指针把引擎交给音频线程。
+//! 在非音频线程准备录音和播放效果，用原子指针把引擎交给音频线程。
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null_mut;
@@ -7,10 +7,12 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use auto_asmr::apo_live::{RenderPose, RenderPoseWriter};
+use auto_asmr::apo_live::{
+    CaptureTelemetryExchange, CaptureTelemetryWriter, RenderPose, RenderPoseWriter,
+};
 use auto_asmr::config::{self, Saved};
 
-use crate::processor::{Format, RenderProcessor, BLOCK};
+use crate::processor::{Direction, Format, StreamProcessor, BLOCK};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(60);
 const FADE_MS: usize = 20;
@@ -18,11 +20,12 @@ const FADE_MS: usize = 20;
 #[derive(Default)]
 struct Exchange {
     /// 工作线程只发布最后一个准备好的引擎。
-    pending: AtomicPtr<RenderProcessor>,
+    pending: AtomicPtr<StreamProcessor>,
     /// 旧引擎由音频线程交给工作线程释放。
-    retired: AtomicPtr<RenderProcessor>,
+    retired: AtomicPtr<StreamProcessor>,
     stopped: AtomicBool,
     pose: PoseExchange,
+    capture: CaptureTelemetryExchange,
 }
 
 /// 只有声音回调写入，后台读取时检测是否碰上跨字段更新。
@@ -71,7 +74,7 @@ impl PoseExchange {
 }
 
 impl Exchange {
-    fn drop_pointer(ptr: *mut RenderProcessor) {
+    fn drop_pointer(ptr: *mut StreamProcessor) {
         if !ptr.is_null() {
             // Only the thread that removed the pointer from the slot owns it.
             drop(unsafe { Box::from_raw(ptr) });
@@ -86,22 +89,26 @@ impl Drop for Exchange {
     }
 }
 
-pub(super) struct LiveRender {
-    current: Box<RenderProcessor>,
-    next: Option<Box<RenderProcessor>>,
+pub(super) struct LiveAudio {
+    current: Box<StreamProcessor>,
+    next: Option<Box<StreamProcessor>>,
     scratch: [f32; BLOCK * 2],
     warm_frames: usize,
     fade_pos: usize,
     fade_frames: usize,
     channels: usize,
+    direction: Direction,
     exchange: Arc<Exchange>,
     worker: Option<JoinHandle<()>>,
 }
 
-fn read_config() -> Option<String> {
+fn read_config(_direction: Direction) -> Option<String> {
     #[cfg(not(test))]
     {
-        auto_asmr::apo_live::read_render_config()
+        match _direction {
+            Direction::Capture => auto_asmr::apo_live::read_capture_config(),
+            Direction::Render => auto_asmr::apo_live::read_render_config(),
+        }
     }
     #[cfg(test)]
     {
@@ -110,22 +117,31 @@ fn read_config() -> Option<String> {
 }
 
 fn prepare(
+    direction: Direction,
     format: Format,
     max_frames: usize,
     config: Option<Saved>,
-) -> Option<Box<RenderProcessor>> {
+) -> Option<Box<StreamProcessor>> {
     catch_unwind(AssertUnwindSafe(|| {
-        RenderProcessor::new(format, max_frames, config).map(Box::new)
+        StreamProcessor::new(direction, format, max_frames, config).map(Box::new)
     }))
     .unwrap_or(None)
 }
 
-impl LiveRender {
-    pub(super) fn new(format: Format, max_frames: usize, baseline: Option<Saved>) -> Option<Self> {
-        Self::with_config_reader(format, max_frames, baseline, read_config)
+impl LiveAudio {
+    pub(super) fn new(
+        direction: Direction,
+        format: Format,
+        max_frames: usize,
+        baseline: Option<Saved>,
+    ) -> Option<Self> {
+        Self::with_config_reader(direction, format, max_frames, baseline, move || {
+            read_config(direction)
+        })
     }
 
     fn with_config_reader(
+        direction: Direction,
         format: Format,
         max_frames: usize,
         baseline: Option<Saved>,
@@ -134,8 +150,8 @@ impl LiveRender {
         let mut last = read();
         let initial_config = last.as_deref().and_then(|text| config::parse(text).ok());
         let current = initial_config
-            .and_then(|saved| prepare(format, max_frames, Some(saved)))
-            .or_else(|| prepare(format, max_frames, baseline))?;
+            .and_then(|saved| prepare(direction, format, max_frames, Some(saved)))
+            .or_else(|| prepare(direction, format, max_frames, baseline))?;
         let exchange = Arc::new(Exchange::default());
         let background = exchange.clone();
         let worker = thread::Builder::new()
@@ -143,8 +159,13 @@ impl LiveRender {
             .spawn(move || {
                 let mut display = None;
                 let mut displayed_pose = 0;
+                let mut capture_display = CaptureTelemetryWriter::default();
+                let mut displayed_capture = 0;
                 while !background.stopped.load(Ordering::Acquire) {
                     Exchange::drop_pointer(background.retired.swap(null_mut(), Ordering::AcqRel));
+                    if let Some(telemetry) = background.capture.load(&mut displayed_capture) {
+                        capture_display.publish(telemetry);
+                    }
                     if let Some(pose) = background.pose.load(&mut displayed_pose) {
                         if display.is_none() {
                             display = RenderPoseWriter::open();
@@ -156,7 +177,9 @@ impl LiveRender {
                     if let Some(text) = read() {
                         if last.as_deref() != Some(text.as_str()) {
                             if let Ok(saved) = config::parse(&text) {
-                                if let Some(next) = prepare(format, max_frames, Some(saved)) {
+                                if let Some(next) =
+                                    prepare(direction, format, max_frames, Some(saved))
+                                {
                                     let previous = background
                                         .pending
                                         .swap(Box::into_raw(next), Ordering::AcqRel);
@@ -180,6 +203,7 @@ impl LiveRender {
             fade_pos: 0,
             fade_frames: (format.sample_rate as usize * FADE_MS).div_ceil(1_000),
             channels: format.channels,
+            direction,
             exchange,
             worker,
         })
@@ -194,14 +218,18 @@ impl LiveRender {
     }
 
     pub(super) fn process(&mut self, samples: &mut [f32], silent: bool) -> bool {
-        let quiet = self.render(samples, silent);
-        if let Some(pose) = self.current.pose() {
+        let quiet = self.process_transition(samples, silent);
+        if self.direction == Direction::Capture {
+            self.exchange
+                .capture
+                .store(self.current.capture_telemetry());
+        } else if let Some(pose) = self.current.pose() {
             self.exchange.pose.store(pose);
         }
         quiet
     }
 
-    fn render(&mut self, samples: &mut [f32], silent: bool) -> bool {
+    fn process_transition(&mut self, samples: &mut [f32], silent: bool) -> bool {
         if self.next.is_none() && self.exchange.retired.load(Ordering::Acquire).is_null() {
             let pending = self.exchange.pending.swap(null_mut(), Ordering::AcqRel);
             if !pending.is_null() {
@@ -251,7 +279,7 @@ impl LiveRender {
     }
 }
 
-impl Drop for LiveRender {
+impl Drop for LiveAudio {
     fn drop(&mut self) {
         self.exchange.stopped.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
@@ -303,19 +331,23 @@ mod tests {
         };
         let read = Arc::new(Mutex::new(None));
         let inject = read.clone();
-        let mut graph = LiveRender::with_config_reader(format, BLOCK, Some(left), move || {
-            inject.lock().unwrap().clone()
-        })
+        let mut graph = LiveAudio::with_config_reader(
+            Direction::Render,
+            format,
+            BLOCK,
+            Some(left),
+            move || inject.lock().unwrap().clone(),
+        )
         .unwrap();
         let latency = graph.latency_hns();
         assert_eq!(
-            RenderProcessor::new(format, BLOCK, Some(tail))
+            StreamProcessor::new(Direction::Render, format, BLOCK, Some(tail))
                 .unwrap()
                 .latency_hns(),
             latency
         );
         let mut cursor = 0;
-        let mut run = |graph: &mut LiveRender| {
+        let mut run = |graph: &mut LiveAudio| {
             let mut waveform = [0.0; BLOCK * 2];
             for frame in waveform.chunks_exact_mut(2) {
                 let sample = 0.15 * (cursor as f32 * 0.25).sin();
@@ -378,13 +410,16 @@ mod tests {
         };
         let read = Arc::new(Mutex::new(None));
         let inject = read.clone();
-        let mut graph =
-            LiveRender::with_config_reader(format, BLOCK, Some(settings.clone()), move || {
-                inject.lock().unwrap().clone()
-            })
-            .unwrap();
+        let mut graph = LiveAudio::with_config_reader(
+            Direction::Render,
+            format,
+            BLOCK,
+            Some(settings.clone()),
+            move || inject.lock().unwrap().clone(),
+        )
+        .unwrap();
         let mut cursor = 0;
-        let mut render = |graph: &mut LiveRender| {
+        let mut render = |graph: &mut LiveAudio| {
             let mut input = [0.0; BLOCK * 2];
             for frame in input.chunks_exact_mut(2) {
                 let time = cursor as f32 * std::f32::consts::TAU / rate as f32;
@@ -442,7 +477,86 @@ mod tests {
         );
     }
 
-    fn wait_for_update(graph: &LiveRender) {
+    #[test]
+    fn live_capture_publishes_both_dragged_sources_and_bypass_in_the_same_graph() {
+        use auto_asmr::dsp::mix::Voice;
+
+        let format = Format {
+            channels: 2,
+            sample_rate: 44_100,
+        };
+        let settings = Saved {
+            params: Params {
+                mode: MotionMode::Manual,
+                manual_az: 270.0,
+                auto_level: false,
+                room: false,
+                micro: 0.0,
+                sway: 0.0,
+                sway_follow: 0.0,
+                ..Params::default()
+            },
+            ..Saved::default()
+        };
+        let config = Arc::new(Mutex::new(None));
+        let reader = config.clone();
+        let mut graph = LiveAudio::with_config_reader(
+            Direction::Capture,
+            format,
+            BLOCK,
+            Some(settings.clone()),
+            move || reader.lock().unwrap().clone(),
+        )
+        .unwrap();
+        let latency = graph.latency_hns();
+        let mut serial = 0;
+        let mut read = |graph: &mut LiveAudio| {
+            for _ in 0..30 {
+                let mut audio = [0.125; BLOCK * 2];
+                graph.process(&mut audio, false);
+            }
+            graph.exchange.capture.load(&mut serial).unwrap()
+        };
+        let mono = read(&mut graph);
+        assert!(!mono.dry && mono.voices.is_none());
+        assert!((mono.telemetry.az - 270.0).abs() < 1.0);
+        assert!(mono.telemetry.in_db > -30.0);
+        let duo = Saved {
+            rt_duo_ms: 80.0,
+            apo_capture_voices: Some([
+                Voice {
+                    az: 220.0,
+                    dist: Some(0.09),
+                    gain_db: 0.0,
+                },
+                Voice {
+                    az: 120.0,
+                    dist: Some(0.13),
+                    gain_db: 0.0,
+                },
+            ]),
+            ..settings
+        };
+        *config.lock().unwrap() = Some(config::to_text(&duo).unwrap());
+        wait_for_update(&graph);
+        let measurement = read(&mut graph);
+        let [left, right] = measurement.voices.unwrap();
+        assert!(
+            (left[0] - 220.0).abs() < 1.0 && (right[0] - 120.0).abs() < 1.0,
+            "updated sources {left:?} and {right:?}"
+        );
+        assert_eq!(graph.latency_hns(), latency);
+        let dry = Saved { dry: true, ..duo };
+        *config.lock().unwrap() = Some(config::to_text(&dry).unwrap());
+        wait_for_update(&graph);
+        let measurement = read(&mut graph);
+        assert!(measurement.dry && !graph.effect_active());
+        assert!((measurement.telemetry.out_db - 20.0 * 0.125_f32.log10()).abs() < 0.1);
+        assert_eq!(graph.latency_hns(), latency);
+        assert_eq!(measurement.latency_ms, latency as f32 / 10_000.0);
+    }
+
+    fn wait_for_update(graph: &LiveAudio) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while graph.exchange.pending.load(Ordering::Acquire).is_null() {
             assert!(

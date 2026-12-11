@@ -33,14 +33,22 @@ $comPath = "SOFTWARE\Classes\CLSID\$clsid"
 $registrationPath = "SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$clsid"
 $endpointRoot = "SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\$Target"
 $effectPrefix = '{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}'
+$effectAssociation = "$effectPrefix,0"
+$legacyLfx = "$effectPrefix,1"
+$anyNode = '{00000000-0000-0000-0000-000000000000}'
+$scalarSfx = "$effectPrefix,5"
 $scalarMfx = "$effectPrefix,6"
 $scalarEfx = "$effectPrefix,7"
+$compositeSfx = "$effectPrefix,13"
 $compositeMfx = "$effectPrefix,14"
 $compositeEfx = "$effectPrefix,15"
 $mfxModes = '{d3993a3f-99c2-4402-b5ec-a92a0367664b},6'
 $efxModes = '{d3993a3f-99c2-4402-b5ec-a92a0367664b},7'
+$inboxWmSfx = '{C9453E73-8C5C-4463-9984-AF8BAB2F5447}'
 $inboxWmMfx = '{13AB3EBD-137E-4903-9D89-60BE8277FD17}'
 $disableSysFx = '{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5'
+$formFactor = '{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},0'
+$digitalAudioDisplayDevice = 9
 $endpointNameProperty = '{a45c254e-df1c-4efd-8020-67d146a850e0},2'
 $driverNameProperty = '{b3f8fa53-0004-438e-9003-51a46e139bfc},6'
 $defaultModes = @('{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}')
@@ -54,9 +62,10 @@ $programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::Progra
 $installFolder = Join-Path $programFiles 'auto-asmr\APO'
 $installedDll = Join-Path $installFolder "$Target.dll"
 
-function Stop-Action([int] $Code, [string] $Message) {
+function Stop-Action([int] $Code, [string] $Message, [string] $ConflictReason) {
     $failure = [InvalidOperationException]::new($Message)
     $failure.Data['ApoExitCode'] = $Code
+    if ($ConflictReason) { $failure.Data['ApoConflictReason'] = $ConflictReason }
     throw $failure
 }
 
@@ -120,6 +129,16 @@ namespace AutoAsmr {
         void Reset();
         void SetEventHandle(IntPtr handle);
         void GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object service);
+        void IsOffloadCapable(int category, out int capable);
+        void SetClientProperties(ref AudioClientProperties properties);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct AudioClientProperties {
+        public uint Size;
+        public int IsOffload;
+        public int Category;
+        public int Options;
     }
 
     [Guid("4460B3AE-4B44-4527-8676-7548A8ACD260"),
@@ -185,7 +204,8 @@ namespace AutoAsmr {
             }
         }
 
-        public static bool ProbeEffect(string id, Guid effectId, out string error) {
+        public static bool ProbeEffect(string id, Guid effectId, int category,
+                out int channels, out string error) {
             IDeviceEnumerator enumerator = null;
             IDevice device = null;
             object clientObject = null;
@@ -193,6 +213,7 @@ namespace AutoAsmr {
             IntPtr format = IntPtr.Zero;
             IntPtr effects = IntPtr.Zero;
             string stage = "GetDevice";
+            channels = 0;
             error = null;
             try {
                 enumerator = (IDeviceEnumerator)new DeviceEnumerator();
@@ -202,8 +223,17 @@ namespace AutoAsmr {
                 Guid clientId = typeof(IAudioClient2).GUID;
                 device.Activate(ref clientId, ClsctxAll, IntPtr.Zero, out clientObject);
                 IAudioClient2 client = (IAudioClient2)clientObject;
+                if (category != 0) {
+                    stage = "SetClientProperties";
+                    var properties = new AudioClientProperties {
+                        Size = (uint)Marshal.SizeOf(typeof(AudioClientProperties)),
+                        Category = category
+                    };
+                    client.SetClientProperties(ref properties);
+                }
                 stage = "GetMixFormat";
                 client.GetMixFormat(out format);
+                channels = (ushort)Marshal.ReadInt16(format, 2); // WAVEFORMATEX.nChannels
                 stage = "Initialize shared audio client";
                 // Initialize for effect discovery only. This stream is never started.
                 client.Initialize(0, 0, 2000000, 0, format, IntPtr.Zero);
@@ -265,16 +295,25 @@ function Get-Endpoint([string] $Id, [string] $Role) {
     $hardwareId = Get-RegistryValue "$path\Properties" '{a8b865dd-2e3d-4094-ad97-e593a70c75d6},8'
     $driverNode = Get-RegistryValue "$path\Properties" '{83da6326-97a6-4088-9453-a1923f573b29},3'
     $combinedDevice = Get-RegistryValue "$path\Properties" '{b3f8fa53-0004-438e-9003-51a46e139bfc},41'
+    # VB-CABLE recording endpoints can use the regular capture effect slot, even after renaming.
+    $vbCableCapture = $Target -eq 'Capture' -and $hardwareId -in @('VBAudioVACWDM', 'VBAudioVACAWDM')
     return [pscustomobject]@{
         Id = $Id
         Role = $Role
         Name = $name
         FxPath = "$path\FxProperties"
         Active = (Get-RegistryValue $path 'DeviceState') -eq 1
-        KnownVirtual = "$name $driver" -match '(VB-Audio|VB-CABLE|CABLE (Output|Input)|VoiceMeeter|Virtual Audio|Virtual Cable|Virtual Microphone|Loopback)'
+        LegacyCableCapture = $vbCableCapture -and $hardwareId -eq 'VBAudioVACAWDM' -and
+            $driverNode -like '*:1.0.3.5:VBAudioVACAWDM'
+        BlockedVirtual = -not $vbCableCapture -and
+            "$name $driver" -match '(VB-Audio|VB-CABLE|CABLE (Output|Input)|VoiceMeeter|Virtual Audio|Virtual Cable|Virtual Microphone|Loopback)'
         InboxA2dp = $Target -eq 'Render' -and $enumerator -eq 'BTHENUM' -and
             $driverInf -eq 'microsoft_bluetooth_a2dp_src.inf' -and $driverSection -eq 'BthA2dpSrc' -and
             $hardwareId -eq 'BTHENUM\{0000110b-0000-1000-8000-00805f9b34fb}' -and [bool] $driverNode
+        NvidiaDisplayAudio = $Target -eq 'Render' -and $enumerator -eq 'HDAUDIO' -and
+            $hardwareId -match '^HDAUDIO\\FUNC_01&VEN_10DE&DEV_[0-9A-F]{4}(?:&|$)' -and
+            (Get-RegistryValue "$path\Properties" $formFactor) -eq $digitalAudioDisplayDevice -and
+            [bool] $driverNode
         DriverNode = $driverNode
         Combined = [bool] $combinedDevice
     }
@@ -329,6 +368,38 @@ function Open-EffectSlot([string] $Path) {
     }
 }
 
+function Get-LegacyCaptureSlot($Endpoint, [switch] $Migrating) {
+    $fx = $registry.OpenSubKey($Endpoint.FxPath)
+    if ($null -eq $fx) { Stop-Action 6 'The capture endpoint has no FxProperties.' }
+    try {
+        $names = $fx.GetValueNames()
+        if ($fx.GetValue($disableSysFx, 0) -eq 1) {
+            Stop-Action 5 'Enable audio enhancements for this endpoint and retry.'
+        }
+        $permitted = @($effectAssociation, $disableSysFx)
+        if ($Migrating) {
+            $permitted += @($compositeMfx, $mfxModes)
+            $effects = $fx.GetValue($compositeMfx)
+            $modes = $fx.GetValue($mfxModes)
+            if ($effects -isnot [string[]] -or $effects.Count -ne 1 -or $effects[0] -ne $clsid -or
+                $modes -isnot [string[]] -or ($modes -join '|') -ne ($defaultModes -join '|') -or
+                (Get-RegistryValue $bindingPath 'HadComposite') -ne 0 -or
+                (Get-RegistryValue $bindingPath 'AddedModes') -ne 1) {
+                Stop-Action 4 'Cannot migrate a capture slot shared with another effect.'
+            }
+        }
+        if (@($names | Where-Object { $_ -notin $permitted }).Count -gt 0) {
+            Stop-Action 4 'The legacy capture endpoint already has an effect configuration.'
+        }
+        $hasAssociation = $names -contains $effectAssociation
+        if ($hasAssociation -and ($fx.GetValueKind($effectAssociation) -ne 'String' -or
+            $fx.GetValue($effectAssociation) -ne $anyNode)) {
+            Stop-Action 4 'The capture endpoint has a different effect association.'
+        }
+        return [pscustomobject]@{ AddAssociation = -not $hasAssociation }
+    } finally { $fx.Dispose() }
+}
+
 function Get-PlaybackSlot($Endpoint) {
     $key = $registry.OpenSubKey($Endpoint.FxPath)
     if ($null -eq $key) { Stop-Action 6 'The playback endpoint has no FxProperties.' }
@@ -338,28 +409,36 @@ function Get-PlaybackSlot($Endpoint) {
             Stop-Action 5 'Enable audio enhancements for this endpoint and retry.'
         }
         if ($names -contains "$effectPrefix,1" -or $names -contains "$effectPrefix,2") {
-            Stop-Action 4 'The endpoint uses legacy LFX or GFX effects (LegacyEffects).'
+            Stop-Action 4 'The endpoint uses legacy LFX or GFX effects (LegacyEffects).' 'LegacyEffects'
         }
-        if ($Endpoint.Combined) {
+        # These display endpoints expose the Windows Home Theater SFX/MFX chain.
+        # Use its existing MFX placement and leave the SFX and mode list intact.
+        $displayWmChain = $Endpoint.NvidiaDisplayAudio -and
+            $key.GetValue($scalarSfx) -eq $inboxWmSfx -and $key.GetValue($scalarMfx) -eq $inboxWmMfx
+        if ($Endpoint.Combined -or $displayWmChain) {
             $slot = Get-EffectSlot $Endpoint
-            if (-not $slot.MigratedScalar) {
-                Stop-Action 4 'The combined Bluetooth endpoint does not expose the supported inbox MFX.'
+            $displayMode = $displayWmChain -and $names -notcontains $compositeMfx -and
+                $names -notcontains $compositeSfx -and $key.GetValueKind($scalarSfx) -eq 'String' -and
+                $key.GetValueKind($scalarMfx) -eq 'String' -and $slot.Modes -is [string[]] -and
+                $slot.Modes.Count -eq 1 -and $slot.Modes[0] -eq $defaultModes[0]
+            if (-not $slot.MigratedScalar -and -not $displayMode) {
+                Stop-Action 4 'The endpoint does not expose the supported Windows mode effect chain.' 'UnsupportedWmMfx'
             }
             return [pscustomobject] @{
                 Name = 'ScalarMfx'
-                Original = $slot.MigratedScalar
+                Original = $inboxWmMfx
                 Modes = $slot.Modes
                 AddModes = $false
             }
         }
         if ($names -contains $scalarEfx -or $names -contains $compositeEfx) {
-            Stop-Action 4 'The endpoint already uses an endpoint effect (ExistingEfx).'
+            Stop-Action 4 'The endpoint already uses an endpoint effect (ExistingEfx).' 'ExistingEfx'
         }
         $hasModes = $names -contains $efxModes
         $modes = $key.GetValue($efxModes)
         $defaultMode = $defaultModes[0]
         if ($hasModes -and ($modes -isnot [string[]] -or $modes.Count -ne 1 -or $modes[0] -ne $defaultMode)) {
-            Stop-Action 4 'The endpoint uses an unsupported EFX processing mode (UnsupportedEfxModes).'
+            Stop-Action 4 'The endpoint uses an unsupported EFX processing mode (UnsupportedEfxModes).' 'UnsupportedEfxModes'
         }
         return [pscustomobject] @{
             Name = 'ScalarEfx'
@@ -480,7 +559,9 @@ function Register-Apo {
         $metadata.SetValue('Copyright', 'auto-asmr contributors', 'String')
         $metadata.SetValue('APOInterface0', '{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}', 'String')
         $numbers = @{
-            Flags = 15
+            # Match GetRegistrationProperties. The Windows render MFX child
+            # requires separate input and output buffers.
+            Flags = $(if ($Target -eq 'Render') { 14 } else { 15 })
             MajorVersion = 1
             MinorVersion = 0
             MinInputConnections = 1
@@ -501,16 +582,42 @@ function Get-Status($Endpoint) {
     $boundSlot = if ($bound) { Get-EffectSlot $bound }
     $path = Get-RegistryValue "$comPath\InprocServer32" ''
     $playbackSlot = Get-RegistryValue $bindingPath 'PlaybackSlot'
-    $effectBound = if ($playbackSlot -eq 'ScalarMfx') {
+    $captureSlot = Get-RegistryValue $bindingPath 'CaptureSlot'
+    $effectBound = if ($captureSlot -eq 'LegacyLfx') {
+        (Get-RegistryValue $bound.FxPath $legacyLfx) -eq $clsid -and
+            (Get-RegistryValue $bound.FxPath $effectAssociation) -eq $anyNode
+    } elseif ($playbackSlot -eq 'ScalarMfx') {
         (Get-RegistryValue $bound.FxPath $scalarMfx) -eq $clsid
     } elseif ($playbackSlot -eq 'ScalarEfx') {
         (Get-RegistryValue $bound.FxPath $scalarEfx) -eq $clsid
     } else { -not $boundSlot.Conflict -and $boundSlot.Effects -contains $clsid }
-    $conflictReason = if ($currentSlot.Conflict) { $currentSlot.ConflictReason }
-    elseif ($currentSlot.Effects -contains $clsid -or (Test-RegistryKey $comPath) -or
+    $conflictReason = if ($Target -eq 'Capture' -and $currentSlot.Conflict) { $currentSlot.ConflictReason }
+    elseif ($currentSlot.Effects -contains $clsid -or
+        ($Target -eq 'Render' -and $Endpoint -and ((Get-RegistryValue $Endpoint.FxPath $scalarMfx) -eq $clsid -or
+            (Get-RegistryValue $Endpoint.FxPath $scalarEfx) -eq $clsid)) -or (Test-RegistryKey $comPath) -or
         (Test-RegistryKey $registrationPath) -or (Test-Path -LiteralPath $installedDll)) { 'ExistingRegistration' }
+    elseif ($Endpoint.LegacyCableCapture -and $Endpoint.Active -and $currentSlot.Exists -and -not $currentSlot.Disabled) {
+        try { [void] (Get-LegacyCaptureSlot $Endpoint) }
+        catch {
+            if ($_.Exception.Data['ApoExitCode'] -eq 4) { 'LegacyEffects' }
+            elseif (-not $_.Exception.Data['ApoExitCode']) { throw }
+        }
+    }
+    elseif ($Target -eq 'Render' -and $Endpoint.Active -and -not $Endpoint.BlockedVirtual -and
+        $currentSlot.Exists -and -not $currentSlot.Disabled) {
+        try { [void] (Get-PlaybackSlot $Endpoint) }
+        catch {
+            $reason = $_.Exception.Data['ApoConflictReason']
+            if ($reason) { $reason }
+            elseif (-not $_.Exception.Data['ApoExitCode']) { throw }
+        }
+    }
     $registered = Test-RegistryKey $bindingPath
     $controller = if ($registered) { Get-ControllerStatus }
+    $renderNeedsUpdate = $Target -eq 'Render' -and $registered -and (
+        (Get-RegistryValue $registrationPath 'Flags') -ne 14 -or
+        ($playbackSlot -eq 'ScalarEfx' -and $bound.NvidiaDisplayAudio -and
+            (Get-RegistryValue $bound.FxPath $scalarMfx) -eq $inboxWmMfx))
     $enabled = $bound.Active -and -not $boundSlot.Disabled -and
         $effectBound -and
         $path -eq $installedDll -and (Test-Path -LiteralPath $installedDll -PathType Leaf) -and
@@ -520,7 +627,7 @@ function Get-Status($Endpoint) {
     elseif ($enabled) { 'Ready' }
     elseif ($registered) { 'Incomplete' }
     elseif (-not $Endpoint -or -not $Endpoint.Active) { 'NoEndpoint' }
-    elseif ($Endpoint.KnownVirtual -or -not $currentSlot.Exists) { 'UnsupportedEndpoint' }
+    elseif ($Endpoint.BlockedVirtual -or -not $currentSlot.Exists) { 'UnsupportedEndpoint' }
     elseif ($currentSlot.Disabled) { 'EnhancementsDisabled' }
     elseif ($conflictReason) { 'Conflict' }
     else { 'NotInstalled' }
@@ -533,6 +640,8 @@ function Get-Status($Endpoint) {
         BoundEndpointId = $(if ($boundId) { [string] $boundId } else { $null })
         BoundEndpointName = $(if ($bound.Name) { [string] $bound.Name } else { $null })
         Registered = $registered
+        CaptureSlotNeedsUpdate = $state -eq 'Ready' -and $bound.LegacyCableCapture -and -not $captureSlot
+        RenderSlotNeedsUpdate = $renderNeedsUpdate
         ControllerActive = $controller.Active
         ControllerWritable = $controller.Writable
         Enabled = [bool] $enabled
@@ -542,6 +651,10 @@ function Get-Status($Endpoint) {
         RuntimeEffect = $null
         RuntimeEndpointId = $null
         RuntimeError = $null
+        RuntimeChannels = $null
+        CommunicationsEffect = $null
+        CommunicationsChannels = $null
+        CommunicationsError = $null
         InstalledDllMatches = $null
     }
 }
@@ -557,6 +670,8 @@ function Remove-Binding([switch] $KeepBinary) {
         $originalModes = $binding.GetValue('OriginalMfxModes')
         $driverNode = $binding.GetValue('OriginalDriverNode')
         $playbackSlot = $binding.GetValue('PlaybackSlot')
+        $captureSlot = $binding.GetValue('CaptureSlot')
+        $addedAssociation = $binding.GetValue('AddedAssociation', 0) -eq 1
         $addedEfxModes = $binding.GetValue('AddedEfxModes', 0) -eq 1
     } finally { $binding.Dispose() }
 
@@ -570,10 +685,18 @@ function Remove-Binding([switch] $KeepBinary) {
     if ($fx) {
         try {
             $names = $fx.GetValueNames()
+            if ($captureSlot -eq 'LegacyLfx') {
+                if ($fx.GetValue($legacyLfx) -eq $clsid) { $fx.DeleteValue($legacyLfx, $false) }
+                $remainingProperties = @($fx.GetValueNames() | Where-Object { $_ -notin @($effectAssociation, $disableSysFx) })
+                if ($addedAssociation -and $remainingProperties.Count -eq 0 -and $fx.GetValue($effectAssociation) -eq $anyNode) {
+                    $fx.DeleteValue($effectAssociation, $false)
+                }
+            }
             if ($playbackSlot -eq 'ScalarMfx' -and $fx.GetValue($scalarMfx) -eq $clsid) {
                 $modes = $fx.GetValue($mfxModes)
                 if ($originalScalar -and $names -notcontains $compositeMfx -and
-                    $bound.InboxA2dp -and $bound.DriverNode -ceq $driverNode -and
+                    ($bound.InboxA2dp -or ($bound.NvidiaDisplayAudio -and $fx.GetValue($scalarSfx) -eq $inboxWmSfx)) -and
+                    $bound.DriverNode -ceq $driverNode -and
                     $modes -is [string[]] -and ($modes -join '|') -ceq ($originalModes -join '|')) {
                     $fx.SetValue($scalarMfx, $originalScalar, 'String')
                 } else {
@@ -616,7 +739,7 @@ function Remove-Binding([switch] $KeepBinary) {
                 }
             }
             $modes = $fx.GetValue($mfxModes)
-            if ($addedModes -and $modes -is [string[]] -and
+            if ($captureSlot -ne 'LegacyLfx' -and $addedModes -and $modes -is [string[]] -and
                 ($modes -join '|') -eq ($defaultModes -join '|') -and
                 -not $fx.GetValue($compositeMfx) -and -not $fx.GetValue($scalarMfx)) {
                 $fx.DeleteValue($mfxModes, $false)
@@ -657,7 +780,7 @@ function Get-SourceDll {
 }
 
 function Install-Binding($Endpoint, [switch] $Playback) {
-    if (-not $Endpoint -or -not $Endpoint.Active -or $Endpoint.KnownVirtual) {
+    if (-not $Endpoint -or -not $Endpoint.Active -or $Endpoint.BlockedVirtual) {
         Stop-Action 3 "No supported active $Target endpoint was selected."
     }
     if ((Test-RegistryKey $bindingPath) -or (Test-RegistryKey $comPath) -or
@@ -676,10 +799,13 @@ function Install-Binding($Endpoint, [switch] $Playback) {
     $slot = Get-EffectSlot $Endpoint
     if ($slot.Disabled) { Stop-Action 5 'Enable audio enhancements for this endpoint and retry.' }
     $native = if ($Playback) { Get-PlaybackSlot $Endpoint }
+    $legacyCapture = if ($Endpoint.LegacyCableCapture) { Get-LegacyCaptureSlot $Endpoint }
     if (-not $Playback -and $slot.Conflict) {
         Stop-Action 4 "The endpoint effects configuration conflicts with installation ($($slot.ConflictReason))."
     }
-    if ($slot.Effects -contains $clsid) {
+    if ($slot.Effects -contains $clsid -or ($Playback -and
+        ((Get-RegistryValue $Endpoint.FxPath $scalarMfx) -eq $clsid -or
+         (Get-RegistryValue $Endpoint.FxPath $scalarEfx) -eq $clsid))) {
         Stop-Action 4 'This endpoint already references the auto-asmr APO (ExistingRegistration).'
     }
     if (-not $slot.Exists) { Stop-Action 6 'This endpoint lacks an existing FxProperties key.' }
@@ -692,16 +818,22 @@ function Install-Binding($Endpoint, [switch] $Playback) {
         try {
             $ownsBinding = $true
             $binding.SetValue('EndpointId', $Endpoint.Id, 'String')
-            $binding.SetValue('AddedModes', [int] (-not $native -and -not $slot.HasModes), 'DWord')
+            $binding.SetValue('AddedModes', [int] (-not $native -and -not $legacyCapture -and -not $slot.HasModes), 'DWord')
             $binding.SetValue('HadComposite', [int] $slot.HasEffects, 'DWord')
-            if ($slot.MigratedScalar -and (-not $native -or $native.Name -eq 'ScalarMfx')) {
-                $binding.SetValue('OriginalMfxModes', [string[]] $slot.Modes, 'MultiString')
+            $original = if ($native) { $native.Original } else { $slot.MigratedScalar }
+            if ($original) {
+                $originalModes = if ($native) { $native.Modes } else { $slot.Modes }
+                $binding.SetValue('OriginalMfxModes', [string[]] $originalModes, 'MultiString')
                 $binding.SetValue('OriginalDriverNode', $Endpoint.DriverNode, 'String')
-                $binding.SetValue('OriginalScalarMfx', $slot.MigratedScalar, 'String')
+                $binding.SetValue('OriginalScalarMfx', $original, 'String')
             }
             if ($native) {
                 $binding.SetValue('PlaybackSlot', $native.Name, 'String')
                 $binding.SetValue('AddedEfxModes', [int] $native.AddModes, 'DWord')
+            }
+            if ($legacyCapture) {
+                $binding.SetValue('CaptureSlot', 'LegacyLfx', 'String')
+                $binding.SetValue('AddedAssociation', [int] $legacyCapture.AddAssociation, 'DWord')
             }
             $binding.Flush()
         } finally { $binding.Dispose() }
@@ -723,6 +855,11 @@ function Install-Binding($Endpoint, [switch] $Playback) {
                 $freshEndpoint.DriverNode -cne $Endpoint.DriverNode) {
                 Stop-Action 4 'The playback effect slot changed during installation.'
             }
+        } elseif ($legacyCapture) {
+            $freshLegacy = Get-LegacyCaptureSlot $freshEndpoint
+            if (-not $freshEndpoint.LegacyCableCapture -or $freshLegacy.AddAssociation -ne $legacyCapture.AddAssociation) {
+                Stop-Action 4 'The legacy capture effect slot changed during installation.'
+            }
         } elseif (-not $fresh.Exists -or $fresh.Disabled -or $fresh.Conflict -or
             ($slot.MigratedScalar -and $freshEndpoint.DriverNode -cne $Endpoint.DriverNode) -or
             $fresh.MigratedScalar -cne $slot.MigratedScalar -or $fresh.HasModes -ne $slot.HasModes -or
@@ -735,6 +872,9 @@ function Install-Binding($Endpoint, [switch] $Playback) {
         } elseif ($native.Name -eq 'ScalarEfx') {
             if ($native.AddModes) { $fx.SetValue($efxModes, $native.Modes, 'MultiString') }
             $fx.SetValue($scalarEfx, $clsid, 'String')
+        } elseif ($legacyCapture) {
+            if ($legacyCapture.AddAssociation) { $fx.SetValue($effectAssociation, $anyNode, 'String') }
+            $fx.SetValue($legacyLfx, $clsid, 'String')
         } elseif ($slot.MigratedScalar) {
             # Keep the inbox effect in front and make the new list available before removing the old slot.
             $fx.SetValue($compositeMfx, [string[]] @($slot.MigratedScalar, $clsid), 'MultiString')
@@ -753,13 +893,58 @@ function Install-Binding($Endpoint, [switch] $Playback) {
     } finally { $fx.Dispose() }
 }
 
-function Get-RuntimeEffect([string] $Id) {
+function Upgrade-LegacyCaptureBinding($Endpoint) {
+    $fx = Open-EffectSlot $Endpoint.FxPath
+    if ($null -eq $fx) { Stop-Action 6 'Unable to open the capture endpoint FxProperties.' }
+    $binding = $registry.OpenSubKey($bindingPath, $true)
+    $touched = $false
+    $restarted = $false
+    try {
+        $slot = Get-LegacyCaptureSlot $Endpoint -Migrating
+        $modes = $fx.GetValue($mfxModes)
+        $effects = $fx.GetValue($compositeMfx)
+        $touched = $true
+        $binding.SetValue('AddedAssociation', [int] $slot.AddAssociation, 'DWord')
+        $binding.SetValue('CaptureSlot', 'LegacyLfx', 'String')
+        $binding.Flush()
+        if ($slot.AddAssociation) { $fx.SetValue($effectAssociation, $anyNode, 'String') }
+        $fx.SetValue($legacyLfx, $clsid, 'String')
+        $fx.DeleteValue($compositeMfx, $true)
+        $fx.DeleteValue($mfxModes, $true)
+        $fx.Flush()
+        $restarted = $true
+        Restart-AudioService
+        Refresh-ControllerHeartbeat
+    } catch {
+        if ($touched) {
+            $fx.SetValue($compositeMfx, [string[]] $effects, 'MultiString')
+            $fx.SetValue($mfxModes, [string[]] $modes, 'MultiString')
+            if ($fx.GetValue($legacyLfx) -eq $clsid) { $fx.DeleteValue($legacyLfx, $false) }
+            if ($slot.AddAssociation -and $fx.GetValue($effectAssociation) -eq $anyNode) {
+                $fx.DeleteValue($effectAssociation, $false)
+            }
+            $fx.Flush()
+            $binding.DeleteValue('CaptureSlot', $false)
+            $binding.DeleteValue('AddedAssociation', $false)
+            $binding.Flush()
+            if ($restarted) { Restart-AudioService }
+        }
+        throw
+    } finally {
+        if ($binding) { $binding.Dispose() }
+        $fx.Dispose()
+    }
+}
+
+function Get-RuntimeEffect([string] $Id, [int] $Category = 0) {
     Initialize-AudioInterop
+    $channels = 0
     $errorText = $null
-    $reported = [AutoAsmr.ApoEndpoints]::ProbeEffect($Id, [guid] $clsid, [ref] $errorText)
+    $reported = [AutoAsmr.ApoEndpoints]::ProbeEffect($Id, [guid] $clsid, $Category, [ref] $channels, [ref] $errorText)
     return [pscustomobject] @{
         Effect = $(if ($errorText) { $null } else { $reported })
         Error = $(if ($errorText) { $errorText } else { $null })
+        Channels = $(if ($channels -gt 0) { $channels } else { $null })
     }
 }
 
@@ -801,16 +986,19 @@ function Stop-Playback {
 }
 
 function Start-Playback($Endpoint) {
-    if (-not $Endpoint -or -not $Endpoint.Active -or $Endpoint.KnownVirtual) {
+    if (-not $Endpoint -or -not $Endpoint.Active -or $Endpoint.BlockedVirtual) {
         Stop-Action 3 'No supported active playback endpoint was selected.'
     }
     $config = Get-Config
     $source = Get-SourceDll
     $boundId = Get-RegistryValue $bindingPath 'EndpointId'
     $installedSlot = Get-RegistryValue $bindingPath 'PlaybackSlot'
+    $legacyDisplaySlot = $installedSlot -eq 'ScalarEfx' -and $Endpoint.NvidiaDisplayAudio -and
+        (Get-RegistryValue $Endpoint.FxPath $scalarMfx) -eq $inboxWmMfx
     $sid = if ($ControllerSid) { [Security.Principal.SecurityIdentifier]::new($ControllerSid).Value }
     else { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
-    if ($installedSlot -and $boundId -eq $Endpoint.Id -and
+    if ($installedSlot -and -not $legacyDisplaySlot -and $boundId -eq $Endpoint.Id -and
+        (Get-RegistryValue $registrationPath 'Flags') -eq 14 -and
         $sid -eq (Get-RegistryValue $bindingPath 'ControllerSid') -and
         (Test-RegistryKey $livePath) -and
         (Test-Path -LiteralPath $installedDll -PathType Leaf) -and
@@ -855,10 +1043,11 @@ try {
         if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
             Stop-Action 2 'Run this action from elevated PowerShell.'
         }
-        $mutex = [Threading.Mutex]::new($false, "Global\auto-asmr-apo-$Target")
+        # Both targets may restart the same Windows Audio service.
+        $mutex = [Threading.Mutex]::new($false, 'Global\auto-asmr-apo')
         try { $locked = $mutex.WaitOne(0) }
         catch [Threading.AbandonedMutexException] { $locked = $true }
-        if (-not $locked) { Stop-Action 4 "Another operation is configuring the $Target APO." }
+        if (-not $locked) { Stop-Action 4 'Another operation is configuring Windows audio effects.' }
     }
 
     if ($Action -in @('Start', 'Stop') -and $Target -ne 'Render') {
@@ -876,7 +1065,13 @@ try {
     switch ($Action) {
         'Start' { Start-Playback $endpoint }
         'Stop' { Stop-Playback }
-        'Install' { Install-Binding $endpoint }
+        'Install' {
+            Install-Binding $endpoint
+            if ($endpoint.LegacyCableCapture) {
+                Restart-AudioService
+                Refresh-ControllerHeartbeat
+            }
+        }
         'Update' {
             $boundId = Get-RegistryValue $bindingPath 'EndpointId'
             if (-not $boundId) {
@@ -885,10 +1080,13 @@ try {
             if ($ExpectedEndpointId -and $ExpectedEndpointId -ne $boundId) {
                 Stop-Action 4 'The installed audio endpoint changed. Read status and retry.'
             }
+            $boundEndpoint = if ($Target -eq 'Capture') { Get-Endpoint $boundId 'Installed' }
+            $upgradeCaptureSlot = $boundEndpoint.LegacyCableCapture -and
+                -not (Get-RegistryValue $bindingPath 'CaptureSlot')
             if ($Target -eq 'Capture' -and (Test-Path -LiteralPath $DllPath -PathType Leaf) -and
                 (Get-FileHash -LiteralPath $DllPath).Hash -ne (Get-FileHash -LiteralPath $installedDll).Hash) {
-                $boundEndpoint = Get-Endpoint $boundId 'Installed'
                 [void] (Get-SourceDll)
+                if ($upgradeCaptureSlot) { [void] (Get-LegacyCaptureSlot $boundEndpoint -Migrating) }
                 Remove-Binding -KeepBinary
                 try { Complete-Removal }
                 catch {
@@ -898,11 +1096,16 @@ try {
                     Complete-Removal
                 }
                 Install-Binding $boundEndpoint
+                if ($boundEndpoint.LegacyCableCapture) {
+                    Restart-AudioService
+                    Refresh-ControllerHeartbeat
+                }
                 break
             }
             $config = Get-Config
             Set-Config $config
             Set-Live $config
+            if ($upgradeCaptureSlot) { Upgrade-LegacyCaptureBinding $boundEndpoint }
         }
         'Remove' { Remove-Binding }
     }
@@ -922,7 +1125,7 @@ try {
         }
     }
     if ($Action -in @('Probe', 'Start')) {
-        $probeId = if ($EndpointId) { $EndpointId } elseif ($status.BoundEndpointId) {
+        $probeId = if ($EndpointId) { $EndpointId } elseif ($Target -eq 'Render' -and $status.BoundEndpointId) {
             $status.BoundEndpointId
         } else { $status.EndpointId }
         if ($probeId) {
@@ -932,6 +1135,14 @@ try {
             $status.RuntimeEndpointId = $probeId
             $status.RuntimeError = $runtime.Error
             $status.RuntimeEffect = $runtime.Effect
+            $status.RuntimeChannels = $runtime.Channels
+            if ($Target -eq 'Capture') {
+                # Desktop recorders commonly use Other. Communications is a separate WASAPI category.
+                $communications = Get-RuntimeEffect $probeId 3
+                $status.CommunicationsEffect = $communications.Effect
+                $status.CommunicationsChannels = $communications.Channels
+                $status.CommunicationsError = $communications.Error
+            }
         } else {
             $status.RuntimeError = 'No active audio endpoint is available.'
         }

@@ -758,6 +758,15 @@ impl LiveMix {
         &self.mixer
     }
 
+    /// APO 后台替换双人处理器时，保留输入历史和两个声源的走位。
+    pub fn continue_motion_from(&mut self, previous: &Self) {
+        self.hist.copy_from_slice(&previous.hist);
+        self.pos = previous.pos;
+        for (engine, previous) in self.mixer.engines.iter_mut().zip(&previous.mixer.engines) {
+            engine.continue_motion_from(previous);
+        }
+    }
+
     /// 单声道输出时，在开始处理前对齐每个声源两耳的直达声。
     pub fn set_mono_output(&mut self) {
         self.mixer.set_mono_output();

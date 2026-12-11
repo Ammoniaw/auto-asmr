@@ -138,41 +138,48 @@ impl Drop for Heartbeat {
 }
 
 pub fn controller_is_running(capture: bool) -> bool {
-    read_config_value(key(capture), VALUE)
-        .as_deref()
-        .is_some_and(controller_matches)
+    active_controller(capture).is_some()
 }
 
-fn controller_matches(text: &str) -> bool {
-    let Some((identity, stamp)) = text.rsplit_once(':') else {
+pub fn capture_controller_owned() -> bool {
+    let Ok(identity) = current_controller() else {
         return false;
     };
-    let Ok(stamp) = stamp.parse::<u64>() else {
-        return false;
-    };
+    active_capture_controller() == Some(identity)
+}
+
+pub(super) fn active_capture_controller() -> Option<(u32, u64)> {
+    active_controller(true)
+}
+
+fn active_controller(capture: bool) -> Option<(u32, u64)> {
+    read_config_value(key(capture), VALUE)
+        .as_deref()
+        .and_then(active_identity)
+}
+
+fn active_identity(text: &str) -> Option<(u32, u64)> {
+    let (identity, stamp) = text.rsplit_once(':')?;
+    let stamp = stamp.parse::<u64>().ok()?;
     let now = unsafe { GetTickCount64() };
     if stamp > now || now - stamp > LEASE_MS {
-        return false;
+        return None;
     }
-    let Some((pid, creation)) = identity.split_once(':') else {
-        return false;
-    };
-    let (Ok(pid), Ok(creation)) = (pid.parse::<u32>(), creation.parse::<u64>()) else {
-        return false;
-    };
+    let (pid, creation) = identity.split_once(':')?;
+    let (pid, creation) = (pid.parse::<u32>().ok()?, creation.parse::<u64>().ok()?);
     if pid == 0 || creation == 0 {
-        return false;
+        return None;
     }
     let handle = unsafe { OpenProcess(QUERY_AND_SYNCHRONIZE, 0, pid) };
     if handle == 0 {
         // audiodg may be unable to open processes in the interactive user's session.
         // Only a recent heartbeat on the controller's ACL-protected key can keep it active.
-        return io::Error::last_os_error().raw_os_error() == Some(5);
+        return (io::Error::last_os_error().raw_os_error() == Some(5)).then_some((pid, creation));
     }
     let matches = creation_time(handle).is_ok_and(|actual| actual == creation)
         && unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT;
     unsafe { CloseHandle(handle) };
-    matches
+    matches.then_some((pid, creation))
 }
 
 #[cfg(test)]
@@ -183,6 +190,7 @@ mod tests {
     fn controller_requires_the_exact_live_process_identity() {
         let (pid, creation) = current_controller().unwrap();
         let now = unsafe { GetTickCount64() };
+        let controller_matches = |text: &str| active_identity(text) == Some((pid, creation));
         assert!(controller_matches(&format!("{pid}:{creation}:{now}")));
         assert!(!controller_matches(&format!(
             "{pid}:{}:{now}",

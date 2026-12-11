@@ -1,13 +1,18 @@
-//! 收听模式的实时配置。安装时授予桌面用户写入这一项的权限，音频线程之外读取。
+//! Windows APO 的实时配置和监视读数。安装时授予桌面用户写入配置的权限。
 
 use std::ffi::c_void;
 use std::io;
 use std::ptr::{null, null_mut};
 
-mod pose;
 mod controller;
-pub use controller::{controller_is_running, current_controller, set_controller_enabled};
-pub use pose::{read_render_pose, RenderPose, RenderPoseWriter};
+mod pose;
+pub use controller::{
+    capture_controller_owned, controller_is_running, current_controller, set_controller_enabled,
+};
+pub use pose::{
+    read_capture_telemetry, read_render_pose, CaptureTelemetry, CaptureTelemetryExchange,
+    CaptureTelemetryWriter, RenderPose, RenderPoseWriter,
+};
 
 const LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
 const SET_VALUE_64: u32 = 0x0002 | 0x0100;
