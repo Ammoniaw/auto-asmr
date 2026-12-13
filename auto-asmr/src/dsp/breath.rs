@@ -20,7 +20,7 @@
 //! 4. **气流**（吹气感、热气）。呼气时气流直接打在耳朵里的话筒上：低频平坦、往上掉，比气声高 20–34 dB，带阵阵起伏，
 //!    并且只在被吹的那只耳朵里（两耳之间不相关）。它不是声波，所以不经过 HRTF，直接加到近耳；离耳朵远了按射流的
 //!    速度衰减很快消失。谱形按音色取：吹得猛而短的几种集中在 60 Hz 以下（往上每倍频程 −12 dB），听着是闷闷的"咚"；
-//!    「热气」的宽得多（27 Hz 以上每倍频程 −6 dB，300 Hz 以上才陡降），150–500 Hz 那一段的"呼——"才是听得见的热气。
+//!    「热气」的宽得多（26 Hz 以上每倍频程 −6 dB，300 Hz 以上才陡降），150–500 Hz 那一段的"呼——"才是听得见的热气。
 //!    气流分 180 Hz 上下两段，上面那一段另有自己更急的阵阵起伏。吹在、哈在耳朵上的那些呼气基本只有气流：
 //!    实录里它们 1–4 kHz 持续的气声比吸气低 20–35 dB（见 [`PUFF_HISS_DB`]）。
 //! 5. **位置**。气声当作一个点声源，按 KU100 近场 HRIR 放在耳边（默认离耳 2 cm），带一点慢慢的晃动（模板是近耳处
@@ -193,22 +193,22 @@ const ENV_BLOW: [EnvShape; 2] = [EnvShape { up: 0.62, a: 20.0, p: 4.5, b: 21.0, 
 const ENV_HOT: [EnvShape; 2] = [EnvShape { up: 0.55, a: 15.8, p: 3.2, b: 18.7, q: 4.5, edge: [220.0, 260.0] }, EnvShape { up: 0.54, a: 17.2, p: 3.0, b: 17.6, q: 3.4, edge: [120.0, 120.0] }];
 
 static TIMBRES: [Timbre; 7] = [
-    // 枕边：一轮 7.5 s，吸气 2.0 s、停 1.3 s、呼气 2.3 s；气流 45 Hz 以下平坦、往上每倍频程 −12 dB
-    Timbre { spec: Spec::Measured([&tpl::PILLOW_IN, &tpl::PILLOW_EX]), balance_db: None, scale: 1.0, frac: [0.27, 0.31], gap1: 0.17, env: ENV_PILLOW, wind_db: -9.4, wind_fc: 44.5, wind_q: 0.74, wind_lp1: 700.0, wind_up: 0.25, aim: 1.0, wind_env: None, rough: [1.0, 1.0], pause: 0.0, click: (8.0, 2000.0, 8.0), dur_vary: 1.0, dur_db: [2.0, 10.0], puff: 0.0, glide: 1.0 },
-    // 喘息：连着呼吸时一轮约 2.9 s，吸气 0.75 s、停 0.28 s、呼气 1.1 s；气流比呼气的气声高 34 dB，转折频率 64 Hz
-    Timbre { spec: Spec::Measured([&tpl::PANT_IN, &tpl::PANT_EX]), balance_db: None, scale: 1.0, frac: [0.265, 0.40], gap1: 0.09, env: ENV_PANT, wind_db: -4.4, wind_fc: 63.9, wind_q: 0.88, wind_lp1: 312.0, wind_up: 0.25, aim: 1.0, wind_env: None, rough: [0.65, 0.9], pause: 0.22, click: (14.0, 3800.0, 2.0), dur_vary: 1.0, dur_db: [2.0, 10.0], puff: 0.0, glide: 1.0 },
-    // 吹气：连着呼吸时一轮约 3.3 s，吸气 0.8 s、停 0.7 s、一口约 0.7 s 的气；气流比气声高 32 dB，转折频率 67 Hz，往上更陡
-    Timbre { spec: Spec::Measured([&tpl::BLOW_IN, &tpl::BLOW_EX]), balance_db: None, scale: 1.0, frac: [0.24, 0.21], gap1: 0.22, env: ENV_BLOW, wind_db: 3.0, wind_fc: 67.3, wind_q: 0.91, wind_lp1: 145.0, wind_up: 0.3, aim: 1.0, wind_env: None, rough: [0.62, 1.0], pause: 0.28, click: (14.0, 3300.0, 2.0), dur_vary: 1.0, dur_db: [2.0, 10.0], puff: 0.0, glide: 1.0 },
+    // 枕边：每轮约 7.5 s，呼气比吸气长，风压集中在低频
+    Timbre { spec: Spec::Measured([&tpl::PILLOW_IN, &tpl::PILLOW_EX]), balance_db: None, scale: 1.0, frac: [0.27, 0.34], gap1: 0.17, env: ENV_PILLOW, wind_db: -9.4, wind_fc: 33.5, wind_q: 0.74, wind_lp1: 215.0, wind_up: 0.25, aim: 1.0, wind_env: None, rough: [1.0, 1.0], pause: 0.0, click: (8.0, 2000.0, 8.0), dur_vary: 1.40, dur_db: [2.0, 8.0], puff: 0.0, glide: 1.0 },
+    // 喘息：连着呼吸时一轮约 3 s，吸气短、呼气长，风压的基准转折频率 53 Hz
+    Timbre { spec: Spec::Measured([&tpl::PANT_IN, &tpl::PANT_EX]), balance_db: None, scale: 1.0, frac: [0.29, 0.475], gap1: 0.09, env: ENV_PANT, wind_db: -4.4, wind_fc: 53.0, wind_q: 0.88, wind_lp1: 250.0, wind_up: 0.33, aim: 1.0, wind_env: None, rough: [1.06, 0.9], pause: 0.22, click: (14.0, 3800.0, 2.0), dur_vary: 2.0, dur_db: [2.0, 5.0], puff: 0.0, glide: 1.0 },
+    // 吹气：连着呼吸时一轮约 3.3 s，送气时长分散，风压比喘息滚降更陡
+    Timbre { spec: Spec::Measured([&tpl::BLOW_IN, &tpl::BLOW_EX]), balance_db: None, scale: 1.0, frac: [0.285, 0.29], gap1: 0.22, env: ENV_BLOW, wind_db: 3.0, wind_fc: 53.0, wind_q: 0.91, wind_lp1: 110.0, wind_up: 0.50, aim: 1.0, wind_env: None, rough: [1.08, 1.0], pause: 0.28, click: (14.0, 3300.0, 2.0), dur_vary: 2.35, dur_db: [2.0, 4.0], puff: 0.0, glide: 1.0 },
     Timbre { spec: Spec::Cascade(NOSE), balance_db: Some(1.0), scale: 1.0, frac: [0.27, 0.31], gap1: 0.17, env: ENV_PILLOW, wind_db: -8.8, wind_fc: 36.0, wind_q: 0.74, wind_lp1: 4000.0, wind_up: 0.2, aim: 1.0, wind_env: None, rough: [0.7, 0.7], pause: 0.0, click: (5.0, 3000.0, 2.0), dur_vary: 1.0, dur_db: [2.0, 10.0], puff: 0.0, glide: 1.0 },
     // 低沉：「枕边」的频谱整体降到男声的共振位置
-    Timbre { spec: Spec::Measured([&tpl::PILLOW_IN, &tpl::PILLOW_EX]), balance_db: None, scale: 0.86, frac: [0.27, 0.31], gap1: 0.17, env: ENV_PILLOW, wind_db: -9.4, wind_fc: 44.5, wind_q: 0.74, wind_lp1: 700.0, wind_up: 0.25, aim: 1.0, wind_env: None, rough: [1.0, 1.0], pause: 0.0, click: (8.0, 2000.0, 8.0), dur_vary: 1.0, dur_db: [2.0, 10.0], puff: 0.0, glide: 1.0 },
+    Timbre { spec: Spec::Measured([&tpl::PILLOW_IN, &tpl::PILLOW_EX]), balance_db: None, scale: 0.86, frac: [0.27, 0.34], gap1: 0.17, env: ENV_PILLOW, wind_db: -9.4, wind_fc: 33.5, wind_q: 0.74, wind_lp1: 215.0, wind_up: 0.25, aim: 1.0, wind_env: None, rough: [1.0, 1.0], pause: 0.0, click: (8.0, 2000.0, 8.0), dur_vary: 1.40, dur_db: [2.0, 8.0], puff: 0.0, glide: 1.0 },
     // 轻柔：一轮约 6.5 s，吸气 1.5 s、停 0.4 s、呼气 2.8 s，每一口的长短差得很多；气流很轻（呼气时近耳 15–150 Hz
     // 只比 250 Hz–4 kHz 高 3 dB，别的几种是 25–34 dB），谱也平得多：73 Hz 以下平坦，往上每倍频程 −6 dB，400 Hz 以上才陡降
     Timbre { spec: Spec::Measured([&tpl::SOFT_IN, &tpl::SOFT_EX]), balance_db: None, scale: 1.0, frac: [0.225, 0.45], gap1: 0.10, env: ENV_SOFT, wind_db: -17.0, wind_fc: 399.0, wind_q: 0.98, wind_lp1: 73.0, wind_up: 0.3, aim: 1.0, wind_env: None, rough: [0.65, 0.7], pause: 0.0, click: (8.0, 4200.0, 0.0), dur_vary: 2.5, dur_db: [6.0, 6.0], puff: 0.0, glide: 1.0 },
-    // 热气：对着耳朵"哈——"。一轮约 3 s，吸气 1.0 s、停 0.3 s、呼气 1.2 s；气流又强又宽：27 Hz 以上每倍频程 −6 dB，
+    // 热气：对着耳朵"哈——"。一轮约 3 s，吸气 1.0 s、停 0.3 s、呼气 1.2 s；气流又强又宽：26 Hz 以上每倍频程 −6 dB，
     // 300 Hz 以上才陡降（拟合误差 0.35 dB）——相对它自己的低频，150–500 Hz 比别的几种多 10 dB 上下，听得见的是这一段的
     // "呼——"，不只是闷闷的低频。气流的起落是一座山：峰值前后各约 0.45 秒落 20 dB
-    Timbre { spec: Spec::Measured([&tpl::HOT_IN, &tpl::HOT_EX]), balance_db: None, scale: 1.0, frac: [0.33, 0.50], gap1: 0.13, env: ENV_HOT, wind_db: -2.2, wind_fc: 307.0, wind_q: 0.92, wind_lp1: 27.0, wind_up: 0.5, aim: 1.0, wind_env: Some(EnvShape { up: 0.55, a: 30.0, p: 1.7, b: 21.0, q: 2.3, edge: [0.0, 0.0] }), rough: [1.0, 1.0], pause: 0.15, click: (12.0, 3500.0, 3.0), dur_vary: 2.5, dur_db: [4.0, 3.0], puff: 0.5, glide: 2.5 },
+    Timbre { spec: Spec::Measured([&tpl::HOT_IN, &tpl::HOT_EX]), balance_db: None, scale: 1.0, frac: [0.33, 0.50], gap1: 0.13, env: ENV_HOT, wind_db: -2.2, wind_fc: 244.0, wind_q: 0.92, wind_lp1: 26.0, wind_up: 0.5, aim: 1.0, wind_env: Some(EnvShape { up: 0.55, a: 30.0, p: 1.7, b: 21.0, q: 2.3, edge: [0.0, 0.0] }), rough: [1.0, 1.0], pause: 0.15, click: (12.0, 3500.0, 3.0), dur_vary: 2.7, dur_db: [4.0, 3.0], puff: 0.5, glide: 2.5 },
 ];
 
 fn timbre(t: BlowTimbre) -> &'static Timbre {
@@ -504,8 +504,10 @@ pub struct BreathSetup {
     p_unit: f32,
     /// 同样口径下吸气的气声（吸气声按 50 算）在近耳 250 Hz–4 kHz 的平均功率——气流按它定。
     p_mid: f32,
-    /// 平均的一口呼气的包络功率（相对峰值）。
+    /// 一口气流的参考包络功率（相对峰值），在配置阶段积分。
     m_ex: f32,
+    /// 呼气时长独立于整轮节奏的对数标准差（不规则为 100 时）。
+    exhale_jitter: f32,
     /// 离远了整体轻一点（线性）。
     trim: f32,
     /// 口水声；「口水声」为 0 时 None。
@@ -671,6 +673,15 @@ impl BreathSetup {
         let pw = [tb.frac[0] * pk[0] * bal * bal * m[0], tb.frac[1] * pk[1] * m[1] * hiss_mix];
         let p_unit = (pw[0] * pw[0] / tb.frac[0] + pw[1] * pw[1] / tb.frac[1]) / (pw[0] + pw[1]).max(1e-30) * per_bin;
         let p_mid = p_mid * bal * bal * m[0] * per_bin;
+        // 逐口时长变化和吸气后退会降低门限内的气声响度。按三个种子、各十分钟的
+        // 无风压渲染补偿气声，风压、口水声和底噪的标定保持不变。
+        let random = (p.blow_random / 100.0).clamp(0.0, 1.0);
+        let offset = match p.blow_timbre {
+            BlowTimbre::Pillow | BlowTimbre::Deep => 3.0,
+            BlowTimbre::Nose | BlowTimbre::Soft => 1.5,
+            _ => 2.5,
+        };
+        let hiss = db_to_lin(offset * (2.0 * random).min(1.0));
         let x = p.blow_inhale.clamp(0.0, 100.0);
         let inhale = if x < 50.0 { (x / 50.0).powi(2) } else { db_to_lin(0.2 * (x - 50.0)) };
         let cm = (r0 - HEAD_A) * 100.0;
@@ -682,9 +693,9 @@ impl BreathSetup {
             level_db: -40.0 + 0.4 * p.blow_level.min(100.0),
             timbre: tb,
             rate: p.blow_rate.clamp(2.0, 60.0),
-            random: (p.blow_random / 100.0).clamp(0.0, 1.0),
+            random,
             air_db: (p.blow_air > 0.0).then(|| air_ratio_db(p.blow_air) + tb.wind_db),
-            kind_gain: [bal * inhale, 1.0],
+            kind_gain: [bal * inhale * hiss, hiss],
             spec,
             n_tpl,
             share,
@@ -697,7 +708,13 @@ impl BreathSetup {
             src_rms: bal * (p_src * per_bin).sqrt(),
             room: if p.blow_room > 0.0 { (p_unit * 10f32.powf(room_db / 10.0) / (2.0 * (p_room * 2.0 / FS).max(1e-30))).sqrt() } else { 0.0 },
             p_mid: p_mid.max(1e-30),
-            m_ex: m[1],
+            exhale_jitter: match p.blow_timbre {
+                BlowTimbre::Blow => 1.08,
+                BlowTimbre::Pant => 0.65,
+                BlowTimbre::Pillow | BlowTimbre::Deep => 0.38,
+                _ => 0.16 * tb.dur_vary,
+            },
+            m_ex: tb.wind_env.map_or(m[1], |w| w.mean_power()),
             // 位置本身带来的响度变化已经归一掉（音量说的就是这个位置上的响度）；离远了只再轻一点点
             trim: db_to_lin(-7.0 * (cm / 2.0).max(1.0).log10()),
         })
@@ -737,6 +754,42 @@ pub fn describe(p: &Params, english: bool) -> String {
 
 // ---------------------------------------------------------------- 运行时
 
+/// 呼出的气不一定整口都正对耳朵。独立记录风压的起点、收束程度和中途偏开的轨迹。
+/// 这里只改变局部风压，口鼻发出的声音仍走连续的双耳传播路径。
+#[derive(Clone, Copy, Default)]
+struct Jet {
+    delay: f32,
+    focus: f32,
+    miss_at: f32,
+    miss_width: f32,
+    miss_db: f32,
+}
+
+impl Jet {
+    fn plan(rng: &mut Rng, irregularity: f32, duration: f32) -> Self {
+        let x = (2.0 * irregularity).min(1.5);
+        Self {
+            delay: (rng.uniform(0.012, 0.065) * FS / duration).min(0.14) * x,
+            focus: x * rng.uniform(-0.30, 0.42),
+            miss_at: rng.uniform(0.27, 0.73),
+            miss_width: rng.uniform(0.11, 0.29),
+            miss_db: if rng.unit() < 0.43 { x * rng.uniform(6.0, 23.0) } else { 0.0 },
+        }
+    }
+
+    /// 返回相对于标定功率的倍数。时间偏移在两端渐退，避免呼气收尾突然切断。
+    fn power(self, u: f32, envelope: EnvShape, mean: f32, exponent: f32) -> f32 {
+        let t = u.clamp(0.0, 1.0);
+        let shifted = u - 4.0 * t * (1.0 - t) * self.delay;
+        let mut db = envelope.db(shifted).max(-80.0) * (1.0 + self.focus);
+        if self.miss_db > 0.0 {
+            let d = ((u - self.miss_at) / self.miss_width).abs().min(1.0);
+            db -= self.miss_db * (1.0 - d * d).powi(2);
+        }
+        (10f32.powf(db * 0.1) / mean).powf(exponent)
+    }
+}
+
 /// 排好的一口气。
 #[derive(Clone, Copy)]
 struct Ev {
@@ -764,6 +817,7 @@ struct Ev {
     aim_db: f32,
     wind_fc: f32,
     wind_norm: f32,
+    jet: Jet,
 }
 
 /// 一路气声（吸气一路、呼气一路：一口气的尾巴和下一口的开头可以叠在一起）。
@@ -975,6 +1029,7 @@ pub struct Breath {
     rng: Rng,
     rng_m: Rng,
     rng_p: Rng,
+    rng_jet: Rng,
     voices: [Voice; 2],
     /// 下一轮吸气 u = 0 的时刻（样本）。
     next_cycle: f64,
@@ -987,6 +1042,9 @@ pub struct Breath {
     mv_acc: f32,
     mv_thr: f32,
     wander: [f32; 3],
+    // 头部的惯性让随机游走和呼吸带来的前后移动连续。
+    pose: [f32; 3],
+    lean: f32,
     mod_a: [f32; 4],
     gust_a: [f32; 2],
     wander_a: [f32; 3],
@@ -1067,6 +1125,7 @@ impl Breath {
             rng,
             rng_m: Rng::new(seed ^ 0x0042_5245_4154_484D),
             rng_p,
+            rng_jet: Rng::new(seed ^ 0x4252_4541_5448_4A54),
             voices: [Voice::new(0, &s, seed), Voice::new(1, &s, seed)],
             next_cycle,
             ar_depth: 0.0,
@@ -1076,6 +1135,8 @@ impl Breath {
             mv_acc,
             mv_thr: 1.0,
             wander: [0.0; 3],
+            pose: [0.0; 3],
+            lean: 0.0,
             mod_a: MOD_TAU.map(ou_coef),
             gust_a: GUST_TAU.map(ou_coef),
             wander_a: WANDER_TAU.map(ou_coef),
@@ -1192,15 +1253,16 @@ impl Breath {
                 *v = VAR_RHO * *v + (1.0 - VAR_RHO * VAR_RHO).sqrt() * self.rng.normal();
             }
         }
-        // 各个对数正态的随机量都按平均值是 1 来取（exp(σn − σ²/2)）：「不规则」怎么调，平均频率不变
+        // 时长的对数正态随机量按平均值 1 来取，减少「不规则」对平均频率的影响
         let dv = tb.dur_vary;
         let lim = dv.max(1.0).sqrt();
         let c = (0.26 * dv * x * self.ar_scale - 0.5 * (0.26 * dv * x).powi(2)).exp().clamp(0.6 / lim, 1.7 * lim);
-        let jit = [0.20 * dv * x, 0.16 * dv * x];
+        // 两口之间的节奏仍有关联，单口的吸气、送气长短各有变化。吹气的风压时长尤其分散。
+        let jit = [0.25 * dv * x, s.exhale_jitter * x];
         let mut dur = [0f32; 2];
         for k in 0..2 {
-            let d = tb.frac[k] * period * c * (jit[k] * self.rng.normal()).exp() * if sigh { [1.45, 1.35][k] } else { 1.0 };
-            dur[k] = d.clamp(DUR_LIM[k].0, DUR_LIM[k].1) / DUR_TRIM[k];
+            let d = tb.frac[k] * period * c * (jit[k] * self.rng.normal() - 0.5 * jit[k].powi(2)).exp() * if sigh { [1.45, 1.35][k] } else { 1.0 };
+            dur[k] = d.clamp(DUR_LIM[k].0 / lim, DUR_LIM[k].1) / DUR_TRIM[k];
         }
         let gap1 = (tb.gap1 * period * c * (0.6 * x * self.rng.normal() - 0.18 * x * x).exp()).max(0.12);
         let rest = (period * c - dur[0] - dur[1] - tb.gap1 * period * c).max(0.15);
@@ -1290,7 +1352,9 @@ impl Breath {
                 drift_db: (DRIFT_DB * tb.glide.sqrt() * x2 * self.rng.normal()).clamp(-9.0, 9.0),
                 aim_db,
                 wind_fc,
-                wind_norm: if k == 1 && s.air_db.is_some() { wind_power(wind_fc, tb.wind_q, tb.wind_lp1).sqrt() } else { 1.0 },
+                // 即使当前关闭，用户也可能在这一口的中途打开气流。
+                wind_norm: if k == 1 { wind_power(wind_fc, tb.wind_q, tb.wind_lp1).sqrt() } else { 1.0 },
+                jet: if k == 1 { Jet::plan(&mut self.rng_jet, x, d) } else { Jet::default() },
             };
             self.voices[k].pend = Some(ev);
         }
@@ -1433,7 +1497,12 @@ impl Breath {
         // 位置：贴着一只耳朵，带一点慢慢的晃动；换耳时从脸前（或脑后）绕过去，中间离远一点
         for (k, w) in self.wander.iter_mut().enumerate() {
             ou_step(w, self.wander_a[k], self.rng_p.normal());
+            self.pose[k] += (1.0 - ou_coef(0.075)) * (*w - self.pose[k]);
         }
+        // 吸气略退、送气靠近，约 160 ms 跟上呼吸。完全规律模式下保持原位置。
+        let effort = |v: &Voice| db_to_lin(0.5 * v.e_db.min(0.0));
+        let target = 0.36 * effort(&self.voices[0]) - 0.16 * effort(&self.voices[1]);
+        self.lean += (1.0 - ou_coef(0.16)) * (target - self.lean);
         let ear_az = |side: f32| if side > 0.0 { EAR_AZ } else { 360.0 - EAR_AZ };
         let (mut az, mut r) = (ear_az(self.side), s.r0);
         if let Some(m) = self.mv {
@@ -1454,9 +1523,13 @@ impl Breath {
                 r = s.r0 + (PASS_R - s.r0).max(0.0) * (PI * t).sin();
             }
         }
-        az = (az + 10.0 * x * self.wander[0]).rem_euclid(360.0);
-        let el = (12.0 * x * self.wander[1]).clamp(-30.0, 30.0);
-        let r = (HEAD_A + (r - HEAD_A) * (0.36 * x * self.wander[2]).exp()).max(R_MIN);
+        az = (az + 10.0 * x * self.pose[0]).rem_euclid(360.0);
+        let el = (12.0 * x * self.pose[1]).clamp(-30.0, 30.0);
+        // 换耳必须等一口气结束。短暂探到非偏好侧时略退开，避免一口重呼吸盖过常驻侧。
+        // 居中、固定单侧、经过脸前或脑后时不增加距离。
+        let away = if s.moves > 0.0 { (-s.side * az.to_radians().sin()).max(0.0) } else { 0.0 };
+        let gap = (r - HEAD_A) * (x * (0.36 * self.pose[2] + self.lean)).exp();
+        let r = (HEAD_A + gap + (s.r0 - HEAD_A).min(0.03) * 0.55 * away).max(R_MIN);
         // 气流：只有呼气有；吹到哪只耳朵、有多强看嘴离那只耳朵多远
         let ex = &self.voices[1];
         let mut wind_pow = 0f32;
@@ -1465,16 +1538,13 @@ impl Breath {
             if ex.e_db > ENV_FLOOR {
                 // 相对"平均的一口呼气"的气声功率（包络的平均已经算在 p_mid 里）。只跟着这一口气里包络的起落走，
                 // 不跟这一口的气声整体有多响：实录里最响的那些口，低频相对气声反而低 5 dB 上下（气流大小另有"吹得准不准"管）
-                let shape = match s.timbre.wind_env {
-                    // 气流自己的"山"：功率的 dB 直线起、直线落；除以它在 u = 0…1 上的平均，「气流」说的仍是平均比平均
-                    Some(w) => {
-                        let u = ((end - ev.t0) / ev.dur as f64) as f32;
-                        10f32.powf(w.db(u).max(-80.0) / 10.0) / w.mean_power()
-                    }
-                    None => (10f32.powf((ex.e_db - ev.gain_db) / 10.0) / s.m_ex).powf(WIND_EXP),
-                };
+                let u = ((end - ev.t0) / ev.dur as f64) as f32;
+                let (env, exp) = s.timbre.wind_env.map_or((ev.env, WIND_EXP), |w| (w, 1.0));
+                let shape = ev.jet.power(u, env, s.m_ex, exp);
                 wind_pow = s.p_mid * 10f32.powf((air + ev.aim_db) / 10.0) * shape;
-                (fc, norm) = (ev.wind_fc, ev.wind_norm);
+                // 一口之内强风带宽略宽，气息消退时先收高频。小范围变化用带宽比近似修正功率。
+                let width = 0.82 + 0.22 * shape.sqrt().min(1.2);
+                (fc, norm) = (ev.wind_fc * width, ev.wind_norm * width.sqrt());
             }
         }
         let (sx, cy) = az.to_radians().sin_cos();
@@ -1512,7 +1582,7 @@ impl Breath {
             w.a1 = rms / norm * (g - var).exp();
             if w.a1 < 1e-9 {
                 w.a1 = 0.0;
-            } else if w.a0 == 0.0 {
+            } else {
                 w.lp.retune(&Biquad::lowpass(fc, s.timbre.wind_q));
                 w.lp1.retune(&Biquad::lowpass1(s.timbre.wind_lp1));
             }
@@ -1757,6 +1827,31 @@ pub mod tests {
         let (l, r, _) = render(&p, 300.0, 4096);
         let d = band_db(&r, 250.0, 4000.0) - band_db(&l, 250.0, 4000.0);
         assert!(d > 2.0, "偏向右边时右耳只比左耳高 {d:.1} dB");
+    }
+
+    #[test]
+    fn jet_can_pass_the_ear_mid_exhale_and_preserves_regular_mode() {
+        let env = ENV_BLOW[1];
+        let mean = env.mean_power();
+        let mut rng = Rng::new(351);
+        let steady = Jet::plan(&mut rng, 0.0, FS);
+        for u in [0.0, 0.2, 0.5, 0.8, 1.0] {
+            let reference = (10f32.powf(env.db(u) / 10.0) / mean).powf(WIND_EXP);
+            assert!((steady.power(u, env, mean, WIND_EXP) - reference).abs() < 1e-5);
+        }
+        let mut dips = 0;
+        for _ in 0..80 {
+            let jet = Jet::plan(&mut rng, 0.5, FS);
+            let straight = Jet { miss_db: 0.0, ..jet };
+            let ratio = |u| jet.power(u, env, mean, WIND_EXP) / straight.power(u, env, mean, WIND_EXP);
+            if ratio(jet.miss_at) < 0.5 {
+                dips += 1;
+                for side in [-1.0, 1.0] {
+                    assert!((ratio(jet.miss_at + side * jet.miss_width) - 1.0).abs() < 1e-4);
+                }
+            }
+        }
+        assert!((15..55).contains(&dips));
     }
 
     /// 气流只在呼气时、只在被吹的那只耳朵里，是 150 Hz 以下的低频；「气流」为 0 时没有，离远了很快消失。
@@ -2023,7 +2118,7 @@ pub mod tests {
         let (at_old, at_new) = (line_db(&out, 100.0 * FS / N_FFT as f32), line_db(&out, 141.4 * FS / N_FFT as f32));
         assert!(at_new - at_old > 30.0, "平移之后 6.6 kHz 只比 4.7 kHz 高 {:.1} dB", at_new - at_old);
         // 时刻到平移量：一口气的开头是 2^(−滑动量/2)，结尾是 2^(+滑动量/2)
-        let ev = Ev { t0: 1000.0, dur: 48_000.0, start: 0.0, u_end: 1.0, env: ENV_PILLOW[0], gain_db: 0.0, variant: 0, eq: [0.0; N_EQ], tilt_db: 0.0, lo_db: 0.0, hiss_db: 0.0, glide: 0.2, drift_db: 0.0, aim_db: 0.0, wind_fc: 50.0, wind_norm: 1.0 };
+        let ev = Ev { t0: 1000.0, dur: 48_000.0, start: 0.0, u_end: 1.0, env: ENV_PILLOW[0], gain_db: 0.0, variant: 0, eq: [0.0; N_EQ], tilt_db: 0.0, lo_db: 0.0, hiss_db: 0.0, glide: 0.2, drift_db: 0.0, aim_db: 0.0, wind_fc: 50.0, wind_norm: 1.0, jet: Jet::default() };
         v.ev = Some(ev);
         assert!((v.warp(1000.0) - 2f32.powf(-0.1)).abs() < 1e-4 && (v.warp(49_000.0) - 2f32.powf(0.1)).abs() < 1e-4 && (v.warp(25_000.0) - 1.0).abs() < 1e-4);
     }

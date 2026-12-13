@@ -13,13 +13,13 @@
 //!    能量相同、正负号随机的稀疏脉冲（"天鹅绒噪声"，每秒两千个以上听起来就是平滑的沙沙声）。
 //!    McDermott & Simoncelli（2011）：雨这类纹理靠"稀疏"（零星而集中的能量）和各频带同步起伏才像，
 //!    只把频谱做对的噪声认不出是雨——所以这里是一滴一滴叠出来的，不是滤波白噪声。
-//!    雨量还会以十几秒的节奏轻轻起伏（±25%），不是一成不变的。
+//!    同一粒径的撞击时长有离散度；近、中、远三层各有自己的阵风和软硬表面比例。
 //! 2. **流动**（参考一段 8D 环绕雨声，见 doc/effects.md）：雨点落在哪个方向不是一直均匀的，有一个"重心"
 //!    绕着头慢慢转（平均 26 秒一圈，快慢随机变化），那边落得密一些。流动 50 时 1–4 kHz 左右差的起伏
 //!    （标准差约 1.5 dB）和参考一样；0 = 不动。
 //! 3. **落地声**：身边 0.5–3 m 的地上（泥地、草、积水）一个个听得出的雨点，低沉的"噗"——150–600 Hz 的一团
 //!    闷响，几十毫秒，开头带一点点溅水的"沙"；也按 KU100 HRIR 摆在四周地面上的各个方向。频谱和长短按参考
-//!    视频里的落地声做，滑块 60 时和参考一样明显，默认 30（低 6 dB）。雨越大落得越多。
+//!    视频里的落地声做，另有一层近处成簇的碎水声。默认 30，雨越大落得越多。
 //! 4. **屋檐滴水**：1–3 处固定的位置，各有各的节奏（带一点随机和慢慢的漂移），"嗒"——一下撞击加一小团
 //!    溅开的水，各处溅水的中心频率不同。多响跟着落地声。
 //! 5. **隔窗**：外面的雨声（连同落地声）按墙和玻璃的隔声（越高的频率挡得越多）低通，再漏一点进来；
@@ -32,6 +32,8 @@
 //!
 //! 没有气泡声（水洼里的"叮"、滴水的"咕嘟"）和窗玻璃上的"叮咚"：第一版有，试听觉得敲玻璃一样吵、水泡声
 //! 恶心（2026-11-20），都去掉了。
+
+mod texture;
 
 use super::dynamics::KWeight;
 use super::filters::{Biquad, Fir, BUTTER_Q};
@@ -58,8 +60,8 @@ const EL_WINDOW: usize = 3;
 const EL_LOW: usize = 1;
 
 /// 撞击脉冲宽度（= 接触时间 D/v）的 4 档，毫秒：0.4 mm 的小雨滴约 0.26 ms，6 mm 的大雨滴约 0.64 ms。
-const TAUS_MS: [f32; 4] = [0.26, 0.33, 0.43, 0.56];
-/// 落在软的表面（树叶、草）上：表面会让开，接触时间长约 3.5 倍，声音更低（0.5–1.5 kHz 的"啪嗒"；
+const TAUS_MS: [f32; 4] = [0.21, 0.30, 0.42, 0.58];
+/// 落在软的表面（树叶、草）上：表面会让开，接触时间长约 2.5 倍，声音更低（0.5–1.5 kHz 的"啪嗒"；
 /// 热带雨林录音里雨打植物最明显的是 0.6–1.2 kHz 和 4.4–5.6 kHz 两段：Metcalf 等）。
 /// 脉冲表前 4 档是硬表面，后 4 档是软表面。
 const SOFT_STRETCH: f32 = 2.5;
@@ -466,7 +468,13 @@ impl RainSetup {
                 if mid < a || mid > b {
                     continue;
                 }
-                out[bucket(mid)] += 0.5 * (pw(d0) + pw(d1)) * dd as f64;
+                let power = 0.5 * (pw(d0) + pw(d1)) * dd as f64;
+                // 与实时端同一分布，边界档超出的概率留在原档。
+                let b = bucket(mid);
+                let spread = texture::SPREAD as f64;
+                out[b] += (1.0 - 2.0 * spread) * power;
+                out[b.saturating_sub(1)] += spread * power;
+                out[(b + 1).min(N_HARD - 1)] += spread * power;
             }
             out
         };
@@ -666,13 +674,13 @@ struct Muffle {
 }
 
 impl Muffle {
-    /// 隔窗 m（0–1）：一阶低通的拐点从 20 kHz 降到 900 Hz，125 Hz 的共振最多 +14 dB，漏进来的原声从 100% 降到 2%。
+    /// 隔窗 m（0–1）：一阶低通的拐点从 20 kHz 降到 900 Hz，低频宽峰最多 +11 dB，漏进来的原声从 100% 降到 2%。
     /// 这几个数按关着窗的夜雨录音校过：隔窗 100 时 125 Hz–4 kHz 各倍频程与录音相差 3 dB 以内。
     fn new(m: f32) -> Muffle {
         let m = m.clamp(0.0, 1.0);
         let fc = 20000.0 * (900.0f32 / 20000.0).powf(m);
         let leak = (1.0 - m).powi(2) + 0.02 * m;
-        Muffle { lp: Biquad::lowpass1(fc.min(0.45 * FS)), pk: Biquad::peaking(125.0, 0.9, 14.0 * m), leak }
+        Muffle { lp: Biquad::lowpass1(fc.min(0.45 * FS)), pk: Biquad::peaking(125.0, 0.7, 11.0 * m), leak }
     }
 
     #[inline]
@@ -729,6 +737,7 @@ pub struct Rain {
     rng_ev: Rng,
     rng_drip: Rng,
     rng_flow: Rng,
+    texture: texture::Texture,
     pos: u64,
     next_top: [f64; 3],
     next_floor: [f64; 3],
@@ -790,6 +799,7 @@ impl Rain {
             rng_ev,
             rng_drip,
             rng_flow,
+            texture: texture::Texture::new(seed),
             pos: 0,
             next_top: [0.0; 3],
             next_floor: [0.0; 3],
@@ -1005,6 +1015,7 @@ impl Rain {
         }
         let t1 = (self.pos + CTRL as u64) as f64;
         let s = self.s.clone();
+        self.texture.advance();
         // 流动：重心平均 FLOW_PERIOD 秒转一圈，转速随机慢慢变；这一块里各方位按 e^{κ(cos Δ − 1)} 接受
         if s.flow > 0.0 {
             let dt = CTRL as f32 / FS;
@@ -1032,6 +1043,7 @@ impl Rain {
             self.land(&s, t);
             self.next_land += self.gap_ev(s.land_rate);
         }
+        self.splashes(&s, t1);
         self.thunder.control(s.thunder, &s.az_cdf, s.p_unit, self.pos, t1);
         let (n_spots, period) = s.drip_spots();
         for k in 0..n_spots {
@@ -1064,8 +1076,10 @@ impl Rain {
         } else {
             w_raw(d) * self.rng.lognormal(1.0, ZETA_SIGMA) / (r * r + H_EAR * H_EAR).sqrt() * RING_W[c].sqrt()
         };
-        let soft = self.rng.unit() < P_SOFT;
-        let (p, w) = if soft { (bucket(d) + N_HARD, w * SOFT_GAIN) } else { (bucket(d), w) };
+        let soft = self.rng.unit() < self.texture.soft[c];
+        let b = self.texture.width(bucket(d));
+        let (p, w) = if soft { (b + N_HARD, w * SOFT_GAIN) } else { (b, w) };
+        let w = w * self.texture.gain[c];
         let dir = el * N_AZ + az;
         let bank = bank();
         for e in 0..2 {
@@ -1097,7 +1111,7 @@ impl Rain {
     fn drip(&mut self, s: &RainSetup, k: usize, t: u64) {
         self.n_drips += 1;
         let spot = DRIP_SPOTS[k];
-        let f0 = self.drips[k].f0 * (1.0 + 0.05 * self.rng_drip.normal());
+        let f0 = self.drips[k].f0 * self.rng_drip.lognormal(1.0, 0.22).clamp(0.6, 1.6);
         let n = self.drip_grain(f0);
         let az = az_index(s.center + spot.0);
         let len = self.binauralize(n, spot.1 * N_AZ + az);
@@ -1375,6 +1389,35 @@ pub mod tests {
         let mut w = v.to_vec();
         w.sort_by(|a, b| a.total_cmp(b));
         w[((w.len() - 1) as f32 * q) as usize]
+    }
+
+    #[test]
+    fn splashes_have_changing_colour_and_quiet_gaps() {
+        // 同种子相减，隔离出落地声。原先这一层只有低沉的闷响，高频极微弱。
+        let p = Params::default().bg_rain_night();
+        let (l, r) = render(&p, 8.0, 128);
+        let (a, b) = render(&Params { rain_near: 0.0, ..p }, 8.0, 128);
+        let mut hp = [Biquad::highpass(2200.0, BUTTER_Q); 2];
+        let mut lo = [Biquad::lowpass(4000.0, BUTTER_Q); 2];
+        let mut colours = Vec::new();
+        let mut gaps = 0;
+        for i in (0..l.len()).step_by(480) {
+            let (mut bright, mut mid) = (0.0, 0.0);
+            for j in i..i + 480 {
+                for (e, x) in [l[j] - a[j], r[j] - b[j]].into_iter().enumerate() {
+                    let v = hp[e].process(x);
+                    bright += v * v;
+                    mid += lo[e].process(v).powi(2);
+                }
+            }
+            if bright > 0.01 * energy(&a[i..i + 480]) as f32 {
+                colours.push(mid / bright);
+            } else {
+                gaps += 1;
+            }
+        }
+        assert!(colours.len() > 40 && gaps > 400, "能听到碎水声的帧数 {}", colours.len());
+        assert!(pct(&colours, 0.9) - pct(&colours, 0.1) > 0.15);
     }
 
     #[test]

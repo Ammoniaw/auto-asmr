@@ -502,6 +502,7 @@ pub const BREATH_FC: f32 = 2500.0;
 /// 电平每个控制块（1.33 ms）检测一次，下一个控制块生效，没有额外延时。
 pub struct BreathFx {
     hp: Biquad,
+    bp: Biquad,
     s_lp: OnePoleLp,
     w_hp: Biquad,
     w_lp: [Biquad; 2],
@@ -529,6 +530,7 @@ impl BreathFx {
     pub fn new() -> Self {
         BreathFx {
             hp: Biquad::highpass(BREATH_FC, BUTTER_Q),
+            bp: Biquad::bandpass(BREATH_FC, BUTTER_Q),
             s_lp: OnePoleLp::new(30.0),
             w_hp: Biquad::highpass(50.0, BUTTER_Q),
             w_lp: [Biquad::lowpass(130.0, BUTTER_Q); 2],
@@ -577,7 +579,12 @@ impl BreathFx {
         self.acc_b += q as f64;
         self.acc_x += (a * a) as f64;
         self.n += 1;
-        let y = a + (self.lift.0 + (self.lift.1 - self.lift.0) * wp) * b;
+        // 二阶高通直接叠加到干声会在 1–2 kHz 相消。补上同极点、峰值为 1 的带通，
+        // 得到单调高架，固定增益 G = 1 + t 时功率响应为 (1 + G² x⁴) / (1 + x⁴)
+        // （x 是双线性变换前的归一化频率）。检测与气流仍只取高通输出。
+        let mid = self.bp.process(a);
+        let t = self.lift.0 + (self.lift.1 - self.lift.0) * wp;
+        let y = if t > 0.0 { a + t * b + ((1.0 + t).sqrt() - 1.0) * mid } else { a };
         let s = self.s_lp.process(q).max(0.0);
         let w = self.w_hp.process(q);
         let w = self.w_lp[0].process(w);
@@ -725,6 +732,34 @@ mod tests {
             fx.end_block();
         }
         ((10.0 * (eo / ei.max(1e-30)).log10()) as f32, (10.0 * (ep / ex.max(1e-30)).log10()) as f32)
+    }
+
+    /// 固定检测器增益测脉冲响应，避免轻声时人声中频随高频提升一起下陷。
+    #[test]
+    fn breath_lift_is_a_monotonic_shelf() {
+        for (db, weight) in [(6.0, 1.0), (12.0, 0.9), (12.0, 0.25)] {
+            let mut fx = BreathFx::new();
+            fx.g = 1.0;
+            fx.begin_block(weight, db, 0.0);
+            let mut h = [0.0; 128];
+            h[0] = 1.0;
+            for v in &mut h {
+                *v = fx.process(*v, 0.0).0;
+            }
+            let mag = fir_mag(&h, 960); // 50 Hz 一格
+            let gain = 1.0 + weight * (db_to_lin(db) - 1.0);
+            assert!((mag[0] - 1.0).abs() < 1e-5);
+            assert!(mag.windows(2).all(|p| p[1] >= p[0] - 1e-5));
+            assert!((mag[50] - ((1.0 + gain * gain) * 0.5).sqrt()).abs() < 1e-5);
+            assert!((mag[480] - gain).abs() < 1e-5);
+        }
+        // 气流仍开启时，关闭增强应逐样本保留原声。
+        let mut fx = BreathFx::new();
+        fx.g = 1.0;
+        fx.begin_block(1.0, 0.0, 1.0);
+        for x in [0.75_f32, -0.0, -0.25, 0.0] {
+            assert_eq!(fx.process(x, 0.5).0.to_bits(), x.to_bits());
+        }
     }
 
     /// 气声增强：响的齿音不提，比它低 20 dB 的气声提到接近设定值，离开耳边（贴耳程度 0）时不动，底噪不提。

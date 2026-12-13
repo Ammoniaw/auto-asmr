@@ -12,9 +12,11 @@ auto-asmr convert 输入.flac --dry -o 原声.wav
 auto-asmr convert 输入.m4a -o 输出.wav --style ku100 --duration 60
 ```
 
-KU100 实录风格下，`--breath` 控制原声里轻微送气的最大提升量（dB）。`--breath-reach` 取 0–1，控制声源在身前等近处方位时保留的增强比例，离头中心 20 cm 内权重最大，至 65 cm 淡出。设为 0 时只在贴耳时提升。低频的扑耳触感由 `--puff` 单独控制。参数标定和前后对照见[效果与依据](effects.md#ku100-实录风格---style-ku100)。
+两个风格都启用 KU100 实测房间反射。默认 `ear` 在左右耳之间穿梭，远耳直达声最多再压低 12 dB，房间声偏移为 −6 dB。`ku100` 适合轻语，远耳直达声不额外压低，房间声偏移为 −1.5 dB。真实房间开启时，导出会保留一小段反射尾音。原声已有明显混响，或希望控制文件时长时，可以加 `--room none`。
 
-`--sharp-soften` 控制强辅音在 5 kHz 附近的最大衰减，范围为 0–8 dB，0 为关闭。较大的值适合个别字音偏尖的录音。需要整体控制宽带齿音时可另调 `--deess`。
+KU100 实录风格下，`--breath` 控制原声里轻微送气的最大提升量（dB）。`--breath-reach` 取 0–1，控制声源在身前等近处方位时保留的增强比例，离头中心 20 cm 内权重最大，至 65 cm 淡出。设为 0 时只在贴耳时提升。低频脉冲只送到近耳，`--puff` 控制强度。参数标定和前后对照见[效果与依据](effects.md#ku100-实录风格---style-ku100)。
+
+`--sharp-soften` 控制强辅音在 5 kHz 附近的最大衰减，范围为 0–8 dB，0 为关闭。`ear` 预设使用 3 dB，`ku100` 使用 4 dB。较大的值适合个别字音偏尖的录音。需要整体控制宽带齿音时可另调 `--deess`。
 
 `--static-ambience on|off` 控制录音里的持续底噪是否留在固定位置。默认关闭，各风格（包括 `--style ku100`）都不开启；例如 `auto-asmr convert 输入.wav --style ku100 --static-ambience on -o 对照.wav` 可听打开后的效果。实时模拟 `rt-sim` 使用同一选项。房间反射用 `--room` 调节，输入降噪用 `--denoise` 调节，合成雨声仍用 `--bg` 调节。
 
@@ -92,6 +94,8 @@ auto-asmr convert 人声.m4a --bg rain-night --bg-indoor 90 --bg-flow 0 -o 隔�
 auto-asmr convert 人声.m4a --bg rain-night --thunder 50 -o 雷雨.wav
 ```
 
+想突出身边溅开的细小水声，可以试 `--rain-land 40`。设为 0 会关掉近处的闷响、溅水和屋檐滴水，远近三层雨幕仍有起伏。
+
 只生成雨声本身（不要人声），响度按 `--lufs`（默认 −20 LUFS），默认雨夜，背景音选项一样能用：
 
 ```bash
@@ -111,6 +115,8 @@ auto-asmr convert 人声.m4a --blow ear --blow-move 4 --bg rain-night -o 雨夜�
 
 只生成呼吸音本身（不要人声）：响度和转换时加在人声旁边的一样，`--lufs` 是"人声的目标响度"（默认 −16，这时整轨约 −26…−28 LUFS）；默认枕边呼吸，呼吸音选项一样能用，另有 `--seed`（换一套呼吸）、`--bits`、`--headphone diffuse|native`（回放补偿，默认通用扩散场；`native` = KU100 原机音色，和实录对比时用）：
 
+参考录音与合成音的测量结果见[自动呼吸校准](effects.md#近耳送气的再次校准)。
+
 ```bash
 auto-asmr breath -o 枕边呼吸.wav --duration 600
 auto-asmr breath -o 喘息.wav --blow pant --duration 120
@@ -127,6 +133,8 @@ auto-asmr convert 人声.m4a --pick puff --blow pillow --bg rain-night -o 雨夜
 ```
 
 只生成掏耳声本身（不要人声）：响度和转换时加在人声旁边的一样，`--lufs` 是"人声的目标响度"（默认 −16，这时整轨约 −28…−23 LUFS）；默认棉签预设，自动掏耳的选项一样能用，另有 `--seed`（换一套手法）、`--bits`、`--headphone diffuse|native`：
+
+参考录音与合成音的测量结果见[自动掏耳校准](effects.md#接触力度与耳内低频的再次校准)。
 
 ```bash
 auto-asmr earpick -o 棉签.wav --duration 600

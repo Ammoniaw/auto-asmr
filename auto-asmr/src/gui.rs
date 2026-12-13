@@ -3503,12 +3503,12 @@ impl App {
             // 选中的风格（参数和它一致）按钮亮起来
             let active = p.active_style();
             let style_button = |ui: &mut egui::Ui, name: &str, label: &str| ui.add(egui::Button::selectable(active == Some(name), label));
-            if style_button(ui, "style_ear", t("贴耳加强", "Close to ear")).on_hover_text(t("嘴离耳约 1.7 cm，另一只耳朵几乎听不到，不加房间，左右耳慢慢穿梭", "Mouth ≈1.7 cm from the ear, far ear almost silent, no room, slow sweeps between the ears")).clicked() {
+            if style_button(ui, "style_ear", t("贴耳加强", "Close to ear")).on_hover_text(t("声源在左右耳边缓慢移动，贴耳时约 1.7 cm。近耳气息清晰，远耳保留少量房间声。", "The voice moves slowly between the ears, coming within about 1.7 cm. Hear breath up close and a little room sound in the far ear.")).clicked() {
                 *p = p.clone().style_ear();
                 file_lufs = back;
                 pressed = true;
             }
-            if style_button(ui, "style_ku100", t("KU100 实录", "KU100 natural")).on_hover_text(t("模拟 KU100 近耳轻语。贴近时带出原声里细微的呼吸，控制响齿音和低频气流。声源在耳边和身前随机停留，远耳保留实测房间声。", "Models close whispers on a KU100. Brings out quiet breath as the voice draws near, with controlled sibilance and low-frequency air pulses. The voice pauses near either ear or in front, with measured room sound in the far ear.")).clicked() {
+            if style_button(ui, "style_ku100", t("KU100 实录", "KU100 natural")).on_hover_text(t("模拟 KU100 近耳轻语，在耳边和身前随机停留。保留细微气息和双耳房间反射，柔化刺耳的辅音。", "Models close whispers on a KU100, pausing by either ear or in front. Preserves soft breaths and binaural room reflections while softening sharp consonants.")).clicked() {
                 *p = p.clone().style_ku100();
                 file_lufs = back;
                 pressed = true;
@@ -3547,9 +3547,9 @@ impl App {
                 row(ui, t("温暖感", "Warmth"), t("凑近时两耳共同的低频", "Low-frequency warmth in both ears when close"), egui::Slider::new(&mut p.warmth_db, 0.0..=12.0).suffix(" dB").fixed_decimals(1));
                 row(ui, t("近耳低频", "Near-ear bass"), t("贴耳时只给近耳加的低频", "Bass added only to the near ear"), egui::Slider::new(&mut p.ear_warmth_db, 0.0..=10.0).suffix(" dB").fixed_decimals(1));
                 row(ui, t("远耳低频削减", "Far-ear bass cut"), t("贴耳时远耳 320 Hz 以下再压低", "Extra cut below 320 Hz at the far ear"), egui::Slider::new(&mut p.far_lf_cut_db, 0.0..=18.0).suffix(" dB").fixed_decimals(0));
-                row(ui, t("气声增强", "Breath lift"), t("贴耳时把嗓音里轻的送气声 / 气息提上来（最多这么多），响的齿音不提；只用嗓音自己的气声，不加噪声。0 = 关闭", "Lifts the soft breathy part of the voice when close (by at most this much); loud sibilants are left alone. No noise is added. 0 = off"), egui::Slider::new(&mut p.breath_db, 0.0..=12.0).suffix(" dB").fixed_decimals(1));
+                row(ui, t("气声增强", "Breath lift"), t("轻声时提升原声里的高频气息，保留人声中频，响齿音不额外增强。0 = 关闭", "Lifts breathy highs in quiet passages while preserving the vocal midrange. Loud sibilants get no boost. 0 = off"), egui::Slider::new(&mut p.breath_db, 0.0..=12.0).suffix(" dB").fixed_decimals(1));
                 row(ui, t("近处气声范围", "Breath lift around the head"), t("把部分气声增强延伸到身前等近处方位。数值越大，面前轻声越清楚。到头中心 20 cm 内最强，65 cm 处淡出。0 = 只在贴耳时增强；气流扑耳单独调节。", "Extends a fraction of the breath lift to nearby positions, including in front. Full reach within 20 cm of the head center, fading out by 65 cm. At 0, lift applies only near the ear. Breath puff has its own control."), egui::Slider::new(&mut p.breath_reach, 0.0..=1.0).fixed_decimals(2));
-                row(ui, t("气流扑耳", "Breath puff"), t("送气时气流扑到耳朵上的低频脉冲（耳朵痒的感觉），由嗓音自己的送气声导出。0 = 关闭，1 倍 = 标准；滑块到 8 倍，手输可更高", "Low-frequency pulses of breath hitting the ear, derived from the voice's own aspiration. 0 = off, 1x = standard; slider up to 8x, type for higher values"), egui::Slider::new(&mut p.puff, 0.0..=8.0).suffix(t(" 倍", "x")).fixed_decimals(2));
+                row(ui, t("气流扑耳", "Breath puff"), t("从原声的送气声提取低频脉冲，只加到靠近声源的那只耳朵。0 = 关闭，1 倍 = 标准。滑块到 8 倍，手输可更高", "Adds low-frequency pulses from the recorded breath only to the ear nearest the source. 0 = off, 1x = standard. The slider goes to 8x. Type a higher value if needed."), egui::Slider::new(&mut p.puff, 0.0..=8.0).suffix(t(" 倍", "x")).fixed_decimals(2));
                 row(ui, t("呼吸去闷", "Breath de-boom"), t("100–300 Hz 比呼吸的中频突出时，动态收低 180 Hz 附近。这里调最大衰减。", "Maximum cut around 180 Hz when low mids dominate the breath."), egui::Slider::new(&mut p.breath_deboom_db, 0.0..=12.0).suffix(" dB"));
                 row(ui, t("薄声补偿", "Thin breath compensation"), t("呼吸低频偏少时补气流，3 kHz 以上过亮时柔化。0 = 关闭。", "Fills in missing low-frequency airflow and softens excess brightness above 3 kHz. 0 = off."), egui::Slider::new(&mut p.breath_tone, 0.0..=1.0).fixed_decimals(2));
                 row(ui, t("耳甲共鸣", "Concha resonance"), t("贴耳时近耳 4.3 kHz 的耳甲腔共振（KU100 贴耳实录的共有特征）。0 = 关闭", "4.3 kHz concha resonance at the near ear when close. 0 = off"), egui::Slider::new(&mut p.concha_db, 0.0..=8.0).suffix(" dB").fixed_decimals(1));
@@ -3892,7 +3892,7 @@ impl App {
                 .on_hover_text(t("持续的房间底声留在固定位置，说话和短促呼吸随声源移动。", "Keep steady room tone in place while speech and short breaths move with the source."));
             egui::Grid::new("g4").num_columns(2).min_col_width(COL).spacing([10.0, 6.0]).show(ui, |ui| {
                 ui.add_enabled_ui(p.room, |ui| ui.label(t("房间声大小", "Room level")));
-                ui.add_enabled(p.room, egui::Slider::new(&mut p.wet_db, -12.0..=9.0).clamping(egui::SliderClamping::Never).suffix(" dB").fixed_decimals(0));
+                ui.add_enabled(p.room, egui::Slider::new(&mut p.wet_db, -12.0..=9.0).clamping(egui::SliderClamping::Never).suffix(" dB").fixed_decimals(1));
                 ui.end_row();
                 ui.label(t("耳廓", "Pinna")).on_hover_text(t("KU100：人工头自己的耳廓（按平均人耳做的，给别人听选这个最稳）；真人 A–G：HUTUBS 实测的真人耳廓，自己听时挑前后、上下最分得清的那只", "KU100: the dummy head's own ear (an average ear, safest for an audience). Human A–G: measured human ears; for your own listening pick the one that gives the clearest front/back and up/down"));
                 let cur = match crate::dsp::pinna::pinnas().index(&p.pinna) {

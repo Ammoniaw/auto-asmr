@@ -6,24 +6,43 @@ Python 版没有保持原声输出选项；需要保留原音量、立体声并�
 
 ```bash
 uv run asmr_binaural.py 输入.wav                          # 默认：贴耳加强，左右耳慢慢穿梭，忽远忽近，贴耳气声 → 输入_asmr.wav
-uv run asmr_binaural.py 输入.wav --style ku100            # 像真实 KU100 实录：远耳听得到，离耳约 6 cm，有房间
+uv run asmr_binaural.py 输入.wav --style ku100            # KU100 近耳轻语，保留远耳和实测房间声
 uv run asmr_binaural.py 输入.m4a -o 输出.wav --mode wander  # 在你身边走动着说话
 ```
 
 第一次运行时，uv 会安装 numpy / scipy / h5py；如果 `hrtf/` 里没有数据，会从 Zenodo 下载约 16 MB 的 HRIR，然后生成预处理缓存（约半分钟）。之后处理 1 分钟音频大约 2 秒，62 分钟音频约 2.5 分钟。
 
-各项效果的做法和依据见[效果与依据](effects.md)。Python 版的 `--style` 只有 `ear` 和 `ku100`：掏耳、呼吸音、听歌预设（以及听歌用的立体声宽度、音色校正、低切、房间声低切、和原声一样响）只有 Rust 版有，Rust 版的 `ku100` 后来也重新标定过，与这里的不再相同（见[两版的关系](python-vs-rust.md)）。
+## 人声风格
+
+默认的 `ear` 适合强调单侧贴耳感。`ku100` 适合轻声说话，保留另一耳听到的声音，随位置变化带出细小的气息。两种风格都从输入提取气声和气流。气声增强时，低频到高频的增益平滑过渡，减少人声中频的凹陷。额外的低频气流只送到贴近的一侧，换耳时平滑交接。
+
+可以在风格后面加参数微调，手动指定的值优先。
+
+| 设置 | `ear` 贴耳加强 | `ku100` 近耳轻语 |
+|---|---:|---:|
+| 距头中心 `--dist` / 每侧停留 `--hold-time` | 0.105 m / 2.5 s | 0.11 m / 3.5 s |
+| 远耳额外衰减 `--isolation` / 低频衰减 `--far-lf-cut` | 12 / 4 dB | 0 / 0 dB |
+| 两耳低频 `--warmth` / 近耳低频 `--ear-warmth` | 5 / 4 dB | 3.5 / 3 dB |
+| 气声 `--breath` / 范围 `--breath-reach` / 气流 `--puff` | 6 dB / 0 / 1 | 11 dB / 0.9 / 0.85 |
+| 强辅音柔化 `--sharp-soften` / 去齿音 `--deess` | 3 / 0 dB | 4 / 4 dB |
+| 房间电平偏移 `--wet` | −6 dB | −1.5 dB |
+
+- `--breath` 控制气声增强的最大分贝数。轻微送气提升较多，响齿音和接近底噪的部分提升较少。
+- `--breath-reach 0…1` 控制耳侧以外的近处气声。取 0 时只在贴耳时增强。大于 0 时，距头中心 20 cm 内采用该值作为最低权重，到 65 cm 降为零。气流强度由 `--puff` 单独控制。
+- `--sharp-soften 0…8` 控制强辅音在 5 kHz 附近的最大衰减量（dB）。`--deess` 另行控制更宽频带的齿音。
+
+两版的走位与检测细节见[两版的关系](python-vs-rust.md)，实测及依据见[效果与依据](effects.md)。
 
 ## 运动模式 `--mode`
 
 | 模式 | 效果 | 相关参数 |
 |---|---|---|
-| `sweep`（默认） | 贴左耳停一会儿 → 经脸前慢慢移到右耳 → 停 → 移回，持续不断（按说话时间走，停顿里不动）；偶尔先退远再凑近 | `--move-time`（2.5 s）`--hold-time`（2.5 s）`--ear-angle`（100°）`--approach`（0.25）`--via front/back/alternate` `--over-top`（从头顶绕的概率，0）`--pass-dist`（0.2 m）`--dist` |
+| `sweep`（默认） | 贴左耳停一会儿 → 经脸前慢慢移到右耳 → 停 → 移回，持续不断（按说话时间走，停顿里几乎不动），偶尔先退远再凑近 | `--move-time`（2.5 s）`--hold-time`（随风格）`--ear-angle`（100°）`--approach`（0.25）`--via front/back/alternate` `--over-top`（从头顶绕的概率，0）`--pass-dist`（0.2 m）`--dist` |
 | `phrase` | 只在说话停顿处换位置（移动藏在停顿里，听起来像跳过去）：左耳 ↔ 右耳为主，偶尔到侧前方、侧后方、正前方 | `--min-gap` `--min-hold` `--max-hold` `--seed` |
 | `pingpong` | 参考视频的节奏：3 秒一个来回，每只耳朵停约 1 秒，约 0.5 秒穿过中间 | `--period`（默认 3）`--via` `--dist` |
 | `orbit` | 绕头转圈 | `--radius`（默认 0.35 m）`--period`（默认 12 s）`--ccw` `--az`（起点） |
 | `wander` | 在你身边走动，0.25–1.2 m | `--seed` |
-| `static` | 固定位置 | `--az` `--dist`（默认左耳 270°、0.15 m） |
+| `static` | 固定位置 | `--az`（默认左耳 270°）`--dist`（使用预设距离，想用旧版的距离可指定 `--dist 0.15`） |
 | `path` | 按关键帧走 | `--path 轨迹.json` |
 
 方位角 `az`：0 = 正前，90 = 右，180 = 正后，270 = 左（顺时针，单位为度）。距离 `dist`：到头中心的米数，范围 0.095–3。耳朵本身离头中心约 0.09 m，所以 0.105 m 就是嘴贴着耳朵（默认的贴耳距离）。
@@ -45,8 +64,8 @@ uv run asmr_binaural.py 输入.m4a -o 输出.wav --mode wander  # 在你身边�
 ## 其他常用参数
 
 - `--channel auto|left|right|mix`：立体声取哪个声道。如果输入本身已经做过左右声像（比如原视频），只取一个声道会丢掉另一侧的内容，程序会提示你改用 `mix`。
-- `--room none|real|treated|bedroom|living`，`--wet ±dB`：房间声学。默认风格为 `none`，`--style ku100` 为 `real`。想要空间感可以用 `real` 或 `bedroom`。
-- `--warmth 6`：凑近时两耳共同的低频温暖感（dB），设 0 关闭。
+- 两种风格默认使用 `--room real` 的双耳实测房间声。`--room none` 关闭房间声，也可以指定 `treated`、`bedroom` 或 `living` 合成房间。
+- `--warmth` 控制凑近时两耳共同的低频温暖感（dB），设 0 关闭。
 - `--micro 1`：自然晃动幅度，设 0 关闭。
 - `--level-follow`：响度随位置变化的程度。1 = 物理真实（嘴贴耳朵时比在脸前响约 17 dB，移动起来像"这边消失、那边冒出来"），0 = 处处一样响。默认 sweep 用 0.2，pingpong 用 0.1，orbit 用 0.3，phrase 用 0.5，其他模式用 1。
 - `--lufs -16`，`--peak -1`，`--max-gr 8`：响度目标、真峰值上限、限制器最多压多少 dB。

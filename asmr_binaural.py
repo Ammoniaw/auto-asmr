@@ -18,9 +18,8 @@
   * 上下（默认开启自动上下）：嘴在耳朵上方 / 下方之间慢慢换位置（--updown）；也可以固定一个高度
     （--height），或者换耳时从头顶绕过去（--over-top）。水平面的查找表不变，离开水平面时再乘上
     取自 KU100 全球面实测的高度修正（耳廓对来声方向的染色）；都关掉时结果与原来逐样本相同。
-  * 人头麦贴耳感（默认 ear 风格）：嘴离耳朵约 1.7 cm，远耳额外压低 32 dB，近耳低频更厚、
-    临场感更强；离开耳边时平滑恢复。--style ku100 改为按两段 KU100 实录标定（远耳听得到、
-    离耳约 6 cm、真实房间）。不改变原来的嗓音，也不添加任何底噪或呼吸声。
+  * 人头麦贴耳感（默认 ear 风格）：嘴离耳朵约 1.7 cm，近耳低频更厚，离开耳边时平滑恢复。
+    --style ku100 模拟近耳轻语，保留远耳和实测房间声。两种风格都使用原声里的气息。
   * 贴耳气声（默认开启）：贴耳时把嗓音里轻的送气声提上来（--breath），加上气流扑到耳朵上的
     低频脉冲（--puff，由嗓音自己的送气声导出），并补上近耳 4.3 kHz 的耳甲共鸣（--concha）。
   * 贴耳轻声（--soft-near）、嘴的大小（--mouth，嘴是开口而不是点）、远耳高频遮挡（--far-shadow），默认开启。
@@ -118,15 +117,21 @@ MOUTH_R = 0.4              # 离头中心超过这个距离时嘴可以当成一
 FAR_SHADOW_F = 6000.0      # 远耳高频遮挡的转折频率
 PINNA_TAPS = 64            # 耳廓选择的滤波器长度
 
-# 语句模式的落点：(方位角范围, 距离范围)，右侧定义，左侧镜像
-# 风格预设：ear=贴耳加强（默认，远耳额外压低，嘴离耳约 1.7 cm）；
-# ku100=按两段 KU100 实录（B 站 BV1X4ZyBREqr、BV1XHBXBaEmt，扣除底噪后）标定：两耳差中位约 12 dB、
-# 大部分时间离耳 5–30 cm，远耳清楚地听得到，有真实房间
+# 风格参数在这里统一设置，命令行显式传入的值（含 0）优先。Python 使用 sweep 走位。
 STYLES = {
-    "ear": dict(isolation=32.0, room="none", headphone="diffuse", far_lf_cut=12.0, dist=None),
-    "ku100": dict(isolation=0.0, room="real", headphone="native", far_lf_cut=0.0, dist=0.15),
+    "ear": dict(
+        isolation=12.0, room="real", wet=-6.0, headphone="diffuse", far_lf_cut=4.0, dist=EAR_R,
+        breath=6.0, breath_reach=0.0, puff=1.0, presence=3.0, warmth=5.0, ear_warmth=4.0, dark=0.0,
+        deess=0.0, sharp_soften=3.0, hold_time=2.5, sway=1.0, sway_follow=1.0,
+    ),
+    "ku100": dict(
+        isolation=0.0, room="real", wet=-1.5, headphone="native", far_lf_cut=0.0, dist=0.11,
+        breath=11.0, breath_reach=0.9, puff=0.85, presence=4.0, warmth=3.5, ear_warmth=3.0, dark=2.0,
+        deess=4.0, sharp_soften=4.0, hold_time=3.5, sway=0.85, sway_follow=0.85,
+    ),
 }
 
+# 语句模式的落点：(方位角范围, 距离范围)，右侧定义，左侧镜像
 ANCHORS = {
     "ear": ((80.0, 98.0), (0.11, 0.125)),     # 贴耳轻语
     "front": ((28.0, 60.0), (0.22, 0.38)),    # 侧前方，凑近脸
@@ -548,8 +553,10 @@ def lookup3(tab: Tables, az_sofa: np.ndarray, el: np.ndarray | None, r: np.ndarr
 
 # ----------------------------------------------------------------------------- 渲染
 
-def frac_delay(x: np.ndarray, idx: np.ndarray, d: np.ndarray, up: int = 4, pad: int = 48) -> np.ndarray:
-    """y[i] = x(idx[i] - d[i])：4 倍多相上采样 + Catmull-Rom 插值，越界部分视为 0。"""
+def frac_delay(x: np.ndarray, idx: np.ndarray, d: np.ndarray, up: int = 4, pad: int = 48,
+               extra: tuple[np.ndarray, np.ndarray] | None = None) -> np.ndarray:
+    """y[i] = x(idx[i] - d[i])：4 倍多相上采样 + Catmull-Rom 插值，越界部分视为 0。
+    extra 为附加信号和各块边界上的增益。延时前只合入需要的一段，避免整条人声复制两份。"""
     pos = idx - d
     lo = int(np.floor(pos.min())) - pad
     hi = int(np.ceil(pos.max())) + pad
@@ -557,6 +564,9 @@ def frac_delay(x: np.ndarray, idx: np.ndarray, d: np.ndarray, up: int = 4, pad: 
     s0, s1 = max(lo, 0), min(hi, len(x))
     if s1 > s0:
         seg[s0 - lo:s1 - lo] = x[s0:s1]
+        if extra is not None:
+            src, gain_b = extra
+            seg[s0 - lo:s1 - lo] += src[s0:s1] * block_interp(gain_b, s0, s1)
     u = signal.resample_poly(seg, up, 1)
     p = (pos - lo) * up
     i = np.floor(p).astype(np.int64)
@@ -704,9 +714,10 @@ def _hop_ramp(vals: np.ndarray, n0: int, n1: int) -> np.ndarray:
     return np.interp(np.arange(n0, n1, dtype=float), xp, np.concatenate([vals[:1], vals])).astype(np.float32)
 
 
-def breath_fx(x: np.ndarray, p_b: np.ndarray, lift_db: float, puff: float):
+def breath_fx(x: np.ndarray, p_b: np.ndarray, lift_db: float, puff: float,
+              r_b: np.ndarray | None = None, reach: float = 0.0):
     """贴耳气声：嘴贴近耳朵时把嗓音自己的气声提上来，并加上气流扑到耳朵上的低频脉冲。
-    两样都只用嗓音里已有的送气声，不生成任何噪声、不改变嗓音；p_b 是各块边界处的贴耳程度（0–1），离开耳边时都为 0。
+    p_b 是各块边界处的贴耳程度（0–1）。reach 只扩展气声增强的范围，气流仍只在耳侧出现。
 
     气声增强（lift_db）：气声带 = 2.5 kHz 以上（F3 以上送气噪声取代谐波，气声感主要靠这部分噪声而不是频谱倾斜，
       Klatt & Klatt 1990；Hillenbrand 1994）。只把"轻"的部分提上来（频带内向上压缩）：电平比响的齿音低 16 dB 以上的
@@ -715,12 +726,13 @@ def breath_fx(x: np.ndarray, p_b: np.ndarray, lift_db: float, puff: float):
     气流扑耳（puff）：送气时气流扑到贴着的耳朵 / 话筒上，形成 200 Hz 以下、20–100 ms 的压力脉冲（喷麦声）；
       KU100 贴耳实录的近耳 70–150 Hz 有每分钟约 170–200 次、中位 40 ms 的突发。这里取气声带瞬时功率在
       50–130 Hz 的起伏（除以功率的平方根，幅度与气声成正比），送气越强脉冲越强，爆破音开头最明显。
-    返回 (处理后的人声, 气流脉冲或 None)；脉冲要加在直达声的输入上，由近场 HRIR 送到贴着的那只耳朵。"""
+    返回 (处理后的人声, 气流脉冲或 None)；脉冲只加在近耳直达声的输入上。"""
     if lift_db <= 0 and puff <= 0:
         return x, None
     H = BREATH_HOP
     N = len(x)
-    b = _sosfilt32(signal.butter(2, BREATH_FC, "high", fs=FS, output="sos"), x)
+    hp = signal.butter(2, BREATH_FC, "high", fs=FS, output="sos")
+    b = _sosfilt32(hp, x)
     nblk = -(-N // H)
     bp = np.zeros((2, nblk * H), np.float32)
     bp[0, :N], bp[1, :N] = b, x
@@ -751,14 +763,25 @@ def breath_fx(x: np.ndarray, p_b: np.ndarray, lift_db: float, puff: float):
         P[j + 1] = 10 ** (lref / 10)
         V[j + 1] = 10 ** (vref / 20)
     tk = (np.arange(nblk + 1) + 1.0) * H
-    p64 = np.interp(tk, np.arange(len(p_b), dtype=float) * BLOCK, p_b)      # 各块末尾的贴耳程度
+    tb = np.arange(len(p_b), dtype=float) * BLOCK
+    p64 = np.interp(tk, tb, p_b)      # 各块末尾的贴耳程度
     y = x
     if lift_db > 0:
-        T = p64 * (10 ** (lift_db * G / 20) - 1)
+        weight = p64
+        if reach > 0 and r_b is not None:
+            nearby = np.clip((0.65 - np.interp(tk, tb, r_b)) / (0.65 - 0.20), 0, 1)
+            weight = np.maximum(p64, min(reach, 1.0) * nearby)
+        T = weight * (10 ** (lift_db * G / 20) - 1)
+        # 与高通共用分母的单位峰值带通。两路合成单调高架，避免干声与高通在中频相消。
+        den = hp[0, 3:]
+        k = (1.0 - den[2]) / 2
+        zi = np.zeros(2)
         y = np.empty_like(x)
         for n0 in range(0, N, 1 << 22):
             n1 = min(N, n0 + (1 << 22))
-            y[n0:n1] = x[n0:n1] + _hop_ramp(T, n0, n1) * b[n0:n1]
+            band, zi = signal.lfilter([k, 0.0, -k], den, x[n0:n1], zi=zi)
+            t = _hop_ramp(T, n0, n1)
+            y[n0:n1] = x[n0:n1] + t * b[n0:n1] + (np.sqrt(1 + t) - 1) * band
     pf = None
     if puff > 0:
         q = np.square(b)
@@ -800,6 +823,42 @@ def deess(x: np.ndarray, max_db: float, thresh_db: float = -8.0) -> np.ndarray:
     return (x - (1 - g.astype(np.float32)) * band).astype(np.float32)
 
 
+def soften_sharp(x: np.ndarray, max_db: float) -> np.ndarray:
+    """强辅音柔化。与 Rust 同一组 5 kHz 带通和时间常数，按 0.5 ms 短帧估计功率，帧内线性变换增益。"""
+    if max_db <= 0:
+        return x
+    w = 2 * math.pi * 5000 / FS
+    alpha = math.sin(w) / (2 * 1.5)
+    b, a = [alpha, 0, -alpha], [1 + alpha, -2 * math.cos(w), 1 - alpha]
+    hop = FS // 2000
+    dt = hop / FS
+    detect, attack, release = (1 - math.exp(-dt / tau) for tau in (0.004, 0.002, 0.025))
+    decay = math.exp(-dt / 3.0)
+    limit = 1 - 10 ** (-min(max_db, 8.0) / 20)
+    band_power = full_power = peak = mix = 0.0
+    zi = np.zeros(2)
+    out = np.empty_like(x)
+    chunk = hop * 16384
+    for n in range(0, len(x), chunk):
+        src = x[n:n + chunk]
+        band, zi = signal.lfilter(b, a, src, zi=zi)
+        starts = np.arange(0, len(src), hop)
+        power = np.add.reduceat(np.square([band, src]), starts, axis=1) / hop
+        gains = np.empty(len(starts) + 1)
+        gains[0] = mix
+        for i, (pb, px) in enumerate(zip(*power.tolist()), 1):
+            band_power += detect * (pb - band_power)
+            full_power += detect * (px - full_power)
+            peak = max(peak * decay, band_power)
+            share = min(max((band_power / max(full_power, 1e-9) - 0.08) / 0.28, 0.0), 1.0)
+            level = min(max((band_power / max(peak, 1e-8) - 0.04) / 0.36, 0.0), 1.0)
+            target = limit * share * level
+            mix += (attack if target > mix else release) * (target - mix)
+            gains[i] = mix
+        out[n:n + chunk] = src - band * np.interp(np.arange(len(src)), np.arange(len(gains)) * hop, gains)
+    return out
+
+
 def binaural_power(h: np.ndarray) -> np.ndarray:
     """HRIR 对 (K, 2, NTAP) 的双耳总功率，按语音频谱 + 听感粗略加权。"""
     f = np.fft.rfftfreq(NFFT_BLK, 1 / FS)
@@ -813,7 +872,7 @@ def render_direct(x: np.ndarray, az_b: np.ndarray, r_b: np.ndarray, tab: Tables,
                   dark_db: float = 0.0, r_level: np.ndarray | None = None, gain_b: np.ndarray | None = None,
                   chunk_blocks: int = 2048, el_b: np.ndarray | None = None, level_pos=None,
                   concha_db: float = 0.0, mouth: float = 0.0, far_shadow_db: float = 0.0,
-                  pinna: np.ndarray | None = None) -> np.ndarray:
+                  pinna: np.ndarray | None = None, puffs: np.ndarray | None = None) -> np.ndarray:
     """时变 HRIR 卷积（重叠保留 + 块内交叉淡化）+ 逐样本分数时延。az_b/r_b 为各块边界处的位置。
     r_level：响度补偿按这条轨迹算（不含忽远忽近，退开时的音量变化另由 gain_b 决定）。
     el_b：各块边界处的仰角（度）；level_pos：带高度时响度补偿所用轨迹的 (方位角, 仰角, 距离)。"""
@@ -851,12 +910,17 @@ def render_direct(x: np.ndarray, az_b: np.ndarray, r_b: np.ndarray, tab: Tables,
     L = NTAP
     out = np.zeros((2, nb * BLOCK), np.float32)
     w = ((np.arange(BLOCK) + 0.5) / BLOCK).astype(np.float32)
+    # 气流打在近侧话筒上。换边时按块插值，嘴发出的声波仍走双耳。
+    extra = (None, None)
+    if puffs is not None:
+        left = (np.mod(az_b, 360.0) >= 180.0).astype(np.float32)
+        extra = ((puffs, left), (puffs, 1.0 - left))
     for k0 in range(0, nb, chunk_blocks):
         k1 = min(nb, k0 + chunk_blocks)
         n0, n1 = k0 * BLOCK, k1 * BLOCK
         idx = np.arange(n0 - (L - 1), n1, dtype=float)
         for e in range(2):
-            xd = frac_delay(x, idx, np.interp(idx, tb, d_b[:, e]))
+            xd = frac_delay(x, idx, np.interp(idx, tb, d_b[:, e]), extra=extra[e])
             seg = sliding_window_view(xd, BLOCK + L - 1)[::BLOCK]
             X = np.fft.rfft(seg, NFFT_BLK, axis=-1)
             ya = np.fft.irfft(X * np.fft.rfft(h_b[k0:k1, e], NFFT_BLK, axis=-1), NFFT_BLK, axis=-1)[:, L - 1:L - 1 + BLOCK]
@@ -1170,7 +1234,7 @@ def traj_sweep(t, rng, a):
     每次换边有 --approach 的概率改成"凑近"：先退到另一侧斜前方约 0.5 m（身体周围空间之外，Serino 2015），
     再用 2–3 s 慢慢贴到耳边（逼近的声音会增强触感与唤醒）。"""
     T = float(t[-1])
-    r_ear = a.dist if a.dist_set else EAR_R
+    r_ear = a.dist
     ea = a.ear_angle
     tr = PolarTrack(t, 360.0 - ea, r_ear)
     rng_top = np.random.default_rng(a.seed + 404)   # 单独的随机数，不打乱原来的走位
@@ -1207,7 +1271,7 @@ def traj_pingpong(t, rng, a):
     """与参考视频 BV1KPJDzHEVV 相同的节奏：3 秒一个来回，每只耳朵停约 1 秒，穿过中间约 0.5 秒。"""
     P = a.period or 3.0
     T = float(t[-1])
-    r_ear = a.dist if a.dist_set else EAR_R
+    r_ear = a.dist
     tr = PolarTrack(t, 270.0, r_ear)
     k, t0 = 0, 0.33 * P
     while t0 < T:
@@ -1605,18 +1669,17 @@ def main(argv=None) -> int:
                          "phrase=只在说话停顿时换耳朵；orbit=绕头转圈；wander=在身边走动；static=固定位置；"
                          "path=按 JSON 关键帧")
     ap.add_argument("--move-time", type=float, default=2.5, help="sweep：从一只耳朵移到另一只耳朵用多少秒")
-    ap.add_argument("--hold-time", type=float, default=2.5, help="sweep：每只耳朵边停留多少秒")
+    ap.add_argument("--hold-time", type=float, help="sweep：每只耳朵边停留多少秒")
     ap.add_argument("--via", default="front", choices=["front", "back", "alternate"],
                     help="sweep/pingpong：从脸前绕、从脑后绕，还是前后交替")
     ap.add_argument("--pass-dist", type=float, default=0.2, help="sweep/pingpong：穿过中间时离头中心的距离（米）")
     ap.add_argument("--ear-angle", type=float, default=100.0, help="sweep：贴耳的方位角（90=正侧方，100=略靠后）")
     ap.add_argument("--approach", type=float, default=0.25, help="sweep：每次换边改成\"从远处凑近\"的概率（0=关闭）")
     ap.add_argument("--style", default="ear", choices=list(STYLES),
-                    help="ear=贴耳加强（默认：嘴离耳约 1.7 cm，远耳额外压低 32 dB）；"
-                         "ku100=像真实 KU100 实录（远耳不额外压低、离耳约 6 cm、真实房间、KU100 原机音色）")
+                    help="ear=贴耳加强（默认），ku100=KU100 近耳轻语（带实测房间声，保留远耳和轻呼吸）")
     ap.add_argument("--channel", default="auto", choices=["auto", "left", "right", "mix"], help="立体声输入取哪个声道")
     ap.add_argument("--az", type=float, help="static/orbit 的方位角（度，0 前 90 右 180 后 270 左）")
-    ap.add_argument("--dist", type=float, help="sweep/pingpong 贴耳 / static 的距离（米，到头中心；默认 ear 0.105、ku100 0.15）")
+    ap.add_argument("--dist", type=float, help="sweep/pingpong 贴耳 / static 的距离（米，到头中心；默认 ear 0.105、ku100 0.11）")
     ap.add_argument("--radius", type=float, default=0.35, help="orbit 半径（米）")
     ap.add_argument("--period", type=float, help="orbit 一圈 / pingpong 一个来回的秒数")
     ap.add_argument("--ccw", action="store_true", help="orbit 逆时针转")
@@ -1625,24 +1688,24 @@ def main(argv=None) -> int:
     ap.add_argument("--min-hold", type=float, default=1.5, help="phrase：一个位置至少停留多久（秒）")
     ap.add_argument("--max-hold", type=float, default=9.0, help="phrase：一个位置最多停留多久，超过就在句中慢慢挪（秒）")
     ap.add_argument("--room", default=None, choices=["none", "real", "treated", "bedroom", "living"],
-                    help="房间声学：none=无（ear 风格默认）；real=KU100 实测真实房间（卧室混响时间，ku100 风格默认）；"
+                    help="房间声学：none=无，real=KU100 实测真实房间（两种风格默认），"
                          "treated/bedroom/living=合成房间")
-    ap.add_argument("--wet", type=float, default=-3.0, help="房间反射/混响电平偏移（dB）")
+    ap.add_argument("--wet", type=float, help="房间反射/混响电平偏移（dB，默认 ear -6、ku100 -1.5）")
     ap.add_argument("--isolation", type=float, default=None,
-                    help="人头麦单耳独占感：贴耳时远侧耳额外压低多少 dB（穿过中间时自动恢复，0=纯物理；默认 ear 32、ku100 0）")
-    ap.add_argument("--presence", type=float, default=3.0, help="贴耳时近耳的临场感（3.5 kHz）和空气感（9 kHz 以上），dB")
+                    help="人头麦单耳独占感：贴耳时远侧耳额外压低多少 dB（穿过中间时自动恢复，默认 ear 12、ku100 0）")
+    ap.add_argument("--presence", type=float, help="贴耳时近耳的临场感（3.5 kHz）和空气感（9 kHz 以上），dB")
     ap.add_argument("--ku100-eq", action="store_true", help="近耳音色改用 KU100 实测标定的校正曲线（高频更收）")
     ap.add_argument("--far-lf-cut", type=float, default=None,
-                    help="贴耳时远耳 320 Hz 以下再压低多少 dB（加大低频两耳差；默认 ear 12、ku100 0）")
-    ap.add_argument("--dark", type=float, default=0.0, help="贴耳时近耳 5 kHz 附近压低多少 dB（更\"暗\"的音色）")
-    ap.add_argument("--warmth", type=float, default=6.0, help="凑近时两耳共同的低频温暖感（dB，0 关闭）")
-    ap.add_argument("--ear-warmth", type=float, default=5.0,
+                    help="贴耳时远耳 320 Hz 以下再压低多少 dB（加大低频两耳差，默认 ear 4、ku100 0）")
+    ap.add_argument("--dark", type=float, help="贴耳时近耳 5 kHz 附近压低多少 dB（更\"暗\"的音色）")
+    ap.add_argument("--warmth", type=float, help="凑近时两耳共同的低频温暖感（dB，0 关闭）")
+    ap.add_argument("--ear-warmth", type=float,
                     help="贴耳时只给近耳加的低频（dB，0 关闭；KU100 实测近耳 250 Hz 比居中高 6–11 dB）")
     ap.add_argument("--micro", type=float, default=1.0, help="自然晃动幅度倍数（0 关闭，1 约 1.2 cm）")
-    ap.add_argument("--sway", type=float, default=1.0,
+    ap.add_argument("--sway", type=float,
                     help="忽远忽近：说话人在耳边随机地凑近、退开（0=关闭；1=标准：多数时间贴耳 1–2 cm，"
                          "每隔几秒往后让到 3.5–7 cm，偶尔 7–16 cm）")
-    ap.add_argument("--sway-follow", type=float, default=1.0,
+    ap.add_argument("--sway-follow", type=float,
                     help="跟着说话音量：声音大时往后让、轻声时更贴近，听着更舒服（0=关闭；1=每响 6 dB 退远一倍）")
     ap.add_argument("--sway-level", type=float, default=0.45,
                     help="退开时耳边音量保留物理衰减的比例（0=音量不变，1=完全按距离衰减；KU100 实录约 0.44）")
@@ -1671,10 +1734,12 @@ def main(argv=None) -> int:
     ap.add_argument("--headphone", default=None,
                     help="回放补偿：diffuse=通用扩散场（ear 风格默认）；native=KU100 原机音色（像真实 KU100 录音，ku100 风格默认）；"
                          "或耳机型号（如 HD600、DT770、K701、M50），用 TH Köln 在 KU100 上实测的补偿；list=列出型号")
-    ap.add_argument("--breath", type=float, default=6.0,
+    ap.add_argument("--breath", type=float,
                     help="贴耳气声增强：嘴贴近耳朵时，嗓音里轻的送气声 / 气息（2.5 kHz 以上）最多提高多少 dB；"
                          "响的齿音不提（0=关闭）")
-    ap.add_argument("--puff", type=float, default=1.0,
+    ap.add_argument("--breath-reach", type=float,
+                    help="近处气声范围（0–1）：身前等近处也保留部分气声增强，到头中心 20 cm 内最强，65 cm 处淡出（0=仅贴耳）")
+    ap.add_argument("--puff", type=float,
                     help="气流扑耳：送气时气流扑到贴着的那只耳朵上的低频脉冲（50–130 Hz，由嗓音自己的送气声导出，"
                          "不加噪声；0=关闭，1=标准）")
     ap.add_argument("--concha", type=float, default=4.0,
@@ -1689,7 +1754,8 @@ def main(argv=None) -> int:
                     help="耳廓选择：ku100（默认，人工头自己的耳廓）或真人耳廓 A–G（HUTUBS 实测，挑最像自己耳朵的那只）；list 列出")
     ap.add_argument("--soft-voice", type=float, default=0.0,
                     help="轻声化：按 ANSI S3.5 说话力度频谱，把嗓音往\"压低声音说\"的方向均衡（0=关闭，1=低一档力度）")
-    ap.add_argument("--deess", type=float, default=0.0, help="去齿音：齿音最多压低多少 dB（0=关闭，建议 4–8）")
+    ap.add_argument("--deess", type=float, help="去齿音：齿音最多压低多少 dB（0=关闭，建议 4–8）")
+    ap.add_argument("--sharp-soften", type=float, help="强辅音柔化：强辅音突出时，5 kHz 附近最多收轻多少 dB（0–8，0=关）")
     ap.add_argument("--start", type=float, help="只处理从这里开始（秒）")
     ap.add_argument("--duration", type=float, help="只处理这么长（秒）")
     ap.add_argument("--sr", type=int, default=FS, help="输出采样率")
@@ -1700,7 +1766,7 @@ def main(argv=None) -> int:
     for k, v in STYLES[a.style].items():      # 没有手动指定的参数按风格取默认值
         if getattr(a, k) is None:
             setattr(a, k, v)
-    a.az_set, a.dist_set = a.az is not None, a.dist is not None
+    a.az_set = a.az is not None
     if a.level_follow is None:
         a.level_follow = {"sweep": 0.2, "pingpong": 0.1, "orbit": 0.3, "phrase": 0.5}.get(a.mode, 1.0)
     if a.mode == "path" and not a.path:
@@ -1768,7 +1834,7 @@ def main(argv=None) -> int:
         az, r, n = traj_wander(tm, rng, a)
         desc = f"{n} 次走动"
     elif a.mode == "static":
-        az, r, desc = np.full(len(t), a.az if a.az_set else 270.0), np.full(len(t), a.dist or 0.15), "固定"
+        az, r, desc = np.full(len(t), a.az if a.az_set else 270.0), np.full(len(t), a.dist), "固定"
     else:
         az, r, n = traj_path(t, a.path)
         desc = f"{n} 个关键帧"
@@ -1814,20 +1880,21 @@ def main(argv=None) -> int:
         np.savetxt(a.save_trajectory, np.stack([t, az, r, el if el is not None else np.zeros(len(t))], 1)[::step],
                    delimiter=",", fmt="%.3f", header="t_sec,az_deg,dist_m,el_deg", comments="")
 
+    x = soften_sharp(x, a.sharp_soften)
     y = np.zeros((2, len(x)), np.float32)
     # 贴耳轻声、贴耳气声（气声增强 + 气流扑耳）：只作用于直达声（房间声仍用原来的人声）
     p_ear = closeness(az, r, el)
     xs = soften_near(x, p_ear, a.soft_near)
-    xs, puffs = breath_fx(xs, p_ear, a.breath, a.puff)
+    xs, puffs = breath_fx(xs, p_ear, a.breath, a.puff, r, a.breath_reach)
     xd = apply_warmth(xs, r, a.warmth)
     if puffs is not None:
-        xd = xd + puffs
         log(f"气流扑耳：脉冲峰值 {20 * np.log10(float(np.abs(puffs).max()) + 1e-12):.1f} dB（相对人声峰值）")
-    del xs, puffs
+    del xs
     direct = render_direct(xd, az, r, tab, a.level_follow, a.isolation, a.presence, a.ku100_eq, a.dark,
                            r_level=r_base if g_sway is not None else None, gain_b=g_sway, el_b=el, level_pos=base_pos,
-                           concha_db=a.concha, mouth=a.mouth / 100.0, far_shadow_db=a.far_shadow, pinna=load_pinna(a.pinna))
-    del xd
+                           concha_db=a.concha, mouth=a.mouth / 100.0, far_shadow_db=a.far_shadow, pinna=load_pinna(a.pinna),
+                           puffs=puffs)
+    del xd, puffs
     apply_ear_lf(direct, az, r, a.ear_warmth, a.far_lf_cut, el_b=el)
     if pb is None:
         y += direct

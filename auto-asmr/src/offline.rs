@@ -1107,6 +1107,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // 核对裁剪、错开时长与响度的测试显式关掉房间，避免把随输入变化的反射尾音计入时长。
+    fn without_room() -> Params {
+        Params { room: false, ..Params::default() }
+    }
+
     #[test]
     fn aligned_mix_trims_intro_and_preview_uses_the_same_audio() {
         use crate::dsp::testsig::test_song;
@@ -1122,7 +1127,7 @@ mod tests {
         let inputs = [MixInput { path: pa.clone(), voice: Voice::preset(0) }, MixInput { path: pb.clone(), voice: Voice::preset(1) }];
         let mut opts = ConvertOptions::new(pa.clone());
         opts.output = dir.join("mix.wav");
-        let run = |o: &ConvertOptions| convert_mix(o, &inputs, &Params::default(), MixOptions { align: true, ..Default::default() }, Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
+        let run = |o: &ConvertOptions| convert_mix(o, &inputs, &without_room(), MixOptions { align: true, ..Default::default() }, Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
         // 长度 = 共同部分（20 秒）；说明里写出 A 从 6 秒开始、B 的结尾裁掉 2 秒
         let rep = run(&opts);
         assert!((rep.seconds - 20.0).abs() < 0.02, "{}", rep.seconds);
@@ -1136,7 +1141,7 @@ mod tests {
         // 对齐之后再错开（左右双人的滑条）：长度多出这段延迟，右耳（第 2 个）比左耳正好晚这么多
         opts.output = dir.join("mix_delay.wav");
         let mo = MixOptions { align: true, delays: mix::stagger_delays(120.0, 2), ..Default::default() };
-        let rd = convert_mix(&opts, &inputs, &Params::default(), mo, Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
+        let rd = convert_mix(&opts, &inputs, &without_room(), mo, Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
         assert!((rd.seconds - 20.12).abs() < 0.02, "{}", rd.seconds);
         assert_eq!(rd.align_note, rep.align_note);
         let (l, r) = read_stereo(&opts.output);
@@ -1154,7 +1159,7 @@ mod tests {
         let pc = dir.join("c.wav");
         write_wav(&pc, &test_song(15.0, 99));
         let other = [inputs[0].clone(), MixInput { path: pc.clone(), voice: Voice::preset(1) }];
-        let r2 = convert_mix(&opts, &other, &Params::default(), MixOptions { align: true, ..Default::default() }, Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
+        let r2 = convert_mix(&opts, &other, &without_room(), MixOptions { align: true, ..Default::default() }, Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
         assert!((r2.seconds - 26.0).abs() < 0.02 && r2.align_note.contains("没有对齐"), "{} {}", r2.seconds, r2.align_note);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1174,7 +1179,7 @@ mod tests {
         let gap = |strength: f32| {
             let mut opts = ConvertOptions::new(pa.clone());
             opts.output = dir.join(format!("mix_{strength}.wav"));
-            let rep = convert_mix(&opts, &inputs, &Params::default(), MixOptions { balance: strength, ..Default::default() }, Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
+            let rep = convert_mix(&opts, &inputs, &without_room(), MixOptions { balance: strength, ..Default::default() }, Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
             let (l, r) = read_stereo(&opts.output);
             // 每 2 秒左右两边的响度差（跳过开头 2 秒）
             let s = 2 * FS_USIZE;
@@ -1223,7 +1228,7 @@ mod tests {
             opts.start = start;
             opts.duration = duration;
             opts.duo = Some(Duo::new(ms));
-            let rep = convert(&opts, &Params::default(), Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
+            let rep = convert(&opts, &without_room(), Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
             let (l, r) = read_stereo(&opts.output);
             (rep, l, r)
         };
@@ -1252,8 +1257,8 @@ mod tests {
         let mut zero = plain.clone();
         zero.output = dir.join("zero.wav");
         zero.duo = Some(Duo::new(0.0));
-        let a = convert(&plain, &Params::default(), Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
-        let b = convert(&zero, &Params::default(), Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
+        let a = convert(&plain, &without_room(), Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
+        let b = convert(&zero, &without_room(), Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
         assert!(b.duo_note.is_empty() && a.seconds == b.seconds);
         assert_eq!(std::fs::read(&plain.output).unwrap(), std::fs::read(&zero.output).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1472,7 +1477,7 @@ mod tests {
         let mut opts = ConvertOptions::new(pa.clone());
         opts.output = out.clone();
         let inputs = [MixInput { path: pa.clone(), voice: Voice::preset(0) }, MixInput { path: pb.clone(), voice: Voice::preset(1) }];
-        let rep = convert_mix(&opts, &inputs, &Params::default(), MixOptions::default(), Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
+        let rep = convert_mix(&opts, &inputs, &without_room(), MixOptions::default(), Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
         // 长度按最长的 B；响度精确归一化到目标
         assert!((rep.seconds - 12.0).abs() < 0.05, "{}", rep.seconds);
         assert!((rep.lufs - opts.lufs).abs() < 0.5, "{}", rep.lufs);
@@ -1488,15 +1493,15 @@ mod tests {
         // 一起移动：同样长度和响度；两个音源走同一套，所以报告的换耳次数就是一个音源的
         let mut fo = opts.clone();
         fo.output = dir.join("mix_follow.wav");
-        let rf = convert_mix(&fo, &inputs, &Params::default(), MixOptions { follow: true, ..Default::default() }, Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
+        let rf = convert_mix(&fo, &inputs, &without_room(), MixOptions { follow: true, ..Default::default() }, Arc::new(AtomicBool::new(false)), |_, _| {}).unwrap();
         assert!((rf.seconds - 12.0).abs() < 0.05 && (rf.lufs - opts.lufs).abs() < 0.5, "{} s {} LUFS", rf.seconds, rf.lufs);
         assert!(rf.n_moves >= 1, "一起移动应当换过边：{}", rf.n_moves);
         assert_eq!(rep.n_moves, 0, "各自固定不换边");
         // 只给一个音源、输出覆盖输入：拒绝
-        assert!(convert_mix(&opts, &inputs[..1], &Params::default(), MixOptions::default(), Arc::new(AtomicBool::new(false)), |_, _| {}).is_err());
+        assert!(convert_mix(&opts, &inputs[..1], &without_room(), MixOptions::default(), Arc::new(AtomicBool::new(false)), |_, _| {}).is_err());
         let mut bad = opts.clone();
         bad.output = pb.clone();
-        assert!(convert_mix(&bad, &inputs, &Params::default(), MixOptions::default(), Arc::new(AtomicBool::new(false)), |_, _| {}).is_err());
+        assert!(convert_mix(&bad, &inputs, &without_room(), MixOptions::default(), Arc::new(AtomicBool::new(false)), |_, _| {}).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

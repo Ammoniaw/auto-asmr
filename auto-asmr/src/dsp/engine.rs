@@ -469,11 +469,11 @@ pub struct Engine {
     hr: Hrir,
     hr_tmp: Hrir,
     hr_sp: Hrir,
-    xa: [f32; CTRL],
+    puff_left: (f32, f32),
     xr: [f32; CTRL],
     room_dl: [f32; ROOM_DELAY],
     room_dl_pos: usize,
-    xd: [f32; CTRL],
+    xd: [[f32; CTRL]; 2],
     dl: [f32; CTRL],
     dr: [f32; CTRL],
     in_pk: f32,
@@ -571,11 +571,11 @@ impl Engine {
             hr: Hrir::default(),
             hr_tmp: Hrir::default(),
             hr_sp: Hrir::default(),
-            xa: [0.0; CTRL],
+            puff_left: (0.0, 0.0),
             xr: [0.0; CTRL],
             room_dl: [0.0; ROOM_DELAY],
             room_dl_pos: 0,
-            xd: [0.0; CTRL],
+            xd: [[0.0; CTRL]; 2],
             dl: [0.0; CTRL],
             dr: [0.0; CTRL],
             in_pk: 0.0,
@@ -876,27 +876,8 @@ impl Engine {
         }
         if cl > 0.0 {
             if let Some(eq) = &cfg.derived.ear_eq {
-                let h = &mut self.hr.h[ipsi];
-                let mut he = [0f32; NTAP];
-                for (n, o) in he.iter_mut().enumerate() {
-                    let kmax = n.min(EAR_EQ_TAPS - 1);
-                    let mut s = 0.0;
-                    for k in 0..=kmax {
-                        s += eq[k] * h[n - k];
-                    }
-                    *o = s;
-                }
-                for i in 0..16 {
-                    let t = i as f32 / 15.0;
-                    he[NTAP - 16 + i] *= 0.5 * (1.0 + (std::f32::consts::PI * t).cos());
-                }
-                for (v, e) in h.iter_mut().zip(he.iter()) {
-                    *v += cl * (e - *v);
-                }
+                eq_blend(&mut self.hr.h[ipsi], eq, cl);
             }
-        }
-        // 贴耳时远耳的高频遮挡
-        if cl > 0.0 {
             if let Some(eq) = &cfg.derived.far_eq {
                 eq_blend(&mut self.hr.h[1 - ipsi], eq, cl);
             }
@@ -931,6 +912,8 @@ impl Engine {
 
         // 自身气息也可在近距离正面听见；气流扑耳仍只随贴耳程度渐入。
         self.breath.begin_block_at(cl, rc, p.breath_reach, p.breath_db, p.puff);
+        let left = if ipsi == 0 { 1.0 } else { 0.0 };
+        self.puff_left = (if self.primed { self.puff_left.1 } else { left }, left);
 
         // 近讲温暖感（两耳共同）、贴耳低频（近耳加、远耳减）
         let prox = ((0.6 - pose.r) / (0.6 - 0.13)).clamp(0.0, 1.0);
@@ -1049,7 +1032,6 @@ impl Engine {
             let (a, thin) = self.breath_tone.process(a, tone);
             // 音色校正：直达声和房间声都经过它
             let a = if self.tone_run { self.tone.iter_mut().fold(a, |v, f| f.process(v)) } else { a };
-            self.xa[i] = a;
             // 房间声的输入和直达声一样多延后几个样本（分数延时插值器的固定时延），两者的相对时间与 Python 版一致
             self.xr[i] = self.room_dl[self.room_dl_pos];
             self.room_dl[self.room_dl_pos] = if self.room_hp_run { self.room_hp.iter_mut().fold(a, |v, f| f.process(v)) } else { a };
@@ -1063,19 +1045,19 @@ impl Engine {
             } else {
                 a
             };
-            self.xd[i] = if breath_on {
-                // 只作用于直达声；房间声仍用原来的人声
-                let (ab, pf) = self.breath.process(a, wp);
-                ab + gb * self.warm_lp.process(ab) + pf * (1.0 + puff_boost * thin)
-            } else {
-                a + gb * self.warm_lp.process(a)
-            };
+            // 气声随人声到达两耳。气流是近侧话筒局部的风压，换边时平滑交接。
+            let (voice, puff) = if breath_on { self.breath.process(a, wp) } else { (a, 0.0) };
+            let mut direct = voice + gb * self.warm_lp.process(voice);
             if rumble_on {
                 // 耳内低频：由输入自己的包络导出，加在直达声的输入上，由近耳的响应送到伸进去的那只耳朵
-                self.xd[i] += self.contact.process(a, wp);
+                direct += self.contact.process(a, wp);
             }
+            let puff = puff * (1.0 + puff_boost * thin);
+            let left = self.puff_left.0 + (self.puff_left.1 - self.puff_left.0) * wp;
+            self.xd[0][i] = direct + puff * left;
+            self.xd[1][i] = direct + puff * (1.0 - left);
         }
-        self.direct.process(&self.xd[..m], ph, &mut self.dl[..m], &mut self.dr[..m]);
+        self.direct.process_pair([&self.xd[0][..m], &self.xd[1][..m]], ph, &mut self.dl[..m], &mut self.dr[..m]);
         if p.inear_cm > 0.0 && p.canal_db > 0.0 {
             // 耳道共鸣：只作用在伸进去的那只耳朵上（另一只的反馈系数为 0，原样通过）
             for i in 0..m {
@@ -1394,6 +1376,25 @@ mod tests {
         10.0 * (e / x.len() as f64 + 1e-30).log10() as f32
     }
 
+    /// 在同一段轻语上开关气流，远耳和房间反射都不该出现第二份风压。
+    #[test]
+    fn puff_is_local_to_the_near_ear() {
+        let x = crate::dsp::testsig::test_voice(0.6);
+        for az in [90.0, 270.0, 0.0] {
+            let p = Params { mode: MotionMode::Manual, manual_az: az, manual_dist: 0.11, ..Params::default().style_ku100() };
+            let (l, r) = render(p.clone(), &x);
+            let (dry_l, dry_r) = render(Params { puff: 0.0, ..p }, &x);
+            for (ear, (wet, dry)) in [(270.0, (l, dry_l)), (90.0, (r, dry_r))] {
+                let diff: Vec<_> = wet.iter().zip(&dry).map(|(a, b)| a - b).collect();
+                if az == ear {
+                    assert!(band_db(&diff, 50.0, 130.0) > -65.0);
+                } else {
+                    assert!(diff.iter().all(|&v| v == 0.0), "方位 {az}°，耳侧 {ear}°");
+                }
+            }
+        }
+    }
+
     /// 两口同频谱的呼吸相差 12 dB，间隔足以让房间尾音衰减。
     #[test]
     fn breath_style_preserves_side_pauses_and_dynamics() {
@@ -1481,7 +1482,7 @@ mod tests {
             let (l, r) = render(p, x);
             10.0 * ((l[fs..].iter().chain(&r[fs..]).map(|v| (v * v) as f64).sum::<f64>() / (2 * fs) as f64) + 1e-30).log10() as f32
         };
-        let dry = Params { mode: MotionMode::Static, static_az: 0.0, ear_dist: 0.75, level_follow: 1.0, warmth_db: 0.0, sway: 0.0, sway_follow: 0.0, micro: 0.0, updown: 0.0, ..Params::default() };
+        let dry = Params { room: false, mode: MotionMode::Static, static_az: 0.0, ear_dist: 0.75, level_follow: 1.0, warmth_db: 0.0, sway: 0.0, sway_follow: 0.0, micro: 0.0, updown: 0.0, ..Params::default() };
         let at = |lowcut: f32, f: f32| level(Params { lowcut_hz: lowcut, ..dry.clone() }, &tone(f)) - level(Params { lowcut_hz: lowcut, ..dry.clone() }, &tone(1000.0));
         let (v40, v20) = (at(40.0, 30.0), at(20.0, 30.0));
         assert!(v20 - v40 > 4.0, "30 Hz 相对 1 kHz：低切 40 Hz 时 {v40:.1} dB，20 Hz 时 {v20:.1} dB");
@@ -1502,7 +1503,7 @@ mod tests {
     fn tone_correction_flattens_the_overall_spectrum_and_leaves_the_ear_difference_alone() {
         let mut rng = crate::dsp::rng::Rng::new(77);
         let x: Vec<f32> = (0..4 * FS as usize).map(|_| 0.05 * rng.uniform(-1.0, 1.0)).collect();
-        let p = Params { mode: MotionMode::Static, static_az: 30.0, ear_dist: 0.75, level_follow: 1.0, isolation_db: 0.0, warmth_db: 0.0, sway: 0.0, sway_follow: 0.0, micro: 0.0, updown: 0.0, lowcut_hz: 20.0, ..Params::default() };
+        let p = Params { room: false, sharp_soften_db: 0.0, mode: MotionMode::Static, static_az: 30.0, ear_dist: 0.75, level_follow: 1.0, isolation_db: 0.0, warmth_db: 0.0, sway: 0.0, sway_follow: 0.0, micro: 0.0, updown: 0.0, lowcut_hz: 20.0, ..Params::default() };
         let bands = [(200.0, 400.0), (800.0, 1600.0), (3000.0, 5000.0)];
         let sum = |l: &[f32], r: &[f32], lo: f32, hi: f32| 10.0 * (10f32.powf(band_db(l, lo, hi) / 10.0) + 10f32.powf(band_db(r, lo, hi) / 10.0)).log10();
         let measure = |tone: f32| {

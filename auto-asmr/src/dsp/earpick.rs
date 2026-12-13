@@ -14,7 +14,7 @@
 //!    幅度跟着这一下的速度走，再乘上几个时间尺度的随机起伏（表面的粗细不匀）。
 //! 3. **颗粒**（3 kHz 以上）。实录的高频是一颗一颗的：每秒 40–100 个比周围高 12 dB 以上的"咔嗒"，每个不到
 //!    0.4 ms，占了高频能量的四成到九成，幅度是长尾的（越大的越少，按幂律）——这是稀疏的冲击（刮擦）。
-//!    泊松过程出冲击，幅度按帕累托分布，和一层高斯的"嘶"一起过高频那一路滤波器。高频的强弱只跟着摩擦声的
+//!    泊松过程出冲击，密度随速度和接触力度改变，幅度按帕累托分布，和一层"嘶"一起过高频滤波器。高频的强弱只跟着摩擦声的
 //!    0.37–1 次方走（实录：棉签、挖耳勺的摩擦声响 10 dB，高频只响 3–5 dB）。
 //! 4. **耳道共鸣**。工具和话筒之间剩下的那段耳道是一根一头堵住的短管：在耳道口约 3 kHz，伸到最里面约 11 kHz。
 //!    工具慢慢地进、在里面停一会儿、再退出来（一个来回 2–6 秒），每一下再带一点小的进出；共振峰跟着滑。
@@ -22,7 +22,7 @@
 //!    只在被掏的那只耳朵里。棉签是连续的粉红谱隆隆声；挖耳勺每刮一下是一个约 37 Hz 的衰减振荡（刮完还响一会儿）。
 //!    噪声乘上摩擦声的包络，再过共振器 / 粉红滤波器；太响时自动收住，免得限制器把人声一起压低。
 //! 6. **位置**。接触声就发生在耳朵上，不经过 HRTF，直接进被掏的那只耳朵；另一只耳朵几乎听不到
-//!    （挖耳勺有一点穿过头壳传过去的声音：1.2 kHz 附近的窄带，低 36 dB）。按「换耳频率」不定时地换边，
+//!    （挖耳勺和棉签有微弱的中频传到另一侧，棉签指定单侧时关闭）。按「换耳频率」不定时地换边，
 //!    「双耳同时」时两只手一起动：节奏相同（差几十毫秒），两边的声音各算各的。
 //! 7. **工具**（[`PickTool`]）。每种工具是一组数：两路滤波器、颗粒的多少和长尾、高频跟不跟手、低频的样子、
 //!    一下一下的轻重起伏、三种手法各占多少。
@@ -84,9 +84,7 @@ struct Tool {
     air_exp: f32,
     /// 耳道共鸣的峰高（dB）；0 = 耳道被堵死，没有。
     canal_db: f32,
-    /// 耳内低频：「耳内低频」50 时的标定值（dB）——照它生成，量出来每一下"20–160 Hz 比 300–2000 Hz 的摩擦声高多少"的
-    /// 中位数和实录一样（棉签 +10.7，挖耳勺 +24，手指 +10.5，绒毛棒 +17.8，毛刷 +11.1 dB；标定值比它们大，
-    /// 因为低频只跟着摩擦声幅度的 [`LF_EXP`] 次方走）；共振的频率和 Q；共振那一份、粉红那一份各占多少（幅度）。
+    /// 一般力度下 20–160 Hz 相对摩擦声 300–2000 Hz 的标定值（dB）。最终输出另有慢包络和上限。
     lf_db: f32,
     lf_f0: f32,
     lf_q: f32,
@@ -120,16 +118,16 @@ struct Tool {
 static TOOLS: [Tool; 5] = [
     // 棉签：按 KU100 实录拟合（两只耳朵各十几分钟的中位谱，均方根误差 0.8 dB）
     Tool {
-        rub: Rub { gain_db: 9.70, hp: 150.0, pk: [Peak(431.0, 3.36, -11.9), Peak(435.0, 5.00, 12.0), Peak(2695.0, 0.89, 8.3)], lp: [(243.0, 0.40), (2270.0, 0.51)] },
-        air: Air { gain_db: -33.0, hp: 1456.0, pk: [Peak(4299.0, 0.72, -7.3), Peak(6485.0, 4.94, -0.7)], lp: 13169.0 },
+        rub: Rub { gain_db: 9.70, hp: 150.0, pk: [Peak(431.0, 3.36, -11.9), Peak(435.0, 5.00, 12.0), Peak(2695.0, 0.89, 8.3)], lp: [(243.0, 0.40), (2050.0, 0.51)] },
+        air: Air { gain_db: -40.5, hp: 1456.0, pk: [Peak(4299.0, 0.72, -7.3), Peak(6485.0, 4.94, -0.7)], lp: 13169.0 },
         click_frac: 0.45,
-        click_rate: 120.0,
+        click_rate: 155.0,
         click_k: 2.4,
-        click_cap: 10.0,
+        click_cap: 7.0,
         click_hp: 6000.0,
         air_exp: 0.37,
         canal_db: 10.0,
-        lf_db: 19.1,
+        lf_db: 17.5,
         lf_f0: 40.0,
         lf_q: 1.0,
         lf_mix: [0.0, 1.0],
@@ -144,21 +142,21 @@ static TOOLS: [Tool; 5] = [
         lobe_sd: 7.0,
         sweep_cv: 0.45,
         sweep_gamma: 0.7,
-        cross_db: None,
+        cross_db: Some(-39.0),
         cal_db: -4.1,
     },
     // 挖耳勺：同一段实录的后半（六段共 46 分钟）。一下一下的刮，每下一个约 37 Hz 的闷响
     Tool {
         rub: Rub { gain_db: 11.17, hp: 150.0, pk: [Peak(373.0, 5.00, -1.8), Peak(400.0, 0.40, -5.3), Peak(1071.0, 2.01, 1.8)], lp: [(217.0, 0.40), (2690.0, 0.82)] },
-        air: Air { gain_db: -35.5, hp: 1204.0, pk: [Peak(4649.0, 1.41, -5.7), Peak(10380.0, 0.50, -7.4)], lp: 13581.0 },
-        click_frac: 0.80,
-        click_rate: 350.0,
+        air: Air { gain_db: -40.0, hp: 1204.0, pk: [Peak(4649.0, 1.41, -5.7), Peak(10380.0, 0.50, -7.4)], lp: 13581.0 },
+        click_frac: 0.70,
+        click_rate: 400.0,
         click_k: 1.4,
-        click_cap: 32.0,
+        click_cap: 16.0,
         click_hp: 0.0,
         air_exp: 0.45,
         canal_db: 5.0,
-        lf_db: 33.4,
+        lf_db: 36.4,
         lf_f0: 40.0,
         lf_q: 2.0,
         lf_mix: [1.0, 0.10],
@@ -297,14 +295,14 @@ const ROUGH_TAU: [f32; 3] = [0.08, 0.02, 0.005];
 const AIR_TAU: f32 = 0.03;
 const AIR_SIGMA: f32 = 0.45;
 const LF_TAU: f32 = 0.2;
-const LF_SIGMA: f32 = 0.8;
+const LF_SIGMA: f32 = 0.34;
 /// 耳内低频的幅度跟着摩擦声幅度的这个幂次走：实录里每一下的"低频 − 摩擦声"在 4–18 dB 之间变（棉签），
 /// 摩擦声轻的那一下低频相对更足；两者包络的相关 0.5–0.8。
-const LF_EXP: f32 = 0.35;
+const LF_EXP: f32 = 0.90;
 /// 低频那一路的高通（Hz）；低通按工具取（两个二阶串起来，裙边不漏到摩擦声的频段）。
 /// 低频的包络比摩擦声的慢：一阶平滑的时间常数（秒）。腔体里的压力跟着工具的位移走，不跟着每一颗小颗粒；
 /// 实录里两者包络的相关只有 0.3–0.8。
-const LF_ENV_TAU: f32 = 0.09;
+const LF_ENV_TAU: f32 = 0.008;
 const LF_HP: f32 = 18.0;
 /// 耳内低频的均方根最高到"人声的目标响度 + 这么多 dB"（dBFS），再强就收住（收的是响度，不是削波形）。
 const LF_CAP_DB: f32 = -4.0;
@@ -363,7 +361,8 @@ fn ou_step(x: &mut f32, a: f32, n: f32) {
 /// 「明暗」（0–1，0.5 = 这种工具本来的样子）：摩擦声的高端上移多少个倍频程，高频那一路加多少 dB。
 fn tone_shift(tone: f32) -> (f32, f32) {
     let d = 2.0 * (tone.clamp(0.0, 1.0) - 0.5);
-    (1.2 * d, 10.0 * d)
+    // 降低摩擦声的低通也会减少中频，偏暗处再多收 2 dB 细沙声，保持明暗对比。
+    (1.2 * d, 10.0 * d + 2.0 * d.min(0.0))
 }
 
 /// 摩擦声那一路的滤波器。`oct`：高端上移多少个倍频程（「明暗」）；`fj`：这一下的快慢带来的频率倍数。
@@ -571,7 +570,7 @@ impl PickSetup {
             lf_res,
             lf_mix,
             lf_rms: (p_lf * 2.0 / FS).sqrt(),
-            cross_gain: tl.cross_db.map_or(0.0, db_to_lin),
+            cross_gain: if p.pick_tool == PickTool::Swab && p.pick_side.abs() >= 100.0 { 0.0 } else { tl.cross_db.map_or(0.0, db_to_lin) },
             moves: p.pick_move.max(0.0),
             side: (p.pick_side / 100.0).clamp(-1.0, 1.0),
             both: (p.pick_both / 100.0).clamp(0.0, 1.0),
@@ -1001,7 +1000,7 @@ struct Ear {
     lf_a: [f32; 2],
     comb_d: [f32; 2],
     /// 颗粒：累计到 `click_next` 就出一个。
-    click_on: bool,
+    click_rate: f32,
     click_live: bool,
     click_acc: f32,
     click_next: f32,
@@ -1038,7 +1037,7 @@ impl Ear {
             air_a: [0.0; 2],
             lf_a: [0.0; 2],
             comb_d: [d; 2],
-            click_on: false,
+            click_rate: 0.0,
             click_live: false,
             click_acc: 0.0,
             click_next,
@@ -1065,6 +1064,19 @@ impl Ear {
         self.rub_a[0] != 0.0 || self.rub_a[1] != 0.0 || self.air_a[0] != 0.0 || self.air_a[1] != 0.0 || self.lf_a[0] != 0.0 || self.lf_a[1] != 0.0
     }
 
+    /// 一趟里接触越紧、移动越快，单位时间内扫过的细小凸起越多。掉头时自然稀疏。
+    fn grain_rate(drive: f32, speed: f32) -> f32 {
+        let load = drive / (drive + D_REF);
+        (0.15 + 1.7 * load) * speed
+    }
+
+    /// 施力和收手走同一个压力模型，避免刚离开耳道时突然跳过起伏和软限幅。
+    fn pressure(&self, s: &PickSetup, gain: f32, cap: f32) -> f32 {
+        let Some(lf) = s.lf_gain else { return 0.0 };
+        let a = lf * self.lf_env * (LF_SIGMA * self.ou_lf - LF_SIGMA * LF_SIGMA).exp();
+        a / (1.0 + (gain * a * s.lf_rms / cap).powi(2)).sqrt()
+    }
+
     /// 生成这一块里的 `near.len()` 个样本：被掏的这只耳朵加到 `near`，另一只耳朵听到的那一点加到 `far`。
     fn render(&mut self, s: &PickSetup, phase: usize, near: &mut [f32], far: &mut [f32], n_clicks: &mut u64) {
         if self.quiet >= QUIET_AFTER {
@@ -1082,8 +1094,8 @@ impl Ear {
             // 高频：一层"嘶"加上颗粒
             let mut e = s.hiss * (self.rng.unit() - 0.5) * SQRT_12;
             let mut click = 0f32;
-            if self.click_on {
-                self.click_acc += s.click_p;
+            if self.click_rate > 0.0 {
+                self.click_acc += self.click_rate;
                 if self.click_acc >= self.click_next {
                     self.click_acc -= self.click_next;
                     self.click_next = -self.rng.unit().max(1e-7).ln();
@@ -1262,6 +1274,8 @@ impl EarPick {
         self.hand.advance(end, &s, !self.off, &mut self.n_strokes, &mut self.n_bouts, &mut self.n_moves);
         let tl = s.tool;
         let cap = db_to_lin(ref_lufs + LF_CAP_DB);
+        // 关停和调低音量时，实际增益在淡出过程里仍大于目标值。
+        let peak_gain = self.gain.max(self.gain_t);
         ou_step(&mut self.ou_both, self.rough_c[0], self.rng_m.normal());
         for (e, ear) in self.ears.iter_mut().enumerate() {
             (ear.rub_a[0], ear.air_a[0], ear.lf_a[0], ear.comb_d[0]) = (ear.rub_a[1], ear.air_a[1], ear.lf_a[1], ear.comb_d[1]);
@@ -1275,16 +1289,13 @@ impl EarPick {
             let t = self.hand.touch(end, e, s.depth);
             if t.drive <= 1e-4 {
                 (ear.rub_a[1], ear.air_a[1]) = (0.0, 0.0);
-                ear.click_on = false;
+                ear.click_rate = 0.0;
                 // 手一停，低频的包络很快落下去：剩下的是共振器自己的余振（实录里挖耳勺刮完还响 0.1–0.2 秒）
                 ear.lf_env *= self.lf_rel_c;
                 if ear.lf_env < 1e-4 {
                     ear.lf_env = 0.0;
                 }
-                ear.lf_a[1] = match s.lf_gain {
-                    Some(lf) if ear.lf_env > 0.0 => lf * ear.lf_env,
-                    _ => 0.0,
-                };
+                ear.lf_a[1] = ear.pressure(&s, peak_gain, cap);
                 continue;
             }
             if t.id != ear.stroke {
@@ -1314,16 +1325,11 @@ impl EarPick {
             ear.rub_a[1] = s.rub_gain * d;
             // 高频只跟着摩擦声的 air_exp 次方走；一般力度（D_REF）下两路的比例就是实录的中位谱
             ear.air_a[1] = s.air_gain * D_REF * (d / D_REF).powf(tl.air_exp) * (AIR_SIGMA * ear.ou_air - AIR_SIGMA * AIR_SIGMA).exp();
-            ear.click_on = s.click_p > 0.0 && t.drive > 0.02;
-            ear.lf_a[1] = match s.lf_gain {
-                Some(lf) => {
-                    ear.lf_env = self.lf_env_c * ear.lf_env + (1.0 - self.lf_env_c) * (d / D_REF).powf(LF_EXP);
-                    let a = lf * ear.lf_env * (LF_SIGMA * ear.ou_lf - LF_SIGMA * LF_SIGMA).exp();
-                    // 太强时收住
-                    a / (1.0 + (self.gain_t * a * s.lf_rms / cap).powi(2)).sqrt()
-                }
-                None => 0.0,
-            };
+            ear.click_rate = s.click_p * Ear::grain_rate(d, t.fj);
+            // 低端转折频率上移时，接触更紧，耳道内的压力也跟着增大。
+            let pressure = (d / D_REF).powf(LF_EXP) * 2f32.powf(color);
+            ear.lf_env = self.lf_env_c * ear.lf_env + (1.0 - self.lf_env_c) * pressure;
+            ear.lf_a[1] = ear.pressure(&s, peak_gain, cap);
             ear.comb_d[1] = CanalComb::delay(canal_len(t.depth));
             if was_silent {
                 ear.comb_d[0] = ear.comb_d[1];
@@ -1446,6 +1452,26 @@ pub mod tests {
     }
 
     #[test]
+    fn grain_rate_follows_contact_and_pressure_is_limited_on_release() {
+        let reference = Ear::grain_rate(D_REF, 1.0);
+        assert!((reference - 1.0).abs() < 1e-5);
+        assert!(Ear::grain_rate(0.01, 1.0) < 0.5 * reference);
+        assert!(Ear::grain_rate(D_REF, 1.3) > reference);
+        let p = Params { pick_lows: 100.0, pick_level: 100.0, ..Params::default().pick_scoop() };
+        let s = Arc::new(PickSetup::new(&p, None).unwrap());
+        let mut k = EarPick::new(s.clone(), 1, None);
+        k.prime_gain(-16.0);
+        k.set_off(); // 不排新的手势，模拟很重的一下之后工具刚离开耳道。
+        k.ears[0].lf_env = 5.0;
+        let cap = db_to_lin(-16.0 + LF_CAP_DB);
+        for _ in 0..40 {
+            k.control(-16.0);
+            let rms = k.ears[0].lf_a[1] * s.lf_rms * k.gain;
+            assert!(rms > 0.0 && rms <= 1.001 * cap, "收手时的低频振幅 {rms}，上限 {cap}");
+        }
+    }
+
+    #[test]
     fn stays_in_one_ear_changes_sides_and_can_do_both_at_once() {
         // 只在右耳 / 只在左耳：另一只耳朵完全没有声音（棉签），不换边
         for side in [100.0f32, -100.0] {
@@ -1467,9 +1493,15 @@ pub mod tests {
         assert!((8..=26).contains(&k.n_moves), "换耳 {} 次", k.n_moves);
         let d = band_db(&r, 300.0, 6000.0) - band_db(&l, 300.0, 6000.0);
         assert!(d.abs() < 8.0, "两只耳朵的摩擦声差 {d:.1} dB");
-        // 一次只掏一只：任何时刻（50 ms 一格）不会两只耳朵同时响
-        let both_loud = l.chunks(2400).zip(r.chunks(2400)).filter(|(a, b)| a.iter().any(|v| v.abs() > 1e-3) && b.iter().any(|v| v.abs() > 1e-3)).count();
-        assert_eq!(both_loud, 0);
+        // 一次只掏一只。棉签远耳只收到很轻的传声，任何有明显接触声的 50 ms 窗两耳都应有明显级差。
+        let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+        for (a, b) in l.chunks(2400).zip(r.chunks(2400)) {
+            let (a, b) = (rms(a), rms(b));
+            assert!(a.min(b) < 1e-5 || a.min(b) < 0.02 * a.max(b));
+        }
+        let (l, r, _) = render(&Params { pick_move: 0.0, ..swab() }, 30.0, 4096);
+        let ild = (band_db(&l, 300.0, 2000.0) - band_db(&r, 300.0, 2000.0)).abs();
+        assert!((45.0..65.0).contains(&ild), "棉签两耳中频差 {ild:.1} dB");
         // 不换
         let (_, _, k) = render(&Params { pick_move: 0.0, ..swab() }, 240.0, 4096);
         assert_eq!(k.n_moves, 0);

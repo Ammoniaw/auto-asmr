@@ -238,6 +238,7 @@ pub struct Params {
     /// 去齿音最多压低多少 dB（0 = 关闭）。
     pub deess_db: f32,
     /// 强辅音柔化：只在约 5 kHz 的频带突出且较响时局部衰减，dB；0 = 关闭。
+    #[serde(default)] // 旧文件没有这项时仍关闭，避免给听歌或掏耳加上人声处理。
     pub sharp_soften_db: f32,
     /// 轻声化（ANSI S3.5 说话力度均衡），0 = 关闭。
     pub soft_voice: f32,
@@ -351,13 +352,13 @@ impl Default for Params {
     fn default() -> Self {
         Params {
             ear_dist: EAR_R,
-            isolation_db: 32.0,
+            isolation_db: 12.0,
             presence_db: 3.0,
             ku100_eq: false,
             dark_db: 0.0,
-            warmth_db: 6.0,
-            ear_warmth_db: 5.0,
-            far_lf_cut_db: 12.0,
+            warmth_db: 5.0,
+            ear_warmth_db: 4.0,
+            far_lf_cut_db: 4.0,
             breath_db: 6.0,
             breath_reach: 0.0,
             puff: 1.0,
@@ -403,14 +404,14 @@ impl Default for Params {
             updown_period: 9.0,
             updown_random: 0.6,
             over_top: 0.0,
-            room: false,
-            wet_db: -3.0,
+            room: true,
+            wet_db: -6.0,
             static_ambience: false,
             playback: Playback::Diffuse,
             denoise: false,
             denoise_db: DENOISE_MAX_DB,
             deess_db: 0.0,
-            sharp_soften_db: 0.0,
+            sharp_soften_db: 3.0,
             soft_voice: 0.0,
             stereo_width: 0.0,
             tone: 0.0,
@@ -488,7 +489,7 @@ impl Params {
         self
     }
 
-    /// 贴耳加强（默认）：嘴离耳约 1.7 cm，远耳额外压低 32 dB，不加房间，左右耳慢慢穿梭。
+    /// 贴耳加强（默认）：嘴离耳约 1.7 cm，远耳直达声额外压低最多 12 dB，保留微弱的双耳反射。
     pub fn style_ear(self) -> Self {
         self.style_base()
     }
@@ -497,18 +498,20 @@ impl Params {
     /// 低频气流集中在耳侧。距离、走位与人声参数的整轨对照见 doc/effects.md。
     pub fn style_ku100(self) -> Self {
         let mut p = self.style_base();
-        p.ear_dist = 0.115;
+        p.ear_dist = 0.11;
         p.isolation_db = 0.0;
         p.far_lf_cut_db = 0.0;
-        p.breath_db = 12.0;
+        p.breath_db = 11.0;
         p.breath_reach = 0.9;
+        p.puff = 0.85;
         p.presence_db = 4.0;
-        p.warmth_db = 5.0;
-        p.ear_warmth_db = 4.0;
+        p.warmth_db = 3.5;
+        p.ear_warmth_db = 3.0;
         p.dark_db = 2.0;
         p.deess_db = 4.0;
         p.sharp_soften_db = 4.0;
         p.room = true;
+        p.wet_db = -1.5;
         p.playback = Playback::Native;
         p.mode = MotionMode::Random;
         p.level_follow = 0.2;
@@ -526,6 +529,8 @@ impl Params {
         let mut p = self.style_base();
         p.playback = Playback::Native;
         p.room = true;
+        p.wet_db = -3.0;
+        p.sharp_soften_db = 0.0;
         p.ear_dist = 0.15;
         p.ear_angle = 80.0;
         p.isolation_db = 0.0;
@@ -561,6 +566,12 @@ impl Params {
         let mut p = self.style_base();
         p.ear_dist = R_MIN;
         p.isolation_db = 40.0;
+        p.far_lf_cut_db = 12.0;
+        p.warmth_db = 6.0;
+        p.ear_warmth_db = 5.0;
+        p.sharp_soften_db = 0.0;
+        p.room = false;
+        p.wet_db = -3.0;
         p.playback = Playback::Native;
         p.presence_db = 0.0;
         p.breath_db = 0.0;
@@ -602,6 +613,7 @@ impl Params {
         p.ear_dist = 0.75;
         p.level_follow = 1.0;
         // 人声用的效果全部关掉
+        p.sharp_soften_db = 0.0;
         p.isolation_db = 0.0;
         p.far_lf_cut_db = 0.0;
         p.ear_warmth_db = 0.0;
