@@ -1,9 +1,7 @@
 //! 背景雨声、呼吸音和自动掏耳单独输出：hook 层自己开一条 AAudio 输出流（48 kHz 立体声）播放它们，网页暂停、换网页时也不断。
 //!
-//! 做法和桌面版引擎里的完全一样（`engine::sync_rain` / `sync_breath` / `sync_pick` + `engine::render_extras`）：按「目标响度」定音量，
-//! 再乘输出增益、过限制器。网页声音的处理器用的是去掉背景音和呼吸音的配置（见 [`crate::settings`]），所以不会有两份。
-//! 和桌面版的一个区别：桌面版这两样和人声共用一个限制器，这里各有各的；它们比人声低十几 dB，两者相加
-//! 超过峰值上限的余量很小。（名字里的"雨"是历史原因：呼吸音是后来加进这条输出流的。）
+//! 三种声音按「目标响度」和各自的音量混合，共用这条流的峰值限制器。「输出增益」只调主音频。
+//! 网页声音的处理器会去掉这三种声音（见 [`crate::settings`]），避免重复播放。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, TryLockError};
@@ -105,7 +103,7 @@ impl RainOut {
         }
         self.sync_config();
         let p = &self.cfg.params;
-        let (target, gain, ceiling) = (p.target_lufs, db_to_lin(p.out_gain_db), db_to_lin(p.ceiling_db - 0.1));
+        let (target, ceiling) = (p.target_lufs, db_to_lin(p.ceiling_db - 0.1));
         let n = data.len() / 2;
         let mut done = 0;
         while done < n {
@@ -116,7 +114,7 @@ impl RainOut {
                 r.fill(0.0);
             }
             for i in 0..m {
-                let (a, b) = self.limiter.process(l[i] * gain, r[i] * gain, ceiling);
+                let (a, b) = self.limiter.process(l[i], r[i], ceiling);
                 data[(done + i) * 2] = a;
                 data[(done + i) * 2 + 1] = b;
             }
@@ -129,5 +127,49 @@ impl RainOut {
 impl Default for RainOut {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{provide_repo_data, update_params, TEST_LOCK};
+    use auto_asmr::dsp::params::Params;
+
+    #[test]
+    fn standalone_extras_ignore_output_gain_even_when_it_changes() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        provide_repo_data();
+        let original = full_cfg().params.clone();
+        for (name, preset) in [
+            ("雨声", Params::default().bg_rain_night()),
+            ("呼吸音", Params::default().blow_pillow()),
+            ("自动掏耳", Params::default().pick_swab()),
+        ] {
+            let render = |first, second| {
+                update_params(|p| {
+                    *p = Params { out_gain_db: first, ..preset.clone() };
+                    Ok(())
+                }).unwrap();
+                let mut stream = RainOut::new();
+                let mut audio = vec![0.0; 4 * 48_000 * 2];
+                let (a, b) = audio.split_at_mut(2 * 48_000 * 2);
+                assert!(stream.render(a));
+                update_params(|p| {
+                    p.out_gain_db = second;
+                    Ok(())
+                }).unwrap();
+                assert!(stream.render(b));
+                audio
+            };
+            let reference = render(0.0, 0.0);
+            let changed = render(-60.0, 12.0);
+            assert!(reference.iter().any(|v| v.abs() > 1e-4), "{name}没有声音");
+            assert!(reference == changed, "{name}受输出增益影响");
+        }
+        update_params(|p| {
+            *p = original;
+            Ok(())
+        }).unwrap();
     }
 }

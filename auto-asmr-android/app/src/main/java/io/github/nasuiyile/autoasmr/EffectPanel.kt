@@ -157,13 +157,13 @@ fun EffectPanel(
             }
         }
         item {
-            // 降噪和输出增益放在一起：都是随手要调的。输出增益只管实时听到的音量（文件转换不用它），所以不放在「输出」组里
+            // 降噪和输出增益放在一起：都是随手要调的。输出增益只管实时和试听的主音频（文件转换不用它），所以不放在「输出」组里
             Section {
                 spec.optJSONObject("denoise")?.let { SliderItem(it, p, true) }
                 outGain?.let {
                     SliderItem(it, p, true)
                     Text(
-                        "只在实时 / 试听时起作用（相当于耳机音量）；转换文件不用它",
+                        "只调实时和试听的主音频。背景音、自动呼吸音和自动掏耳各自调节，文件转换不受影响。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

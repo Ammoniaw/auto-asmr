@@ -634,7 +634,7 @@ impl Mixer {
             // 与单个音源的实时引擎相同的收尾：有任何一个音源在说话时测响度
             let speaking = self.engines.iter().any(|e| e.tele.act > 0.5);
             let p = &self.cfg.params;
-            let gain = db_to_lin(p.out_gain_db);
+            let main_gain = db_to_lin(p.out_gain_db);
             let ceiling = db_to_lin(p.ceiling_db - 0.1);
             // "和原声一样响"：输入的响度 = 各音源（乘上各自的增益）K 加权之后的功率之和；只有一个音源时按"放进两个声道"算
             let match_on = p.match_on();
@@ -649,13 +649,9 @@ impl Mixer {
                     }
                 }
             }
-            // 背景音、呼吸音、自动掏耳：相加之后加一份，和单个音源的引擎一样在自动响度之后、限制器之前
-            let rain_on = if self.rain.is_some() || self.breath.is_some() || self.pick.is_some() {
-                let [bl, br] = &mut self.rain_buf;
-                render_extras(&mut self.rain, &mut self.breath, &mut self.pick, p.target_lufs, &mut bl[..m], &mut br[..m])
-            } else {
-                false
-            };
+            // 与单声源引擎相同，主音频经过输出增益后再混入一份附加声音。
+            let [bl, br] = &mut self.rain_buf;
+            let extras_on = render_extras(&mut self.rain, &mut self.breath, &mut self.pick, p.target_lufs, &mut bl[..m], &mut br[..m]);
             for i in 0..m {
                 let (l, r) = (out_l[i], out_r[i]);
                 let lg = if match_on {
@@ -665,13 +661,12 @@ impl Mixer {
                 } else {
                     1.0
                 };
-                let (a, b) = if rain_on {
-                    self.limiter.process((l * lg + self.rain_buf[0][i]) * gain, (r * lg + self.rain_buf[1][i]) * gain, ceiling)
-                } else {
-                    self.limiter.process(l * lg * gain, r * lg * gain, ceiling)
-                };
-                out_l[i] = a;
-                out_r[i] = b;
+                let (mut l, mut r) = (l * lg * main_gain, r * lg * main_gain);
+                if extras_on {
+                    l += bl[i];
+                    r += br[i];
+                }
+                (out_l[i], out_r[i]) = self.limiter.process(l, r, ceiling);
             }
         }
         let pk = out_l.iter().chain(out_r.iter()).fold(0f32, |a, &v| a.max(v.abs()));
@@ -850,6 +845,33 @@ mod tests {
         let a = x.iter().enumerate().map(|(i, &v)| if i < half { v } else { 0.0 }).collect();
         let b = x.iter().enumerate().map(|(i, &v)| if i >= half { v } else { 0.0 }).collect();
         (a, b, half)
+    }
+
+    #[test]
+    fn duo_output_gain_scales_only_the_main_audio() {
+        // 避开限幅，验证有主音频时也只对两个主声源施加增益。
+        let input: Vec<_> = test_voice(3.0).into_iter().map(|x| x * 0.02).collect();
+        let voices = [Voice::preset(0), Voice::preset(1)];
+        let run = |db, extras| {
+            let p = Params { out_gain_db: db, target_lufs: -36.0, auto_level: false, ..Params::default() };
+            let p = if extras { p.bg_rain_night().blow_pillow().pick_swab() } else { p };
+            let base = Arc::new(EngineConfig::new(p, None));
+            let setup = duo_setup(&base, &voices, 80.0, false, 0.0, None);
+            let mut mix = LiveMix::new(&setup, false);
+            let (mut l, mut r) = (vec![0.0; input.len()], vec![0.0; input.len()]);
+            mix.process(&input, &mut l, &mut r);
+            l.extend(r);
+            l
+        };
+        let main = run(0.0, false);
+        let full = run(0.0, true);
+        let quiet = run(-12.0, true);
+        let gain = db_to_lin(-12.0);
+        assert!(energy(&main) > 1e-5);
+        assert!(full.iter().zip(&main).any(|(a, b)| (a - b).abs() > 1e-4));
+        for ((a, b), voice) in full.iter().zip(&quiet).zip(&main) {
+            assert!(((a - b) - voice * (1.0 - gain)).abs() < 1e-6);
+        }
     }
 
     #[test]

@@ -1084,10 +1084,10 @@ impl Engine {
             self.room.process(&self.xr[..m], ph, room_gain, &mut self.dl[..m], &mut self.dr[..m]);
         }
         let speaking = self.feats.act > 0.5;
-        let gain = db_to_lin(p.out_gain_db);
+        let main_gain = db_to_lin(p.out_gain_db);
         let ceiling = db_to_lin(p.ceiling_db - 0.1);
-        // 背景音、呼吸音、自动掏耳：比人声的目标响度低"音量"那么多，加在自动响度之后、限制器之前（只有实时模式在这里加）
-        let rain_on = render_extras(&mut self.rain, &mut self.blow, &mut self.pick, p.target_lufs, &mut self.rain_l[..m], &mut self.rain_r[..m]);
+        // 背景音、呼吸音、自动掏耳各自定音量，在主音频的输出增益之后混入，共用峰值保护。
+        let extras_on = render_extras(&mut self.rain, &mut self.blow, &mut self.pick, p.target_lufs, &mut self.rain_l[..m], &mut self.rain_r[..m]);
         for i in 0..m {
             let (mut l, mut r) = (self.dl[i], self.dr[i]);
             if bed[i] != 0.0 || self.fixed_ambience.tail != 0 {
@@ -1109,13 +1109,13 @@ impl Engine {
                 } else {
                     1.0
                 };
-                let (a, b) = if rain_on {
-                    self.limiter.process((l * lg + self.rain_l[i]) * gain, (r * lg + self.rain_r[i]) * gain, ceiling)
-                } else {
-                    self.limiter.process(l * lg * gain, r * lg * gain, ceiling)
-                };
-                l = a;
-                r = b;
+                l = l * lg * main_gain;
+                r = r * lg * main_gain;
+                if extras_on {
+                    l += self.rain_l[i];
+                    r += self.rain_r[i];
+                }
+                (l, r) = self.limiter.process(l, r, ceiling);
             }
             self.out_pk = self.out_pk.max(l.abs()).max(r.abs());
             out_l[i] = l;
@@ -1253,6 +1253,32 @@ mod tests {
         }
         let (l, r) = levels(2100, 2700);
         assert!(l - r > 10.0, "开头底声固定后，左侧人声仍需清楚定位：{l:.1}/{r:.1} dB");
+    }
+
+    /// 主音频静音时，播放中调节输出增益，三个发生器的每个样本都应与保持 0 dB 时相同。
+    #[test]
+    fn output_gain_leaves_each_generator_unchanged() {
+        let p = Params::default();
+        for settings in [p.clone().bg_rain_night(), p.clone().blow_pillow(), p.pick_swab()] {
+            let cfg = Arc::new(EngineConfig::new(settings, None));
+            let mut reference = Engine::new(cfg.clone(), PostMode::Realtime, 0.0);
+            let mut adjusted = Engine::new(cfg.clone(), PostMode::Realtime, 0.0);
+            for db in [-60.0, 12.0] {
+                let params = Params { out_gain_db: db, ..cfg.params.clone() };
+                adjusted.set_config(Arc::new(EngineConfig::new(params, Some(&cfg))));
+                let mut peak = 0.0f32;
+                for _ in 0..96 {
+                    let input = [0.0; 1024];
+                    let (mut l, mut r) = ([0.0; 1024], [0.0; 1024]);
+                    let (mut a, mut b) = ([0.0; 1024], [0.0; 1024]);
+                    reference.process(&input, &mut l, &mut r);
+                    adjusted.process(&input, &mut a, &mut b);
+                    assert!(l == a && r == b, "输出增益 {db} dB 改变了附加声音");
+                    peak = l.iter().chain(&r).fold(peak, |m, x| m.max(x.abs()));
+                }
+                assert!(peak > 1e-5);
+            }
+        }
     }
 
     /// 呼吸音（自动生成）：实时引擎在人声之外加上（没有人声时也在）；拖到 0 淡出后完全消失，换设置时接着呼吸、

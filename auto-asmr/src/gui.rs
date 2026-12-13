@@ -90,8 +90,8 @@ fn radar_pick(d: egui::Vec2, rmax: f32) -> (f32, f32) {
 const RADAR_MAX_R: f32 = 0.8;
 
 /// 输出增益的说明（左下角降噪下面那一行）。
-const OUT_GAIN_TIP_ZH: &str = "在自动响度之后、峰值限制器之前整体加减音量，相当于耳机音量旋钮。只在实时 / 试听时起作用（监听原声时也起作用，原声不做自动响度）；转换文件不用它，文件的响度精确归一化到「目标响度」。往上推到峰值上限后只会被限制器压扁，不会更响";
-const OUT_GAIN_TIP_EN: &str = "Overall gain after auto level and before the peak limiter, like a headphone volume knob. Real-time / preview only (also while monitoring dry, which skips auto level); file conversion ignores it and normalizes exactly to the target loudness. Above the ceiling the limiter only squashes it, it won't get louder";
+const OUT_GAIN_TIP_ZH: &str = "只调实时和试听的主音频，也适用于监听原声。背景音、自动呼吸音和自动掏耳分别用各自的音量调节。文件转换不使用输出增益。";
+const OUT_GAIN_TIP_EN: &str = "Adjusts the main audio during live playback and preview, including dry monitoring. Background sound, generated breathing and ear cleaning each have their own volume. File conversion ignores this gain.";
 
 /// 右侧三栏的滑条按栏宽缩放：一行 = 缩进 + 标签（COL）+ 滑条 + 数值框，栏窄时滑条变短，不把数值框挤出栏外。
 fn fit_sliders(ui: &mut egui::Ui) {
@@ -3475,14 +3475,14 @@ impl App {
         };
         ui.add(egui::Label::new(RichText::new(note).small().weak()).wrap());
         ui.add_space(4.0);
-        // 输出增益：只是监听音量（实时 / 试听），放在降噪旁边随手可调；文件转换不用它，响度由目标响度决定
+        // 输出增益：只调主音频（实时 / 试听），放在降噪旁边随手可调；文件转换不用它，响度由目标响度决定
         ui.horizontal(|ui| {
             ui.label(RichText::new(t("输出增益", "Output gain")).strong()).on_hover_text(t(OUT_GAIN_TIP_ZH, OUT_GAIN_TIP_EN));
             ui.spacing_mut().slider_width = 260.0;
             ui.add(egui::Slider::new(&mut p.out_gain_db, -60.0..=12.0).clamping(egui::SliderClamping::Never).suffix(" dB").fixed_decimals(1))
                 .on_hover_text(t(OUT_GAIN_TIP_ZH, OUT_GAIN_TIP_EN));
         });
-        ui.add(egui::Label::new(RichText::new(t("只在实时 / 试听时起作用（相当于耳机音量，监听原声时也有效）；转换文件不用它，文件的响度由「目标响度」决定", "Real-time / preview only (like a headphone volume, also while monitoring dry); file conversion ignores it, the file loudness follows the target")).small().weak()).wrap());
+        ui.add(egui::Label::new(RichText::new(t("只调实时和试听的主音频。背景音、自动呼吸音和自动掏耳各自调节，文件转换不受影响。", "Main audio only during live playback and preview. Background sound, breathing and ear cleaning have separate volumes. No effect on exported files.")).small().weak()).wrap());
         ui.add_space(3.0);
     }
 
