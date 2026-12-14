@@ -476,6 +476,7 @@ dependencies = [
  "rustfft",
  "serde",
  "symphonia",
+ "windows",
  "winresource",
 ]
 

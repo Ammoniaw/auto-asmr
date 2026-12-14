@@ -8,14 +8,14 @@
 //! tap 和输出用的是同一台设备的时钟，环形缓冲只需吸收两个回调之间的相位差。默认输出设备换了（插拔耳机、连蓝牙）
 //! 或设备出错时，后台线程按新的默认设备重新建一遍；引擎的参数和位置读数都在 [`Shared`] 里，界面不用重新开始。
 
-use super::{build_out, device_name, err_text, pick_config, realtime_denied, RtInfo, RtOptions};
+use super::{build_in_stereo, build_out, device_name, err_text, pick_config, realtime_denied, RtInfo, RtOptions};
 use crate::dsp::engine::PostMode;
 use crate::dsp::solo::Solo;
 use crate::dsp::FS_USIZE;
 use crate::live::{stereo_sink, Dropout, Proc, Pump, Shared, Source};
 use crate::spsc;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig};
+use cpal::SampleFormat;
 use objc2::AnyThread;
 use objc2_core_audio::{
     kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceNameKey, kAudioAggregateDeviceTapAutoStartKey,
@@ -231,31 +231,6 @@ impl Drop for Tap {
             AudioHardwareDestroyProcessTap(self.tap);
         }
     }
-}
-
-/// 截下来的声音按左右两路交给 `sink`（只有一个声道时左右相同，多于两个声道时取前两个）。
-fn build_in_stereo<T>(dev: &cpal::Device, cfg: StreamConfig, mut sink: impl FnMut(&[f32], &[f32]) + Send + 'static, on_error: impl FnMut(cpal::Error) + Send + 'static) -> Result<cpal::Stream, cpal::Error>
-where
-    T: SizedSample,
-    f32: FromSample<T>,
-{
-    let ch = cfg.channels.max(1) as usize;
-    let right = if ch > 1 { 1 } else { 0 };
-    let (mut l, mut r): (Vec<f32>, Vec<f32>) = (Vec::with_capacity(16384), Vec::with_capacity(16384));
-    dev.build_input_stream(
-        cfg,
-        move |data: &[T], _: &cpal::InputCallbackInfo| {
-            l.clear();
-            r.clear();
-            for f in data.chunks_exact(ch) {
-                l.push(f32::from_sample(f[0]));
-                r.push(f32::from_sample(f[right]));
-            }
-            sink(&l, &r);
-        },
-        on_error,
-        None,
-    )
 }
 
 /// 设备报来的错误：短暂断流只计数；其余的（设备拔掉、格式变了……）交给后台线程按当前的默认设备重新开始。

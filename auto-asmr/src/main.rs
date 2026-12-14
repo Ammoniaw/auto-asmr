@@ -24,6 +24,11 @@ fn attach_console() {}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args == [realtime::windows_route::GUARD_ARG] {
+        realtime::windows_route::run_guard();
+        return;
+    }
     // 不带参数：图形界面。--screenshot <png> [--file-tab] [--demo <音频>]：打开界面、截一张图后退出（自检用）
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(|p| {
         let demo = args.iter().position(|a| a == "--demo").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);

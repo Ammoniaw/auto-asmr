@@ -18,7 +18,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["files", "dep:cpal", "dep:eframe", "dep:rfd", "dep:png", "dep:winresource", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-audio", "dep:objc2-core-foundation"]
+desktop = ["files", "dep:cpal", "dep:eframe", "dep:rfd", "dep:png", "dep:winresource", "dep:windows", "dep:objc2", "dep:objc2-foundation", "dep:objc2-core-audio", "dep:objc2-core-foundation"]
 # 文件转换（解码、转换、批量、多音频合成）：库里的 `offline`、`batch`。安卓版也打开它（文件转换页）
 files = ["dep:symphonia", "dep:hound"]
 # 数据文件不编进程序，运行时用 dsp::data::provide 提供（安卓版用：数据放在 APK 资源里，各 CPU 架构共用一份）
@@ -56,6 +56,10 @@ objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSArray", "NSString", "NSValue", "NSUUID"] }
 objc2-core-audio = { version = "0.3", optional = true, default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-foundation"] }
 objc2-core-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "CFString", "CFDictionary", "CFArray", "CFNumber"] }
+
+# 兼容收听的默认播放设备切换和恢复。版本与 cpal 一致。
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", optional = true, features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Threading", "Win32_Security"] }
 
 # Windows 版 exe 的文件图标（assets/icon.ico，见 build.rs）；只有桌面版用
 [target.'cfg(windows)'.build-dependencies]

@@ -12,6 +12,8 @@ mod download;
 mod file_manager;
 #[cfg(windows)]
 mod windows_apo;
+#[cfg(windows)]
+mod windows_listen;
 
 use crate::batch;
 use crate::dsp::align::Alignment;
@@ -242,14 +244,16 @@ pub struct App {
     listen_tab: bool,
     #[cfg(windows)]
     listen_has_pose: bool,
+    #[cfg(windows)]
+    virtual_listen: windows_listen::Options,
     /// Windows 的收听：开着生成的效果时保持播放链路运转的静音流（播放端点的 cpal id, 流），见 [`App::update_listen_keepalive`]。
     #[cfg(windows)]
     listen_keepalive: Option<(String, realtime::SilentOutput)>,
     /// 静音流上次没打开的时间（隔一会儿再试，不每帧重试）。
     #[cfg(windows)]
     listen_keepalive_failed: Option<std::time::Instant>,
-    /// macOS 收听没能开始（或运行中出错停下）的原因，显示在收听页上。
-    #[cfg(target_os = "macos")]
+    /// 应用内收听没能开始（或运行中出错停下）的原因，显示在收听页上。
+    #[cfg(any(windows, target_os = "macos"))]
     listen_error: Option<String>,
     s: Saved,
     cfg: Arc<EngineConfig>,
@@ -477,10 +481,12 @@ impl App {
             #[cfg(windows)]
             listen_has_pose: false,
             #[cfg(windows)]
+            virtual_listen: cc.storage.and_then(|st| eframe::get_value(st, "windows_listen")).unwrap_or_default(),
+            #[cfg(windows)]
             listen_keepalive: None,
             #[cfg(windows)]
             listen_keepalive_failed: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             listen_error: None,
             sent: s.params.clone(),
             s,
@@ -600,6 +606,8 @@ impl App {
             if std::env::var("AUTO_ASMR_SHOT_LISTEN").is_ok() {
                 app.s.tab = Tab::Realtime;
                 app.listen_tab = true;
+                #[cfg(windows)]
+                { app.virtual_listen.enabled = std::env::var("AUTO_ASMR_SHOT_LISTEN").as_deref() == Ok("virtual"); }
             }
             // AUTO_ASMR_SHOT_BALANCE=<0–100>：合成的自动平衡强度
             if let Some(v) = std::env::var("AUTO_ASMR_SHOT_BALANCE").ok().and_then(|v| v.trim().parse::<f32>().ok()) {
@@ -694,6 +702,13 @@ impl App {
                 self.preview_s = rt.shared.play_pos.load(Ordering::Relaxed) as f64 / FS as f64;
             }
         }
+        #[cfg(windows)]
+        if let Some(rt) = &mut self.rt {
+            if let Err(e) = rt.restore_route() {
+                self.status = e.clone();
+                self.listen_error = Some(e);
+            }
+        }
         self.rt = None;
         self.rt_preview = false;
         self.rt_background = false;
@@ -729,10 +744,10 @@ impl App {
         { false }
     }
 
-    /// 收听时有没有实际播放的声源位置（Windows：APO 报来的；macOS：本程序的引擎在跑）。
+    /// 收听时有没有实际播放的声源位置（APO 报来的，或本程序的引擎在跑）。
     fn listen_has_pose(&self) -> bool {
         #[cfg(windows)]
-        { self.listening() && self.listen_has_pose }
+        { self.listening() && (self.listen_has_pose || self.rt.is_some()) }
         #[cfg(target_os = "macos")]
         { self.listening() && self.rt.is_some() }
         #[cfg(not(any(windows, target_os = "macos")))]
@@ -2129,7 +2144,7 @@ impl App {
                 ui.vertical(|ui| {
                     if self.listening() {
                         #[cfg(windows)]
-                        {
+                        if !self.virtual_listen.enabled {
                             let data = self.apo.listen_telemetry();
                             Self::signal_meters(ui, data.map(|sample| sample.telemetry));
                             if let Some(sample) = data {
@@ -2137,8 +2152,12 @@ impl App {
                             }
                             ui.weak(self.apo.listen_monitor_hint());
                         }
+                        #[cfg(windows)]
+                        let in_app = self.virtual_listen.enabled;
                         #[cfg(target_os = "macos")]
-                        {
+                        let in_app = true;
+                        #[cfg(any(windows, target_os = "macos"))]
+                        if in_app {
                             let playing = self.rt.as_ref().filter(|rt| rt.shared.in_frames.load(Ordering::Relaxed) > 0);
                             Self::signal_meters(ui, playing.map(|_| self.tele));
                             if let Some(rt) = playing {
@@ -2478,7 +2497,7 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn ui_listen(&mut self, ui: &mut egui::Ui) {
+    fn ui_apo_listen(&mut self, ui: &mut egui::Ui) {
         self.apo.ui_listen(ui, &self.s);
         let pose = self.apo.listen_pose(ui.ctx()).copied();
         if self.listen_has_pose && pose.is_none() {
@@ -4149,6 +4168,12 @@ impl App {
             });
         }
         let (mut stop, mut restart) = (false, false);
+        #[cfg(windows)]
+        if self.listening() && self.virtual_listen.enabled {
+            if let Some(rt) = &mut self.rt {
+                self.virtual_listen.check(rt);
+            }
+        }
         if let Some(rt) = &self.rt {
             self.tele = rt.shared.telemetry();
             if self.rt_mix {
@@ -4158,7 +4183,7 @@ impl App {
                 self.pair_tele = rt.shared.voice_telemetry();
             }
             if let Some(e) = rt.shared.take_error() {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(windows, target_os = "macos"))]
                 if self.listening() {
                     self.listen_error = Some(e.clone());
                 }
@@ -4414,7 +4439,7 @@ impl eframe::App for App {
             self.apo.update_capture_monitor(&ctx, self.direct_microphone() && visible);
             let capture_settings = self.direct_microphone().then_some(&self.s);
             self.apo.update_capture_config(&ctx, capture_settings, &self.duo_voices);
-            let listen_settings = self.listening().then_some(&self.s);
+            let listen_settings = (self.listening() && !self.virtual_listen.enabled).then_some(&self.s);
             self.apo.update_render_config(&ctx, listen_settings);
             self.update_listen_keepalive();
         }
@@ -4458,6 +4483,7 @@ impl eframe::App for App {
 
     /// 关闭窗口时还在转换：取消，等工作线程收尾（删掉临时文件和写了一半的输出），最多等 3 秒。
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop();
         // 还在下载：结束 yt-dlp / curl，别留下后台进程
         for r in &self.dl_runs {
             r.task.cancel();
@@ -4478,6 +4504,8 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if self.shot.is_none() {
             eframe::set_value(storage, eframe::APP_KEY, &self.s);
+            #[cfg(windows)]
+            eframe::set_value(storage, "windows_listen", &self.virtual_listen);
         }
     }
 }
@@ -4597,7 +4625,7 @@ mod tests {
             let ctx = egui::Context::default();
             // 普通、合成·各自固定、合成·一起移动三种画法都画几遍
             for k in 0..9 {
-                let _ = ctx.run_ui(egui::RawInput {
+                let mut frame = ctx.run_ui(egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2000.0, 3000.0))),
                     ..Default::default()
                 }, |ui| {
@@ -4609,6 +4637,7 @@ mod tests {
                         App::params_extra(&mut columns[2], &mut params);
                     });
                 });
+                frame.textures_delta.clear();
                 assert_eq!(params, expected, "drawing controls changed a manually entered value");
             }
             let saved = Saved { params, ..Saved::default() };

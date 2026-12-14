@@ -399,7 +399,7 @@ impl CanalComb {
     pub fn process(&mut self, x: f32, g: f32, d: f32) -> f32 {
         let di = d as usize;
         let fr = d - di as f32;
-        let a = self.buf[(self.pos + di - 1) & 15];
+        let a = self.buf[(self.pos + di).wrapping_sub(1) & 15];
         let b = self.buf[(self.pos + di) & 15];
         let y = (1.0 + g) * x - g * (a + fr * (b - a));
         self.pos = (self.pos + 15) & 15;
@@ -1116,7 +1116,7 @@ mod tests {
             let y = run_denoiser(&v, mix);
             let (i0, n) = (2 * 48000usize, 3 * 48000usize);
             let a = &v[i0..i0 + n];
-            let corr = |lag: i32| -> f64 { a.iter().enumerate().map(|(i, &u)| u as f64 * y[(i0 + DENOISE_DELAY + i) as i32 as usize + lag as usize] as f64).sum() };
+            let corr = |lag: i32| -> f64 { a.iter().enumerate().map(|(i, &u)| u as f64 * y[((i0 + DENOISE_DELAY + i) as i32 + lag) as usize] as f64).sum() };
             let best = (-8i32..=8).max_by(|&p, &q| corr(p).total_cmp(&corr(q))).unwrap();
             assert_eq!(best, 0);
             let change = rms_db(&y[i0 + DENOISE_DELAY..i0 + DENOISE_DELAY + n]) - rms_db(a);

@@ -274,6 +274,8 @@ impl GlitchWatch {
 }
 
 pub struct Realtime {
+    #[cfg(windows)]
+    route: Option<windows_route::Guard>,
     _input: Option<cpal::Stream>,
     _output: Option<cpal::Stream>,
     /// 收听（macOS）：后台线程管着截取和输出，默认输出设备换了会自己重新打开。
@@ -337,6 +339,32 @@ where
             sink(&tmp);
         },
         move |e| sh.stream_error("输入", e),
+        None,
+    )
+}
+
+/// 截下来的声音按左右两路交给 `sink`（只有一个声道时左右相同，多于两个声道时取前两个）。
+#[cfg(any(windows, target_os = "macos"))]
+fn build_in_stereo<T>(dev: &cpal::Device, cfg: StreamConfig, mut sink: impl FnMut(&[f32], &[f32]) + Send + 'static, on_error: impl FnMut(cpal::Error) + Send + 'static) -> Result<cpal::Stream, cpal::Error>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let ch = cfg.channels.max(1) as usize;
+    let right = if ch > 1 { 1 } else { 0 };
+    let (mut l, mut r): (Vec<f32>, Vec<f32>) = (Vec::with_capacity(16384), Vec::with_capacity(16384));
+    dev.build_input_stream(
+        cfg,
+        move |data: &[T], _: &cpal::InputCallbackInfo| {
+            l.clear();
+            r.clear();
+            for f in data.chunks_exact(ch) {
+                l.push(f32::from_sample(f[0]));
+                r.push(f32::from_sample(f[right]));
+            }
+            sink(&l, &r);
+        },
+        on_error,
         None,
     )
 }
@@ -464,6 +492,11 @@ pub fn open_capture_monitor(
 mod macos_listen;
 #[cfg(target_os = "macos")]
 pub use macos_listen::capture_permission;
+
+#[cfg(windows)]
+mod windows_listen;
+#[cfg(windows)]
+pub(crate) mod windows_route;
 
 /// 实时引擎的输入从哪里来。
 enum Feed {
@@ -635,6 +668,8 @@ impl Realtime {
         }
         output.play().map_err(|e| err_text("启动输出失败", e))?;
         Ok(Realtime {
+            #[cfg(windows)]
+            route: None,
             _input: input,
             _output: Some(output),
             #[cfg(target_os = "macos")]

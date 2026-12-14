@@ -515,6 +515,16 @@ impl Controls {
             .ok()
     }
 
+    pub(super) fn can_switch_listen(&self) -> bool {
+        self.job.is_none() && !self.render_active()
+    }
+
+    pub(super) fn refresh_render_on_open(&mut self) {
+        if let Some(report) = &mut self.report {
+            report.probed = None;
+        }
+    }
+
     fn render_active(&self) -> bool {
         self.report
             .as_ref()
@@ -1146,6 +1156,9 @@ impl Controls {
                     }
                     if !status.runtime_error.is_empty() && status.registered {
                         ui.weak(&status.runtime_error);
+                    }
+                    if !active && matches!(status.state.as_str(), "Conflict" | "UnsupportedEndpoint") {
+                        ui.weak(t("可在上方切换到「兼容收听（虚拟声卡）」。", "Try Compatibility (virtual cable) above."));
                     }
                 }
                 Some(Err(error)) => { ui.colored_label(ui.visuals().error_fg_color, error); }
