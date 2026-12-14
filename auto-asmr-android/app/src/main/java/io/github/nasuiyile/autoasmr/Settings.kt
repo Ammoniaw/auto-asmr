@@ -183,14 +183,15 @@ object Settings {
 
     /**
      * 雨声、呼吸音和自动掏耳单独一条输出流：其中有音量 > 0 的时打开。
-     * 全局模式在拦截时雨声由服务进程放，这里关掉，免得响两份。从通知栏退出后也关掉。
-     * 主播模式在返听时也关掉：麦克风那一路的引擎里带着雨声（和人声一起送出去、一起返听）。
+     * 连着全局模式的服务进程时（拦截没拦截都算）由服务进程放，这里关掉，免得响两份：App 进程放在后台会被冻结、清掉，
+     * Android 17 起还会被静音（后台音频限制），服务进程不受这些影响。主播模式在返听时服务进程也不单独放（雨声在返听里）。
+     * 从通知栏退出后也关掉。
      */
     private fun syncRain(p: JSONObject) {
         val on = listOf("雨声" to "bg_level", "呼吸音" to "blow_level", "掏耳声" to "pick_level").filter { p.optDouble(it.second, 0.0) > 0 }.map { it.first }
         val name = if (on.isEmpty()) "雨声" else on.joinToString(" + ")
         if (name != bgName) main.post { bgName = name }
-        val want = on.isNotEmpty() && !Playback.pausedByUser && !Controller.intercepting && !Controller.micMonitoring && !Playback.exited
+        val want = on.isNotEmpty() && !Playback.pausedByUser && !Controller.connected && !Playback.exited
         if (want != rainSent) {
             rainSent = want
             NativeHook.setRain(want)
@@ -198,7 +199,7 @@ object Settings {
         }
     }
 
-    /** 暂停 / 继续（通知栏）后重新决定雨声。 */
+    /** 暂停 / 继续（通知栏）、全局模式连上 / 断开服务进程后重新决定雨声。 */
     fun resyncRain() {
         worker.execute { NativeHook.getParamsJson()?.let { syncRain(JSONObject(it)) } }
     }

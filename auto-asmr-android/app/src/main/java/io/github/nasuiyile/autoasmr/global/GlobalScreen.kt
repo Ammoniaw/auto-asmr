@@ -78,7 +78,7 @@ fun globalStatusLine(): String {
         c.phase == Controller.Phase.STARTING -> "正在启动服务进程…"
         !c.connected -> "服务进程没在运行：先在上面启动"
         c.poll.fatal != null -> "服务进程出错：${c.poll.fatal}"
-        !c.poll.running -> "已暂停拦截"
+        !c.poll.running -> if (c.poll.rain) "已暂停拦截 · ${io.github.nasuiyile.autoasmr.Settings.bgName}照常播放" else "已暂停拦截"
         tele.isEmpty() || tele[0] <= 0f -> if (c.poll.rain) "${io.github.nasuiyile.autoasmr.Settings.bgName} · 其他 App 没在出声" else "其他 App 没在出声"
         else -> String.format(
             Locale.ROOT, "正在处理其他 App 的声音 · 延迟约 %.0f ms · 占用 %.1f%%%s",

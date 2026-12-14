@@ -292,11 +292,18 @@ object Controller {
             lastLogSeq = 0L
             val hi = l.call("hello") ?: return@execute onDisconnected("服务进程没有回应")
             addLog("服务进程：$hi")
+            // Shizuku 连回已在跑的服务进程时不看版本号：更新 App 之后连回的可能还是旧进程（跑的是旧代码，
+            // 比如暂停拦截时不放背景音）。它的 APK 和现在的不一样（旧版没有 apk 命令）就结束它，用新 APK 再起一个；只试一次
+            if (h == How.SHIZUKU && !restartedStale && l.call("apk") != app.applicationInfo.sourceDir) {
+                restartedStale = true
+                return@execute restartStale(l)
+            }
             main.post {
                 hello = hi
                 how = h
                 phase = Phase.CONNECTED
                 changed()
+                Settings.resyncRain() // 连上了：雨声、呼吸音、自动掏耳改由服务进程放（推过配置后它自己开始）
             }
             // 先把参数推过去，再开始拦截（不然头一下是服务进程默认参数的声音）
             Settings.snapshot()?.let { sendConfig(l, it) }
@@ -321,6 +328,17 @@ object Controller {
                 exec.execute(::pollLoop)
             }
         }
+    }
+
+    /** 连上的 Shizuku 服务进程是更新 App 之前起的：让它退出、注销，等断开处理完再用新 APK 起一个。 */
+    @Volatile private var restartedStale = false
+
+    private fun restartStale(l: Link) {
+        addLog("# 服务进程是更新 App 之前起的（还在跑旧代码）：重新启动")
+        l.call("exit")
+        main.post { runCatching { Shizuku.unbindUserService(args, conn, true) } }
+        onDisconnected("旧的服务进程已退出")
+        exec.schedule({ main.post { startShizuku() } }, 1500, TimeUnit.MILLISECONDS)
     }
 
     private fun onDisconnected(why: String) {
@@ -554,13 +572,9 @@ object Controller {
             lastLogSeq = seq
         }
         main.post {
-            val was = poll.running
-            val wasMon = micMonitoring
             poll = p
             mic = m
             changed()
-            // 拦截开 / 关时决定雨声由谁放：拦截中由服务进程放，App 自己的雨声关掉，免得响两份；主播模式返听时雨声在返听里
-            if (was != p.running || wasMon != micMonitoring) Settings.resyncRain()
         }
     }
 

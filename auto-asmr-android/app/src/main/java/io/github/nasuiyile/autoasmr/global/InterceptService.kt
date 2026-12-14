@@ -14,6 +14,7 @@ import android.os.IBinder
 import android.os.Looper
 import io.github.nasuiyile.autoasmr.MainActivity
 import io.github.nasuiyile.autoasmr.R
+import io.github.nasuiyile.autoasmr.Settings
 
 /**
  * 前台服务：连着服务进程时一直开着（全局模式和主播模式是同一个服务进程，共用这条通知）。通知栏显示状态，可以暂停 / 继续拦截、退出
@@ -72,7 +73,7 @@ class InterceptService : Service() {
             stopSelf()
             return
         }
-        val key = "${c.phase}|${c.poll.running}|${c.how}|${c.mic.running}|${c.mic.send}|${c.mic.block}|${c.mic.monState}"
+        val key = "${c.phase}|${c.poll.running}|${c.poll.rain}|${Settings.bgName}|${c.how}|${c.mic.running}|${c.mic.send}|${c.mic.block}|${c.mic.monState}"
         if (key == last) return
         last = key
         getSystemService(NotificationManager::class.java).notify(ID, build())
@@ -91,9 +92,11 @@ class InterceptService : Service() {
                     c.mic.running -> "主播模式（麦克风）" + (if (c.mic.monState == "on") " · 返听" else "")
                     else -> null
                 }
-                // 只屏蔽着麦克风、没有在处理任何声音时不提效果
-                val fx = if (c.mic.block && !c.poll.running) null else "ASMR 效果"
-                listOfNotNull(play, mic, fx).joinToString(" · ") + "（通过 ${c.how?.label}）"
+                // 暂停拦截时服务进程照样放雨声、呼吸音、自动掏耳：写出来，用户知道声音从哪来（「退出」能停）
+                val bg = if (c.poll.rain && !c.poll.running) Settings.bgName else null
+                // 没有在处理任何声音（暂停拦截、只屏蔽着麦克风）时不提效果
+                val fx = if (c.poll.running || (c.mic.running && !c.mic.block)) "ASMR 效果" else null
+                listOfNotNull(play, mic, bg, fx).joinToString(" · ") + "（通过 ${c.how?.label}）"
             }
         }
         // 只开着主播模式时点通知回到主播页

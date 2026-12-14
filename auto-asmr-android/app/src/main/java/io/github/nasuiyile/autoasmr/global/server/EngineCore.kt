@@ -17,6 +17,7 @@ import java.util.Locale
  *
  * 命令一行一条，每条有一个回复（字符串）：
  * - `hello` → 版本、身份、系统版本、机型
+ * - `apk` → 起这个进程用的 APK 路径（App 拿它和自己的比：不一样就是更新 App 之前起的旧进程，见 Controller）
  * - `start [only=UID,UID]` / `stop` → `ok` 或 `error …`
  * - `params <base64 的 RON>`：换参数（App 改了参数就推过来，和配置文件里 params 那一段同一格式）
  * - `config <base64 的 .ron>`：导入整份配置（App 每次改动都推整份）。安卓版没有原声：配置里桌面版的 `dry` 不起作用，拦截着就加效果
@@ -39,6 +40,7 @@ internal object EngineCore {
     private var excludeUids = intArrayOf()
     @Volatile private var fatal: String? = null
     @Volatile private var hello = ""
+    @Volatile private var apkPath = ""
     /** 标准输出（ServerMain 模式）；为空时只写 logcat 和日志缓冲。 */
     @Volatile private var stdout: ((String) -> Unit)? = null
 
@@ -75,6 +77,7 @@ internal object EngineCore {
     @Synchronized
     fun init(apk: String, lib: String?, clientUid: Int?, out: ((String) -> Unit)?, reportOnsets: Boolean = false) {
         stdout = out
+        apkPath = apk
         val uid = Process.myUid()
         hello = "ver=${BuildConfig.VERSION_NAME} uid=$uid pid=${Process.myPid()} sdk=${Build.VERSION.SDK_INT} device=${Build.MANUFACTURER} ${Build.MODEL}"
         emit("hello $hello")
@@ -104,6 +107,7 @@ internal object EngineCore {
         val cmd = line.substringBefore(' ').trim()
         val arg = line.substringAfter(' ', "").trim()
         if (cmd == "hello") return hello + (fatal?.let { " fatal=$it" } ?: "")
+        if (cmd == "apk") return apkPath
         if (cmd == "poll") return poll()
         if (cmd == "logs") return logsSince(arg.toLongOrNull() ?: 0L)
         if (fatal != null) return "error 引擎没加载：$fatal"
@@ -210,11 +214,13 @@ internal object EngineCore {
     }
 
     /**
-     * 雨声、呼吸音和自动掏耳：在拦截、几样里有音量 > 0 的时开。
+     * 雨声、呼吸音和自动掏耳：几样里有音量 > 0 的时开，拦截没拦截都开（暂停拦截时也由服务进程放）。
+     * App 连着服务进程时它自己的那条流关着：App 进程放在后台会被冻结、清掉，Android 17 起还会被静音（后台音频限制），
+     * 服务进程不受这些影响。
      * 主播模式在返听时不开：麦克风那一路的引擎里已经带着雨声（和人声一起送出去、一起返听），再放一份就响两份。
      */
     private fun syncRain() {
-        rain.set(router.isRunning && bgLevel > 0 && !mic.monitoring)
+        rain.set(bgLevel > 0 && !mic.monitoring)
     }
 
     /** 停掉一切（退出前调用）。 */
