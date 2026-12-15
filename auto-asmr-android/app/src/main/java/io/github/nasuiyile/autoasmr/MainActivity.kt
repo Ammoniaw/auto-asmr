@@ -182,9 +182,21 @@ class MainActivity : ComponentActivity() {
         handle(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        KeepAlive.event("界面回到前台")
+    }
+
+    override fun onStop() {
+        KeepAlive.event("界面到后台")
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         Controller.uiVisible = true
+        // 从系统设置回来时可能刚放行了电池优化
+        KeepAlive.refresh()
         // 从系统设置回来时可能刚打开了通知
         InterceptService.instance?.refresh()
         PlaybackService.instance?.refresh()
@@ -531,6 +543,8 @@ private fun Screen(b: Browser, record: (Int) -> Unit, onImport: () -> Unit, onEx
                 status = statusLine(shown, shownTitle, Settings.rainOn, Settings.bgName),
                 onImport = onImport,
                 onExport = onExport,
+                // 雨声、呼吸音、自动掏耳开着时：后台或熄屏后被系统停掉怎么办（荣耀、华为这类手机要放行）
+                header = { item { if (Settings.extrasOn) BackgroundCard() } },
             )
         }
     }

@@ -151,7 +151,10 @@ class InterceptService : Service() {
         fun start(ctx: Context) {
             // App 在后台时系统可能不让开前台服务（Android 12 起）；平时是在 App 界面上连服务进程时开，不受影响
             runCatching { ctx.startForegroundService(Intent(ctx, InterceptService::class.java)) }
-                .onFailure { Controller.addLog("# 前台服务开不起来：${it.javaClass.simpleName}") }
+                .onFailure {
+                    Controller.addLog("# 前台服务开不起来：${it.javaClass.simpleName}")
+                    io.github.nasuiyile.autoasmr.KeepAlive.event("全局模式的前台服务开不起来：${it.javaClass.simpleName}")
+                }
         }
     }
 }

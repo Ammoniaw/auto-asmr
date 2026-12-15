@@ -2,6 +2,7 @@ package io.github.nasuiyile.autoasmr.global.server
 
 import android.os.Build
 import android.os.Process
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import io.github.nasuiyile.autoasmr.BuildConfig
@@ -16,13 +17,15 @@ import java.util.Locale
  * - [ServerMain]：app_process 直接起（root 的 su、adb 调试），命令经标准输入 / 输出传。
  *
  * 命令一行一条，每条有一个回复（字符串）：
- * - `hello` → 版本、身份、系统版本、机型
+ * - `hello` → 版本、身份、系统版本、机型、已经运行了多久（`up=<秒>`，App 拿它判断服务进程是不是换过了）
  * - `apk` → 起这个进程用的 APK 路径（App 拿它和自己的比：不一样就是更新 App 之前起的旧进程，见 Controller）
  * - `start [only=UID,UID]` / `stop` → `ok` 或 `error …`
  * - `params <base64 的 RON>`：换参数（App 改了参数就推过来，和配置文件里 params 那一段同一格式）
  * - `config <base64 的 .ron>`：导入整份配置（App 每次改动都推整份）。安卓版没有原声：配置里桌面版的 `dry` 不起作用，拦截着就加效果
  * - `style 0..3`、`action <名字>`：调试用，直接改服务进程里的参数
- * - `poll` → JSON：是否在拦截、雨声、位置等状态（和安卓版 telemetry() 同一排列）、统计、日志序号
+ * - `rain 0|1`：背景音那条流（雨声、呼吸音、自动掏耳）暂停 / 继续（App 通知栏的暂停按钮）→ `ok`
+ * - `poll` → JSON：是否在拦截、雨声（`rain` 在放、`rain_paused` 被暂停）、位置等状态（和安卓版 telemetry() 同一排列）、统计、
+ *   日志序号、已经运行的秒数（`up`）
  * - `logs <序号>` → 这个序号之后的日志，一行一条
  * - `status` → `running` / `stopped`
  * - 主播模式（拦截麦克风，见 [MicRouter]）：`mic start [block=0|1] [monitor=0|1] [keep=0|1] [noise=<dB>|off]`、`mic set <同上>`（只改设置）、
@@ -53,6 +56,9 @@ internal object EngineCore {
     @Volatile private var peakIn = 0f
     @Volatile private var peakOut = 0f
     @Volatile private var bgLevel = 0.0
+    /** 背景音那条流被暂停了（App 通知栏的暂停，`rain 0`）。 */
+    @Volatile private var rainPaused = false
+    private val startedAt = SystemClock.elapsedRealtime()
     @Volatile private var micCpuPct = 0f
     @Volatile private var micPeakIn = 0f
     @Volatile private var micPeakOut = 0f
@@ -106,7 +112,7 @@ internal object EngineCore {
     fun call(line: String): String {
         val cmd = line.substringBefore(' ').trim()
         val arg = line.substringAfter(' ', "").trim()
-        if (cmd == "hello") return hello + (fatal?.let { " fatal=$it" } ?: "")
+        if (cmd == "hello") return "$hello up=${upSec()}" + (fatal?.let { " fatal=$it" } ?: "")
         if (cmd == "apk") return apkPath
         if (cmd == "poll") return poll()
         if (cmd == "logs") return logsSince(arg.toLongOrNull() ?: 0L)
@@ -159,6 +165,11 @@ internal object EngineCore {
             if (Engine.action(arg) == 0) readParams().let { "ok" } else "error ${Engine.lastError()}"
         }
         "status" -> if (router.isRunning) "running" else "stopped"
+        "rain" -> {
+            rainPaused = arg == "0"
+            syncRain()
+            "ok"
+        }
         "mic" -> micCommand(arg.substringBefore(' ').trim(), arg.substringAfter(' ', "").trim())
         else -> "error 不认识的命令：$cmd"
     }
@@ -218,10 +229,13 @@ internal object EngineCore {
      * App 连着服务进程时它自己的那条流关着：App 进程放在后台会被冻结、清掉，Android 17 起还会被静音（后台音频限制），
      * 服务进程不受这些影响。
      * 主播模式在返听时不开：麦克风那一路的引擎里已经带着雨声（和人声一起送出去、一起返听），再放一份就响两份。
+     * 用户在 App 的通知栏里暂停了（`rain 0`）也不开。
      */
     private fun syncRain() {
-        rain.set(bgLevel > 0 && !mic.monitoring)
+        rain.set(bgLevel > 0 && !mic.monitoring && !rainPaused)
     }
+
+    private fun upSec(): Long = (SystemClock.elapsedRealtime() - startedAt) / 1000
 
     /** 停掉一切（退出前调用）。 */
     @Synchronized
@@ -236,10 +250,12 @@ internal object EngineCore {
         val o = JSONObject()
         o.put("running", running)
         o.put("log", logSeq)
+        o.put("up", upSec())
         fatal?.let { o.put("fatal", it) }
         if (!::router.isInitialized) return o.toString()
         val r = router
         o.put("rain", rain.playing)
+        o.put("rain_paused", rainPaused)
         // 和安卓版 NativeHook.telemetry() 同一排列：[0] 有没有在处理声音 [1] 方位角 [2] 仰角 [3] 距离 [4] 说话活动
         // [5] 处理占用 [6] 延迟 [7] 断流 [8] 采样率 [9] 流编号 [10] 引擎出过错 [11] 左右双人 [12..15] 2 号
         val tele = FloatArray(16)

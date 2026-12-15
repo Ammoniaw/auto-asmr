@@ -32,8 +32,14 @@
 - **通知栏**：App 开着时，下拉通知栏随时找得到 auto-asmr，第一次打开时问一次通知权限（Android 13 起要用户同意）；拒绝了就不再问，通知栏里不显示（网页在出声时的播放通知除外，带媒体会话的播放通知不需要这个权限），可以在系统设置里打开，回到 App 时通知就会出来。
   - 没有声音时是一条常驻通知「auto-asmr 正在运行 · ASMR 效果已启用」，按钮是「退出」。「退出」停掉网页声音和雨声、关掉界面（移出最近任务）和这条通知；全局模式、正在转换的文件不受影响。把 App 从最近任务里划掉时，没声音的话通知也跟着消失。
   - 全局模式连着服务进程时由它的通知代替（见[全局模式的后台运行](shizuku.md#后台运行)），这条不重复显示。
-- **后台播放**：网页在出声时通知换成带媒体会话的播放通知，切到后台、锁屏后网页接着放、接着处理；通知栏、锁屏和耳机按键可以**暂停 / 继续**。没声音 30 秒后换回常驻通知；从通知栏暂停的留 10 分钟。只有正在出声的那个标签页在后台继续，别的标签页照常暂停。
-- **背景音（雨声）、呼吸音和自动掏耳**：三样合在单独的一条输出流里，网页暂停、换网页时也不断；关掉时淡出。没有网页在出声时状态栏写着这条流里有什么（「雨声」「呼吸音」「掏耳声」，几样都开着时用 + 连起来）。主播模式（麦克风那一路）里它们和人声一起送出去；文件转换页和电脑版一样加在转换结果里。全局模式连着服务进程时（拦截没拦截都算）这条流改由服务进程放，App 放到后台也不会停，见[全局模式 · 和网页模式的关系](shizuku.md#和网页模式的关系)。
+- **后台播放**：网页在出声时通知换成带媒体会话的播放通知，切到后台、锁屏后网页接着放、接着处理；通知栏、锁屏和耳机按键可以**暂停 / 继续**。没声音 30 秒后换回常驻通知；从通知栏暂停的留 10 分钟。只有正在出声的那个标签页在后台继续，别的标签页照常暂停。雨声、呼吸音、自动掏耳在放时也是这条播放通知（App 自己放的、全局模式的服务进程放的都算），标题是在放的东西（「呼吸音 + 掏耳声」），暂停 / 继续对它们也有效。
+- **后台运行**：荣耀、华为这类手机会在后台或熄屏一阵后停掉没放行的 App（开着前台服务、正在出声也一样）。雨声、呼吸音、自动掏耳开着时，效果面板最上面（全局页在服务进程卡片下面）有「后台运行」卡片，里面有：
+  - 「允许后台运行」：忽略电池优化。
+  - 「应用启动管理」：荣耀 / 华为上在这里关掉自动管理，允许自启动、关联启动、后台活动。
+  - 「后台记录」：App 进程什么时候起、上次是怎么结束的、熄屏 / 亮屏、谁在放背景音……
+
+  见[全局模式 · 后台运行](shizuku.md#后台运行)。
+- **背景音（雨声）、呼吸音和自动掏耳**：三样合在单独的一条输出流里，网页暂停、换网页时也不断；关掉时淡出。没有网页在出声时状态栏写着这条流里有什么（「雨声」「呼吸音」「掏耳声」，几样都开着时用 + 连起来）。主播模式（麦克风那一路）里它们和人声一起送出去；文件转换页和电脑版一样加在转换结果里。全局模式连着服务进程时（拦截没拦截都算）这条流改由服务进程放，App 被清掉也照常响，见[全局模式 · 和网页模式的关系](shizuku.md#和网页模式的关系)。App 自己的这条流只在这次打开过界面之后才放：Shizuku 送连接、系统重新拉起服务时在后台起的 App 进程不自己出声（那时还没有播放的前台服务，Android 17 起会被静音，也不该突然响起来）。
 - **截不到声音时**：底栏上方会出现红色提示。先自动换成备用的截取方式（声音会停几秒再恢复）；还不行就提示这个 WebView 不支持——声音照常播放，只是没有效果。
 - **只放一个标签页的声音**（默认开）：其它标签页静音，引擎只处理当前标签页（或固定的那个）。关掉后所有标签页都出声、都处理；但看不见的标签页里的视频会被浏览器引擎自动暂停，只有纯音频会继续。
 - **网站兼容**：B 站的手机版网页不让在网页里播放，所以打开 B 站时自动用桌面版网页；其它网站可以在菜单里手动切「桌面版网站」。唤起 App 的链接（`bilibili://` 等）直接拦掉，留在网页里。网页视频可以全屏。
@@ -203,7 +209,7 @@ JSON 里有逗号，整条命令要用双引号包起来交给设备上的 shell
 adb shell "am start -n io.github.nasuiyile.autoasmr/.MainActivity --es page files --es files_op '{\"op\":\"seek\",\"s\":20}'"
 ```
 
-日志标签：`AsmrHook`（hook 层、雨声流和 App）、`AsmrCore`（Rust 引擎）、`AsmrSettings`（设置）、`AsmrBrowser`（标签页、发声检测）、`AsmrPlayback`（前台服务、自检）、`AsmrPage`（网页的 console）、`AsmrFiles`（文件转换的读写）。
+日志标签：`AsmrHook`（hook 层、雨声流和 App）、`AsmrKeepAlive`（后台记录）、`AsmrCore`（Rust 引擎）、`AsmrSettings`（设置）、`AsmrBrowser`（标签页、发声检测）、`AsmrPlayback`（前台服务、自检）、`AsmrPage`（网页的 console）、`AsmrFiles`（文件转换的读写）。
 
 ```bash
 adb logcat -s AsmrHook:V AsmrCore:V AsmrSettings:V AsmrBrowser:V AsmrPlayback:V AsmrPage:V AsmrFiles:V
@@ -219,7 +225,9 @@ adb shell run-as io.github.nasuiyile.autoasmr sh -c "'echo inline > files/hook_m
 adb shell run-as io.github.nasuiyile.autoasmr rm files/hook_mode
 ```
 
-**测后台播放**：放着声音时按 Home（`adb shell input keyevent 3`）、关屏（`keyevent 223`），看日志里每秒的回调还在不在；媒体按键：`adb shell cmd media_session dispatch pause` / `play`。
+**测后台播放**：放着声音时按 Home（`adb shell input keyevent 3`）、关屏（`keyevent 223`）、强制进入省电休眠（`adb shell dumpsys deviceidle force-idle`，测完 `unforce`），看日志里每秒的回调还在不在、`adb shell dumpsys media.audio_flinger` 里流是不是 active；媒体按键：`adb shell cmd media_session dispatch pause` / `play`。
+
+会不会被 Android 17 的后台音频限制静音：`adb shell dumpsys audio | grep AudioHardening`。Android 16 上它只记日志，记下 `would be muted for <包名>` 的就是 Android 17 上会被静音的；`level: partial` = 没有前台服务。后台记录：`adb shell run-as io.github.nasuiyile.autoasmr cat files/background.log`。
 
 ### 自动验证
 
@@ -250,6 +258,7 @@ cd auto-asmr-android && tools/hook_test.sh
 | `app/src/main/java/…/SpecUi.kt` | 参数表的小工具：数值显示格式、显示 / 可用条件、对数滑条 |
 | `app/src/main/java/…/Playback.kt` | 播放的总控（每秒一次，不依赖界面）：什么时候开 / 关前台服务（界面开着或有声音时）、常驻通知还是播放通知、暂停 / 继续、通知栏退出、截取自检和换备用 hook |
 | `app/src/main/java/…/PlaybackService.kt` | 媒体播放类型的前台服务：没声音时的常驻通知（退出），有声音时的播放通知（暂停 / 继续）、MediaSession（锁屏、耳机按键） |
+| `app/src/main/java/…/KeepAlive.kt` | 「后台运行」卡片：忽略电池优化、荣耀 / 华为的应用启动管理、后台记录（进程起止和原因、熄屏、服务进程连上 / 断开，存在 `files/background.log`） |
 | `app/src/main/java/…/AsmrApp.kt` | App 启动时初始化 ByteHook、登记 hook（必须在第一个 WebView 之前），后台读数据文件、加载引擎和上次的配置 |
 | `app/src/main/java/…/NativeHook.kt` | JNI 接口 |
 | `app/src/main/assets/home.html`、`test.html` | 首页、测试页 |

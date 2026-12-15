@@ -14,6 +14,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.nasuiyile.autoasmr.BuildConfig
+import io.github.nasuiyile.autoasmr.KeepAlive
+import io.github.nasuiyile.autoasmr.Playback
 import io.github.nasuiyile.autoasmr.Settings
 import io.github.nasuiyile.autoasmr.global.server.EngineService
 import org.json.JSONObject
@@ -37,6 +39,7 @@ object Controller {
     private const val MAX_LOG = 200
     private const val MAIN_CLASS = "io.github.nasuiyile.autoasmr.global.server.ServerMain"
     private const val REQ_SHIZUKU = 1
+    private const val SETTLE_MS = 2000L
 
     enum class How(val label: String) { SHIZUKU("Shizuku"), ROOT("root") }
     enum class Phase { IDLE, STARTING, CONNECTED }
@@ -44,7 +47,11 @@ object Controller {
     /** 服务进程的状态（`poll` 的回复）。[tele] 和安卓版 NativeHook.telemetry() 同一排列。 */
     data class Poll(
         val running: Boolean = false,
+        /** 服务进程在放雨声、呼吸音、自动掏耳；[rainPaused]：被通知栏暂停了（`rain 0`）。 */
         val rain: Boolean = false,
+        val rainPaused: Boolean = false,
+        /** 服务进程已经运行的秒数。 */
+        val up: Long = 0,
         val tele: FloatArray = FloatArray(0),
         val inPeak: Float = 0f,
         val outPeak: Float = 0f,
@@ -118,6 +125,13 @@ object Controller {
     var message by mutableStateOf<String?>(null)
 
     val connected: Boolean get() = phase == Phase.CONNECTED
+
+    /**
+     * App 进程刚起来时，知道有没有可以连回的服务进程了（收到 Shizuku 的 binder 并 peek 过，或者等了 [SETTLE_MS] 还没有）。
+     * 在这之前 App 不自己放雨声：服务进程在放的话，App 先放一下又交出去，会两份叠在一起响一下。
+     */
+    @Volatile var settled = false
+        private set
     val intercepting: Boolean get() = connected && poll.running
     /** 主播模式在返听：麦克风那一路的引擎里带着雨声，别处就不再放一份。 */
     val micMonitoring: Boolean get() = connected && mic.running && mic.monState == "on"
@@ -130,6 +144,8 @@ object Controller {
     @Volatile private var pendingShizukuStart = false
     private var lastLogSeq = 0L
     private var polling = false
+    /** 上一次读到的「服务进程在放雨声」（后台记录只记变化）。 */
+    private var lastRain: Boolean? = null
 
     /** 界面在前台时读得勤一些（位置图要动），否则 1.5 秒一次（通知栏用）。 */
     @Volatile var uiVisible = false
@@ -175,11 +191,15 @@ object Controller {
         micBlockWanted = prefs().getBoolean("mic_block", false)
         Shizuku.addBinderReceivedListenerSticky {
             updateShizuku()
+            KeepAlive.event("收到 Shizuku 的连接（Shizuku 在运行）")
             // 服务进程可能还在（App 被杀后它继续跑）：连回去；不在就什么也不做
-            if (phase == Phase.IDLE && granted()) peek()
+            if (phase == Phase.IDLE && granted()) peek() else settle()
         }
+        // 没有 Shizuku（或者它迟迟不回）：过一会儿就当没有服务进程
+        main.postDelayed(::settle, SETTLE_MS)
         Shizuku.addBinderDeadListener {
             updateShizuku()
+            KeepAlive.event("Shizuku 停止了")
             if (how == How.SHIZUKU) onDisconnected("Shizuku 停止了")
         }
         Shizuku.addRequestPermissionResultListener { code, result ->
@@ -254,10 +274,19 @@ object Controller {
             if (v >= 0) {
                 addLog("# 服务进程还在运行，连回去")
                 setPhase(Phase.STARTING, How.SHIZUKU)
+                return
             }
         } catch (e: Throwable) {
             Log.w(TAG, "peek", e)
         }
+        settle()
+    }
+
+    /** 主线程上调用：见 [settled]。 */
+    private fun settle() {
+        if (settled) return
+        settled = true
+        Settings.resyncRain()
     }
 
     /** 用 su 起服务进程（跟着 App 进程走）。 */
@@ -292,6 +321,8 @@ object Controller {
             lastLogSeq = 0L
             val hi = l.call("hello") ?: return@execute onDisconnected("服务进程没有回应")
             addLog("服务进程：$hi")
+            noteEngine(hi)
+            lastRain = null
             // Shizuku 连回已在跑的服务进程时不看版本号：更新 App 之后连回的可能还是旧进程（跑的是旧代码，
             // 比如暂停拦截时不放背景音）。它的 APK 和现在的不一样（旧版没有 apk 命令）就结束它，用新 APK 再起一个；只试一次
             if (h == How.SHIZUKU && !restartedStale && l.call("apk") != app.applicationInfo.sourceDir) {
@@ -303,8 +334,14 @@ object Controller {
                 how = h
                 phase = Phase.CONNECTED
                 changed()
+                settled = true
                 Settings.resyncRain() // 连上了：雨声、呼吸音、自动掏耳改由服务进程放（推过配置后它自己开始）
             }
+            // 雨声的暂停（通知栏）：这边暂停着就让服务进程也停（在推配置之前，免得它先响一下）；
+            // 服务进程里暂停着（上一个 App 进程暂停的）就跟着它
+            val enginePaused = l.call("poll")?.let { runCatching { JSONObject(it).optBoolean("rain_paused") }.getOrNull() } ?: false
+            if (Playback.pausedByUser && !enginePaused) l.call("rain 0")
+            if (enginePaused && !Playback.pausedByUser) main.post { Playback.adoptPause() }
             // 先把参数推过去，再开始拦截（不然头一下是服务进程默认参数的声音）
             Settings.snapshot()?.let { sendConfig(l, it) }
             // 新起的进程还没在拦截；用户上次没暂停的话就开始。连回已在跑的进程时保持它原来的状态
@@ -335,6 +372,8 @@ object Controller {
 
     private fun restartStale(l: Link) {
         addLog("# 服务进程是更新 App 之前起的（还在跑旧代码）：重新启动")
+        KeepAlive.event("服务进程是更新 App 之前起的：重新启动")
+        forgetEngine()
         l.call("exit")
         main.post { runCatching { Shizuku.unbindUserService(args, conn, true) } }
         onDisconnected("旧的服务进程已退出")
@@ -347,6 +386,7 @@ object Controller {
             link?.close()
             link = null
             addLog("# $why")
+            KeepAlive.event("服务进程断开：$why")
             main.post {
                 phase = Phase.IDLE
                 how = null
@@ -354,6 +394,7 @@ object Controller {
                 poll = Poll()
                 mic = Mic()
                 changed()
+                settled = true
                 Settings.resyncRain() // 全局模式停了：雨声改回 App 自己放（网页模式的规则）
             }
         }
@@ -364,6 +405,8 @@ object Controller {
             phase = p
             how = if (p == Phase.IDLE) null else h
             changed()
+            // 开始连服务进程时 App 先停下自己的雨声（连上后由服务进程放）；没连成时再放回来
+            Settings.resyncRain()
         }
     }
 
@@ -496,10 +539,46 @@ object Controller {
         exec.execute {
             val l = link ?: return@execute
             val h = how
+            forgetEngine()
             l.call("exit")
             if (h == How.SHIZUKU) main.post { runCatching { Shizuku.unbindUserService(args, conn, true) } }
             onDisconnected("服务进程已退出")
         }
+    }
+
+    /** 背景音那条流暂停 / 继续（通知栏的暂停，见 Playback）：服务进程在放时让它停 / 接着放；没连着时什么也不做。 */
+    fun setExtrasPaused(paused: Boolean) {
+        exec.execute {
+            val l = link ?: return@execute
+            val r = l.call("rain ${if (paused) 0 else 1}")
+            if (r != null && r != "ok") addLog("# 雨声${if (paused) "暂停" else "继续"}失败：$r")
+            pollOnce()
+        }
+    }
+
+    // ---- 后台记录（见 KeepAlive）
+
+    /**
+     * 连上服务进程时记一笔：PID、已经运行了多久。和上次连着的 PID 不一样（中间没有主动退出过），
+     * 说明上一个服务进程被结束了（系统、Shizuku 停了……），后台记录里写出来。
+     */
+    private fun noteEngine(hi: String) {
+        val pid = Regex("""\bpid=(\d+)""").find(hi)?.groupValues?.get(1) ?: "?"
+        val up = Regex("""\bup=(\d+)""").find(hi)?.groupValues?.get(1)?.toLongOrNull()
+        val p = prefs()
+        val last = p.getString("engine_pid", null)
+        val lost = if (last != null && last != pid) "；上次连着的 pid $last 已经不在了（被结束了）" else ""
+        KeepAlive.event("连上服务进程 pid $pid" + (up?.let { "，已运行 ${duration(it)}" } ?: "") + lost)
+        p.edit().putString("engine_pid", pid).commit()
+    }
+
+    /** 主动让服务进程退出（退出服务、换掉旧进程）：下次连上新的不算"被结束"。 */
+    private fun forgetEngine() = prefs().edit().remove("engine_pid").commit()
+
+    private fun duration(sec: Long): String = when {
+        sec < 60 -> "$sec 秒"
+        sec < 3600 -> "${sec / 60} 分钟"
+        else -> "${sec / 3600} 小时 ${sec % 3600 / 60} 分"
     }
 
     // ---- 定时读状态
@@ -521,6 +600,8 @@ object Controller {
         val p = Poll(
             running = o.optBoolean("running"),
             rain = o.optBoolean("rain"),
+            rainPaused = o.optBoolean("rain_paused"),
+            up = o.optLong("up"),
             tele = if (t != null) FloatArray(t.length()) { t.optDouble(it).toFloat() } else FloatArray(0),
             inPeak = o.optDouble("in").toFloat(),
             outPeak = o.optDouble("out").toFloat(),
@@ -568,8 +649,16 @@ object Controller {
         val seq = o.optLong("log")
         if (seq != lastLogSeq) {
             val since = if (seq < lastLogSeq) 0L else lastLogSeq // 服务进程换了一个：从头取
-            l.call("logs $since")?.takeIf { it.isNotEmpty() }?.lines()?.forEach(::addLog)
+            l.call("logs $since")?.takeIf { it.isNotEmpty() }?.lines()?.forEach {
+                addLog(it)
+                // 雨声那条流出的错也记进后台记录（刚连上时取的是以前的日志，不重复记）
+                if (since > 0 && it.startsWith("warn 雨声")) KeepAlive.event("服务进程：" + it.removePrefix("warn "))
+            }
             lastLogSeq = seq
+        }
+        if (p.rain != lastRain) {
+            if (lastRain != null || p.rain) KeepAlive.event(if (p.rain) "服务进程开始放" + (if (Settings.ready) Settings.bgName else "背景音") else "服务进程放的背景音停了")
+            lastRain = p.rain
         }
         main.post {
             poll = p

@@ -17,8 +17,8 @@ import android.os.IBinder
  * 前台服务（媒体播放类型）：App 开着时通知栏里一直有 auto-asmr（什么时候开、关由 [Playback] 决定）。
  * 安卓版没有原声：网页的声音总是加效果，通知里不再有「启用 / 关闭效果」。
  *
- * - **网页在出声**（或刚停、用户刚暂停）：带媒体会话的播放通知，通知栏和锁屏上可以暂停 / 继续，
- *   耳机按键也能暂停 / 继续（MediaSession）。
+ * - **有声音**（网页在出声，或者雨声、呼吸音、自动掏耳在响：App 自己放的、全局模式的服务进程放的都算；
+ *   刚停、用户刚暂停也算）：带媒体会话的播放通知，通知栏和锁屏上可以暂停 / 继续，耳机按键也能暂停 / 继续（MediaSession）。
  * - **没有声音**：普通的常驻通知「auto-asmr 正在运行」，可以退出（关掉界面和这条通知）。
  *   媒体控件暂停久了会被系统收起，所以没声音时不用播放通知。
  */
@@ -60,7 +60,7 @@ class PlaybackService : Service() {
 
     /** 状态变了就更新通知和 MediaSession（[Playback] 每秒调一次，没变化时什么都不做）。 */
     fun update() {
-        val key = "${Playback.media}|${Playback.pausedByUser}|${Playback.title()}"
+        val key = "${Playback.media}|${Playback.pausedByUser}|${Playback.title()}|${Playback.subtitle()}"
         if (key == last) return
         last = key
         getSystemService(NotificationManager::class.java).notify(ID, build())
@@ -92,7 +92,8 @@ class PlaybackService : Service() {
         }
         val paused = Playback.pausedByUser
         val title = Playback.title()
-        s?.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, title).putString(MediaMetadata.METADATA_KEY_ARTIST, "ASMR 效果").build())
+        val sub = Playback.subtitle()
+        s?.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, title).putString(MediaMetadata.METADATA_KEY_ARTIST, "auto-asmr").build())
         s?.setPlaybackState(
             PlaybackState.Builder()
                 .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP)
@@ -101,7 +102,7 @@ class PlaybackService : Service() {
         )
         val icon = Icon.createWithResource(this, R.drawable.ic_stat_asmr)
         return b.setContentTitle(title)
-            .setContentText(if (paused) "已暂停" else "ASMR 效果")
+            .setContentText(sub)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .addAction(Notification.Action.Builder(icon, if (paused) "继续" else "暂停", act(ACT_TOGGLE, 1)).build())
             .setStyle(Notification.MediaStyle().setMediaSession(s?.sessionToken).setShowActionsInCompactView(0))

@@ -62,6 +62,10 @@ object Settings {
     var bgName by mutableStateOf("雨声")
         private set
 
+    /** 雨声、呼吸音、自动掏耳里有音量 > 0 的（不管由 App 还是服务进程放）：这时显示「后台运行」卡片。 */
+    var extrasOn by mutableStateOf(false)
+        private set
+
     /** 启动时的加载做完了没有：导入要等它做完，免得导入的配置被启动时读的旧配置盖掉。 */
     private val loaded = CountDownLatch(1)
 
@@ -185,14 +189,20 @@ object Settings {
      * 雨声、呼吸音和自动掏耳单独一条输出流：其中有音量 > 0 的时打开。
      * 连着全局模式的服务进程时（拦截没拦截都算）由服务进程放，这里关掉，免得响两份：App 进程放在后台会被冻结、清掉，
      * Android 17 起还会被静音（后台音频限制），服务进程不受这些影响。主播模式在返听时服务进程也不单独放（雨声在返听里）。
-     * 从通知栏退出后也关掉。
+     * 从通知栏退出后也关掉。这个进程里还没打开过界面时（Shizuku 送连接、系统重新拉起服务，进程在后台起的）不放，
+     * 见 [Playback.uiStarted]；App 进程刚起来、还不知道有没有可以连回的服务进程时也不放（[Controller.settled]）。
      */
     private fun syncRain(p: JSONObject) {
         val on = listOf("雨声" to "bg_level", "呼吸音" to "blow_level", "掏耳声" to "pick_level").filter { p.optDouble(it.second, 0.0) > 0 }.map { it.first }
         val name = if (on.isEmpty()) "雨声" else on.joinToString(" + ")
         if (name != bgName) main.post { bgName = name }
-        val want = on.isNotEmpty() && !Playback.pausedByUser && !Controller.connected && !Playback.exited
+        val any = on.isNotEmpty()
+        if (any != extrasOn) main.post { extrasOn = any }
+        // 只在没有服务进程时自己放：正在连（STARTING）也不放，App 进程刚起来、还不知道有没有可以连回的服务进程时也不放
+        val want = any && !Playback.pausedByUser && Controller.phase == Controller.Phase.IDLE && Controller.settled &&
+            !Playback.exited && Playback.uiStarted
         if (want != rainSent) {
+            if (rainSent != null || want) KeepAlive.event(if (want) "App 自己开始放$name" else "App 自己放的背景音停了")
             rainSent = want
             NativeHook.setRain(want)
             main.post { rainOn = want }
@@ -201,7 +211,12 @@ object Settings {
 
     /** 暂停 / 继续（通知栏）、全局模式连上 / 断开服务进程后重新决定雨声。 */
     fun resyncRain() {
-        worker.execute { NativeHook.getParamsJson()?.let { syncRain(JSONObject(it)) } }
+        worker.execute {
+            // App 进程刚起来时（连服务进程、打开界面）可能还没读完配置：引擎没初始化时参数是空的，等它读完再定
+            loaded.await(15, TimeUnit.SECONDS)
+            val p = NativeHook.getParamsJson()?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return@execute
+            syncRain(p)
+        }
     }
 
     private val saveTask = Runnable { worker.execute { save() } }

@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import io.github.nasuiyile.autoasmr.BackgroundCard
 import io.github.nasuiyile.autoasmr.BuildConfig
 import io.github.nasuiyile.autoasmr.EffectPanel
 import io.github.nasuiyile.autoasmr.AppIcons
@@ -65,6 +66,8 @@ fun GlobalScreen(onImport: () -> Unit, onExport: () -> Unit) {
         header = {
             item { PageHeader("全局模式", help = globalHelp()) }
             item { ServiceCard { InterceptRow() } }
+            // 雨声、呼吸音、自动掏耳开着时：后台或熄屏后被系统停掉怎么办（荣耀、华为这类手机要放行），后台记录
+            item { if (io.github.nasuiyile.autoasmr.Settings.extrasOn) BackgroundCard() }
         },
         footer = { item { LogCard() } },
     )
@@ -78,7 +81,11 @@ fun globalStatusLine(): String {
         c.phase == Controller.Phase.STARTING -> "正在启动服务进程…"
         !c.connected -> "服务进程没在运行：先在上面启动"
         c.poll.fatal != null -> "服务进程出错：${c.poll.fatal}"
-        !c.poll.running -> if (c.poll.rain) "已暂停拦截 · ${io.github.nasuiyile.autoasmr.Settings.bgName}照常播放" else "已暂停拦截"
+        !c.poll.running -> when {
+            c.poll.rain -> "已暂停拦截 · ${io.github.nasuiyile.autoasmr.Settings.bgName}照常播放"
+            c.poll.rainPaused && io.github.nasuiyile.autoasmr.Settings.extrasOn -> "已暂停拦截 · ${io.github.nasuiyile.autoasmr.Settings.bgName}已暂停（在通知栏里继续）"
+            else -> "已暂停拦截"
+        }
         tele.isEmpty() || tele[0] <= 0f -> if (c.poll.rain) "${io.github.nasuiyile.autoasmr.Settings.bgName} · 其他 App 没在出声" else "其他 App 没在出声"
         else -> String.format(
             Locale.ROOT, "正在处理其他 App 的声音 · 延迟约 %.0f ms · 占用 %.1f%%%s",

@@ -22,6 +22,8 @@ class AsmrApp : Application() {
         }
         val fails = NativeHook.install(how)
         Log.i(TAG, "ByteHook.init=$init，hook 方式 $how，失败 $fails 个")
+        // 后台记录：这次进程为什么起来、上次是怎么结束的、熄屏 / 亮屏（「后台运行」卡片里看）
+        KeepAlive.init(this)
         Playback.init(this)
         // 数据文件从 APK 资源读进来交给引擎，再读上次保存的配置（和电脑版同一格式），都在后台线程。
         // 加载完之前打开的流不处理（直通）

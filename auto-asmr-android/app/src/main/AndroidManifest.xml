@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 全局模式：连着服务进程时的前台服务（通知栏控制，root 方式下也让 App 进程不容易被清掉） -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- 「后台运行」卡片上的「允许后台运行」：弹系统的忽略电池优化对话框（荣耀、华为这类手机会在后台或熄屏后停掉没放行的 App） -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:name=".AsmrApp"
