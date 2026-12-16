@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import io.github.nasuiyile.autoasmr.Section
+import io.github.nasuiyile.autoasmr.FoldSection
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -65,7 +66,7 @@ fun GlobalScreen(onImport: () -> Unit, onExport: () -> Unit) {
         modifier = Modifier.safeDrawingPadding(),
         header = {
             item { PageHeader("全局模式", help = globalHelp()) }
-            item { ServiceCard { InterceptRow() } }
+            item { ServiceCard { InterceptRow(it) } }
             // 雨声、呼吸音、自动掏耳开着时：后台或熄屏后被系统停掉怎么办（荣耀、华为这类手机要放行），后台记录。
             // 上次在后台被系统结束时放在这里，平时放在效果按钮下面
             backgroundCardItem(top = true)
@@ -162,61 +163,67 @@ private fun SmallNote(text: String, modifier: Modifier = Modifier) {
 }
 
 /**
- * 服务进程的卡片（全局页、主播页共用，是同一个服务进程）：Shizuku 和服务进程的状态、启动按钮、「退出服务」；
- * 连上之后下面是各页自己的开关（[connected]）。[forMic]：从主播页启动（连上后打开主播模式，见 [Controller.startShizuku]）。
+ * 服务进程的卡片（全局页、主播页共用，是同一个服务进程）：平时只有一行状态和要用的控件（没运行时是启动按钮，连上之后是各页自己的
+ * 总开关 [connected]，参数是展开着没有：收起时总开关下面只写一行要紧的，展开时写全）；点标题展开后是 Shizuku 状态、
+ * 服务进程的版本和身份。「退出服务」在标题行右边。[forMic]：从主播页启动（连上后打开主播模式，见 [Controller.startShizuku]）。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ServiceCard(forMic: Boolean = false, connected: @Composable () -> Unit) {
+internal fun ServiceCard(forMic: Boolean = false, connected: @Composable (detail: Boolean) -> Unit) {
     val c = Controller
     val p = c.poll
     val ok = Color(0xFF3FA66B)
     val warn = Color(0xFFE0A030)
     val off = MaterialTheme.colorScheme.outline
-    Section(
+    val (dot, summary) = when (c.phase) {
+        Controller.Phase.IDLE -> off to (if (c.shizukuUp) "没在运行 · Shizuku 可用" else "没在运行 · Shizuku：${c.shizuku}")
+        Controller.Phase.STARTING -> warn to "正在启动（${c.how?.label}）…"
+        Controller.Phase.CONNECTED -> ok to "已连上（${c.how?.label}）"
+    }
+    FoldSection(
         "服务进程",
+        summary,
+        dot = dot,
         actions = {
             if (c.phase == Controller.Phase.CONNECTED) {
-                TextButton(onClick = { c.exit() }, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(horizontal = 10.dp)) { Text("退出服务") }
+                TextButton(onClick = { c.exit() }, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("退出服务") }
+            }
+        },
+        always = { open ->
+            p.fatal?.let {
+                Text(
+                    "出错：$it",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                        .background(MaterialTheme.colorScheme.errorContainer, MaterialTheme.shapes.small).padding(8.dp),
+                )
+            }
+            when (c.phase) {
+                Controller.Phase.IDLE -> Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { c.startShizuku(forMic) }, modifier = Modifier.weight(1f)) { Text("用 Shizuku 启动") }
+                    OutlinedButton(onClick = { c.startRoot(forMic) }, modifier = Modifier.weight(1f)) { Text("用 root 启动") }
+                }
+                Controller.Phase.STARTING -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
+                Controller.Phase.CONNECTED -> connected(open)
             }
         },
     ) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 2.dp)) {
-            StatusDot(if (c.shizukuUp) ok else off, "Shizuku：${c.shizuku}")
-            when (c.phase) {
-                Controller.Phase.IDLE -> StatusDot(off, "服务没在运行")
-                Controller.Phase.STARTING -> StatusDot(warn, "正在启动（${c.how?.label}）…")
-                Controller.Phase.CONNECTED -> StatusDot(ok, "已连上（${c.how?.label}）")
-            }
-        }
-        if (c.connected) c.hello?.let { SmallNote(it, Modifier.padding(top = 2.dp)) }
-        p.fatal?.let {
-            Text(
-                "出错：$it",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                    .background(MaterialTheme.colorScheme.errorContainer, MaterialTheme.shapes.small).padding(8.dp),
-            )
-        }
-        when (c.phase) {
-            Controller.Phase.IDLE -> Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { c.startShizuku(forMic) }, modifier = Modifier.weight(1f)) { Text("用 Shizuku 启动") }
-                OutlinedButton(onClick = { c.startRoot(forMic) }, modifier = Modifier.weight(1f)) { Text("用 root 启动") }
-            }
-            Controller.Phase.STARTING -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 10.dp))
-            Controller.Phase.CONNECTED -> connected()
+        if (c.connected) {
+            StatusDot(if (c.shizukuUp) ok else off, "Shizuku：${c.shizuku}", Modifier.padding(top = 6.dp))
+            c.hello?.let { SmallNote(it, Modifier.padding(top = 2.dp)) }
+        } else {
+            SmallNote("需要 Shizuku 或 root。两种启动方式的区别见右上角的「?」", Modifier.padding(top = 6.dp))
         }
     }
 }
 
-/** 全局页连上服务进程之后的开关：拦截其他 App 的声音（暂停 / 继续），下面是电平、断流、延迟各段。 */
+/** 全局页连上服务进程之后的开关：拦截其他 App 的声音（暂停 / 继续）。收起时下面一行是电平和断流，展开时再加延迟各段。 */
 @Composable
-private fun InterceptRow() {
+private fun InterceptRow(detail: Boolean) {
     val c = Controller
     val p = c.poll
     Row(
-        Modifier.fillMaxWidth().padding(top = 6.dp).clip(MaterialTheme.shapes.small)
+        Modifier.fillMaxWidth().padding(top = 2.dp).clip(MaterialTheme.shapes.small)
             .background(if (p.running) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest)
             .clickable { c.setIntercept(!p.running) }.padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -225,13 +232,13 @@ private fun InterceptRow() {
             Text("拦截其他 App 的声音", style = MaterialTheme.typography.bodyLarge)
             Text(
                 if (p.running) {
-                    String.format(Locale.ROOT, "峰值 %.2f → %.2f · 断流 %d", p.inPeak, p.outPeak, p.underruns) + latencyParts(p) +
-                        (if (p.bypass.isNotEmpty()) "\n${p.bypass}" else "")
+                    String.format(Locale.ROOT, "峰值 %.2f → %.2f · 断流 %d", p.inPeak, p.outPeak, p.underruns) +
+                        (if (detail) latencyParts(p) else "") + (if (p.bypass.isNotEmpty()) "\n${p.bypass}" else "")
                 } else {
                     "已暂停：各 App 的声音照常直接放出"
                 },
                 style = MaterialTheme.typography.bodySmall,
-                maxLines = 6,
+                maxLines = if (detail) 6 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }

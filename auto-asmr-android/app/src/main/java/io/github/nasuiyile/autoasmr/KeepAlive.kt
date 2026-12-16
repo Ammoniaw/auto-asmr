@@ -314,37 +314,35 @@ fun LazyListScope.backgroundCardItem(top: Boolean) {
 }
 
 /**
- * 「后台运行」卡片：说明、上次在后台被系统结束的提示、「允许后台运行」（电池优化没放行时）、「应用启动管理」（荣耀 / 华为；
- * 别的手机是「应用设置」）、可以展开的后台记录（见 [KeepAlive]）。
+ * 「后台运行」卡片：平时只有一行状态（电池优化放行了没有）和「允许后台运行」（没放行时）；上次在后台被系统结束时红字写出来。
+ * 点开后是说明、「应用启动管理」（荣耀 / 华为；别的手机是「应用设置」）、可以展开的后台记录（见 [KeepAlive]）。
  */
 @Composable
 fun BackgroundCard() {
     val ctx = LocalContext.current
     val k = KeepAlive
     var showLog by rememberSaveable { mutableStateOf(false) }
-    Section(
+    FoldSection(
         "后台运行",
+        if (k.ignoringBattery) "电池优化已放行" else "后台或熄屏后可能被系统停掉",
         actions = {
-            TextButton(onClick = { showLog = !showLog }, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                Text(if (showLog) "收起记录" else "后台记录")
+            if (!k.ignoringBattery) {
+                Button(onClick = { k.requestIgnoreBattery(ctx) }, modifier = Modifier.height(36.dp), contentPadding = PaddingValues(horizontal = 12.dp)) { Text("允许后台运行") }
+            }
+        },
+        always = {
+            k.lastKill?.let {
+                Text("上次 App 在后台被系统结束：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         },
     ) {
-        Text(k.advice(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        k.lastKill?.let {
-            Text(
-                "上次 App 在后台被系统结束：$it",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
+        Text(k.advice(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!k.ignoringBattery) {
-                Button(onClick = { k.requestIgnoreBattery(ctx) }, modifier = Modifier.weight(1f)) { Text("允许后台运行") }
-            }
             OutlinedButton(onClick = { k.openLaunchManager(ctx) }, modifier = Modifier.weight(1f)) {
                 Text(if (k.strictVendor) "应用启动管理" else "应用设置")
+            }
+            OutlinedButton(onClick = { showLog = !showLog }, modifier = Modifier.weight(1f)) {
+                Text(if (showLog) "收起记录" else "后台记录")
             }
         }
         if (showLog) {

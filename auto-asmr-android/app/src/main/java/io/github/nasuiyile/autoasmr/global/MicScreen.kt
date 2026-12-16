@@ -37,6 +37,9 @@ import io.github.nasuiyile.autoasmr.HelpItem
 import io.github.nasuiyile.autoasmr.Ic
 import io.github.nasuiyile.autoasmr.PageHeader
 import io.github.nasuiyile.autoasmr.Section
+import androidx.compose.foundation.layout.Arrangement
+import io.github.nasuiyile.autoasmr.Chip
+import io.github.nasuiyile.autoasmr.FoldSection
 import java.util.Locale
 
 /**
@@ -56,7 +59,7 @@ fun MicScreen(onImport: () -> Unit, onExport: () -> Unit) {
         header = {
             item { PageHeader("主播模式", help = micHelp()) }
             item { BlockCard() }
-            item { ServiceCard(forMic = true) { MicSwitch() } }
+            item { ServiceCard(forMic = true) { MicSwitch(it) } }
             item { MicOptions() }
         },
         footer = { item { LogCard() } },
@@ -137,7 +140,7 @@ private fun micHelp(): List<HelpItem> = listOf(
 
 /** 一行：标题 + 说明 + 右边的开关。[highlight]：总开关那种，带底色（开着时是主色）。 */
 @Composable
-private fun SwitchRow(title: String, text: String, checked: Boolean, highlight: Boolean = false, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+private fun SwitchRow(title: String, text: String, checked: Boolean, highlight: Boolean = false, enabled: Boolean = true, maxLines: Int = 5, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(top = 6.dp).clip(MaterialTheme.shapes.small)
             .background(
@@ -153,7 +156,7 @@ private fun SwitchRow(title: String, text: String, checked: Boolean, highlight: 
                 text,
                 style = MaterialTheme.typography.bodySmall,
                 color = if (highlight) Color.Unspecified else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 5,
+                maxLines = maxLines,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -161,15 +164,18 @@ private fun SwitchRow(title: String, text: String, checked: Boolean, highlight: 
     }
 }
 
-/** 连上服务进程之后的总开关：拦截麦克风，下面是电平、断流、延迟各段、谁在录音。 */
+/** 连上服务进程之后的总开关：拦截麦克风。收起时下面一行是谁在录音和断流，展开时写全（电平、延迟各段、采集方式）。 */
 @Composable
-private fun MicSwitch() {
+private fun MicSwitch(detail: Boolean) {
     val c = Controller
     val m = c.mic
+    val who = if (m.victims.isEmpty()) "没有 App 在录音" else "正在录音：" + m.victims.joinToString("、")
     val text = if (!m.send) {
         if (m.block) "已关闭：取消屏蔽后各 App 录到的是真麦克风" else "已关闭：各 App 录到的是真麦克风"
     } else if (m.block) {
-        "麦克风屏蔽着：没有在采集，送出去的只有底噪\n" + if (m.victims.isEmpty()) "没有 App 在录音" else "正在录音：" + m.victims.joinToString("、")
+        if (detail) "麦克风屏蔽着：没有在采集，送出去的只有底噪\n$who" else "麦克风屏蔽着 · $who"
+    } else if (!detail) {
+        who + " · 断流 ${m.underruns}"
     } else {
         buildString {
             append(String.format(Locale.ROOT, "峰值 %.2f → %.2f · 断流 %d", m.inPeak, m.outPeak, m.underruns))
@@ -191,7 +197,7 @@ private fun MicSwitch() {
             }
         }
     }
-    SwitchRow("拦截麦克风，送出处理后的声音", text, m.send, highlight = true) { c.setMic(it) }
+    SwitchRow("拦截麦克风，送出处理后的声音", text, m.send, highlight = true, maxLines = if (detail) 6 else 2) { c.setMic(it) }
 }
 
 /**
@@ -212,33 +218,32 @@ private fun BlockCard() {
     }
     val text = when {
         active && m.note.isNotEmpty() -> m.note
-        active && m.victims.isNotEmpty() -> "正在录音的 App 录到的只有底噪：" + m.victims.joinToString("、")
-        active -> "所有 App 都录不到麦克风的声音，本 App 也不采集"
-        checked -> "服务进程没在运行，现在各 App 录到的还是真麦克风；在下面启动后马上屏蔽"
-        c.connected -> "打开后所有 App 都录不到麦克风的声音"
-        else -> "打开后所有 App 都录不到麦克风的声音（要先在下面启动服务进程）"
+        active && m.victims.isNotEmpty() -> "录到的只有底噪：" + m.victims.joinToString("、")
+        active -> "所有 App 都录不到麦克风"
+        checked -> "服务进程启动后马上屏蔽"
+        else -> "打开后所有 App 都录不到麦克风"
     }
     val bg = if (active) scheme.errorContainer else scheme.surfaceContainerHighest
     val fg = if (active) scheme.onErrorContainer else scheme.onSurface
     Row(
         Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(MaterialTheme.shapes.large).background(bg)
             .clickable(role = Role.Switch) { c.setMicBlock(!checked) }
-            .heightIn(min = 68.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+            .heightIn(min = 56.dp).padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(40.dp).background(if (active) scheme.error else scheme.surfaceContainerLow, CircleShape),
+            Modifier.size(34.dp).background(if (active) scheme.error else scheme.surfaceContainerLow, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Ic(if (checked) AppIcons.MicOff else AppIcons.Mic, size = 24.dp, tint = if (active) scheme.onError else scheme.onSurfaceVariant)
+            Ic(if (checked) AppIcons.MicOff else AppIcons.Mic, size = 20.dp, tint = if (active) scheme.onError else scheme.onSurfaceVariant)
         }
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = fg)
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = fg)
             Text(
                 text,
                 style = MaterialTheme.typography.bodySmall,
                 color = if (active) fg else scheme.onSurfaceVariant,
-                maxLines = 3,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -255,7 +260,10 @@ private fun BlockCard() {
     }
 }
 
-/** 主播模式的设置：返听、麦克风常开、防静音底噪。服务进程没连上时也能改（存着，下次启动时用）。 */
+/**
+ * 主播模式的设置：返听、麦克风常开、防静音底噪。服务进程没连上时也能改（存着，下次启动时用）。
+ * 标题行右边是返听、麦克风常开两个开关按钮，下面一行是底噪的值（返听中再一行返听的状态）；展开后是说明和底噪滑条。
+ */
 @Composable
 private fun MicOptions() {
     val c = Controller
@@ -263,30 +271,41 @@ private fun MicOptions() {
     var stamp by remember { mutableStateOf(0) }
     val saved = remember(stamp, c.connected) { c.micPrefs() }
     val m = if (c.connected && c.mic.running) c.mic else saved
-    Section("返听和麦克风") {
-        val monText = when {
-            !m.monitor -> "在耳机里同时听到自己处理后的声音"
-            !(c.connected && c.mic.running) -> "主播模式开着时生效"
-            m.monState == "blocked" -> if (m.block) "麦克风屏蔽着：返听没有声音" else "主播模式开着时生效"
-            m.monState == "speaker" -> "没插耳机：外放会啸叫，插上耳机后自动开始返听"
-            m.monBuf >= 0f -> String.format(
-                Locale.ROOT, "返听中 · 比说话晚约 %.0f ms（采集 %.0f + 缓冲 %.0f + 耳机 %.0f）",
-                maxOf(m.lagCap, 0f) + m.engine + m.monBuf + maxOf(m.monDev, 0f), maxOf(m.lagCap, 0f), m.monBuf, maxOf(m.monDev, 0f),
-            )
-            else -> "返听中"
-        }
-        SwitchRow("返听", monText, m.monitor) {
-            c.setMicMonitor(it)
-            stamp++
-        }
-        SwitchRow(
-            "麦克风常开",
-            if (m.keep) "一直开着：别的 App 一开始录音就接得上（开头的底噪不到 0.1 秒）" else "只在有 App 录音或返听时才用麦克风（开头约 0.15 秒是底噪）",
-            m.keep,
-        ) {
-            c.setMicKeep(it)
-            stamp++
-        }
+    val live = c.connected && c.mic.running
+    // 返听开着时的状态（没开时是说明，只在展开后显示）
+    val monState = when {
+        !m.monitor -> null
+        !live -> "主播模式开着时生效"
+        m.monState == "blocked" -> if (m.block) "麦克风屏蔽着：返听没有声音" else "主播模式开着时生效"
+        m.monState == "speaker" -> "没插耳机：外放会啸叫，插上耳机后自动开始返听"
+        m.monBuf >= 0f -> String.format(
+            Locale.ROOT, "返听中 · 比说话晚约 %.0f ms（采集 %.0f + 缓冲 %.0f + 耳机 %.0f）",
+            maxOf(m.lagCap, 0f) + m.engine + m.monBuf + maxOf(m.monDev, 0f), maxOf(m.lagCap, 0f), m.monBuf, maxOf(m.monDev, 0f),
+        )
+        else -> "返听中"
+    }
+    val noise = if (m.noise >= 0f) "底噪 关" else String.format(Locale.ROOT, "底噪 %.0f dB", m.noise.coerceIn(-90f, -40f))
+    val setMon = { on: Boolean -> c.setMicMonitor(on); stamp++ }
+    val setKeep = { on: Boolean -> c.setMicKeep(on); stamp++ }
+    // 两个开关的按钮一直在标题行右边；展开后是它们的说明和底噪滑条
+    FoldSection(
+        "返听和麦克风",
+        noise,
+        actions = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(end = 4.dp)) {
+                Chip("返听", m.monitor, { setMon(!m.monitor) })
+                Chip("麦克风常开", m.keep, { setKeep(!m.keep) })
+            }
+        },
+        always = {
+            monState?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        },
+    ) {
+        val note = @Composable { t: String -> Text(t, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp)) }
+        note("返听：在耳机里同时听到自己处理后的声音（没插耳机时不返听，免得啸叫）。")
+        note(
+            "麦克风常开：" + if (m.keep) "一直开着，别的 App 一开始录音就接得上（开头的底噪不到 0.1 秒）。" else "关着时只在有 App 录音或返听时才用麦克风（开头约 0.15 秒是底噪）。",
+        )
         NoiseSlider(m.noise) {
             c.setMicNoise(it)
             stamp++

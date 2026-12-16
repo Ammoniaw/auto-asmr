@@ -40,6 +40,14 @@ import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 
 /**
  * 界面共用的东西：主题（Android 12 起跟随系统壁纸取色）、图标（Material 图标的路径，免得多引一个库）、分区卡片。
@@ -160,6 +168,60 @@ fun Section(
                 }
             }
             content()
+        }
+    }
+}
+
+/**
+ * 能折叠的分区：标题行（标题、下面一行摘要、右边的操作和展开箭头）点一下展开 / 收起详情。
+ * [always] 不管展开没展开都显示（启动按钮、总开关这类第一屏就要用的），参数是现在展开着没有；[content] 只在展开时显示。
+ * 平时只看摘要，要看说明、细节时再点开，第一屏放得下更多东西。
+ */
+@Composable
+fun FoldSection(
+    title: String,
+    summary: String?,
+    modifier: Modifier = Modifier,
+    dot: Color? = null,
+    summaryColor: Color = Color.Unspecified,
+    initiallyOpen: Boolean = false,
+    actions: @Composable RowScope.() -> Unit = {},
+    always: @Composable ColumnScope.(open: Boolean) -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var open by rememberSaveable(title) { mutableStateOf(initiallyOpen) }
+    Card(
+        modifier.fillMaxWidth().padding(vertical = 4.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        shape = MaterialTheme.shapes.large,
+    ) {
+        Column(Modifier.padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(MaterialTheme.shapes.small).clickable { open = !open },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall)
+                    if (summary != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (dot != null) Box(Modifier.padding(end = 6.dp).size(8.dp).clip(CircleShape).background(dot))
+                            Text(
+                                summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (summaryColor == Color.Unspecified) MaterialTheme.colorScheme.onSurfaceVariant else summaryColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                actions()
+                Ic(AppIcons.ExpandMore, Modifier.rotate(if (open) 180f else 0f), size = 24.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Column(Modifier.padding(end = 6.dp)) {
+                always(open)
+                if (open) content()
+            }
         }
     }
 }

@@ -63,6 +63,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
 import io.github.nasuiyile.autoasmr.Settings
+import io.github.nasuiyile.autoasmr.Chip
+import io.github.nasuiyile.autoasmr.FoldSection
 import io.github.nasuiyile.autoasmr.statusLine
 import org.json.JSONArray
 import org.json.JSONObject
@@ -123,17 +125,31 @@ fun FilesScreen(onImport: () -> Unit, onExport: () -> Unit) {
         header = {
             item { PageHeader("文件转换", help = FILES_HELP) }
             item {
-                Section("输出模式") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !dry, enabled = !busy, onClick = { Settings.set("file_dry", "false") }, label = { Text("ASMR 效果") })
-                        FilterChip(selected = dry, enabled = !busy, onClick = { Settings.set("file_dry", "true") }, label = { Text("保持原声输出") })
+                // 输出模式的两个选项放在标题行右边
+                Section("输出模式", actions = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Chip("ASMR 效果", !dry, { Settings.set("file_dry", "false") }, enabled = !busy)
+                        Chip("保持原声", dry, { Settings.set("file_dry", "true") }, enabled = !busy)
                     }
+                }) {
                     if (dry) Note("保留原音量和立体声，跳过全部效果、降噪和背景音；只在峰值超限时保护。输出仍为 48 kHz WAV，每个文件分别转换。")
                 }
             }
             item { FileList(st, busy, multi, onAddFiles = { addFiles.launch(arrayOf("audio/*", "video/*", "application/ogg", "application/octet-stream")) }, onAddFolder = { addFolder.launch(null) }) }
             if (!dry) item {
-                Section("多人声音") {
+                // 平时收起，只写一行现在的状态；开着合成或左右双人时一打开页面就是展开的
+                val p = Settings.params
+                val duo = p.optDouble("duo_ms", 0.0)
+                val mixOn = p.optBoolean("mix")
+                FoldSection(
+                    "多人声音",
+                    when {
+                        mixOn -> "多音频合成" + (if (duo > 0) String.format(Locale.ROOT, " · 错开 %.0f ms", duo) else "")
+                        duo > 0 -> String.format(Locale.ROOT, "左右双人 · 晚 %.0f ms", duo)
+                        else -> "关 · 多音频合成、左右双人"
+                    },
+                    initiallyOpen = mixOn || duo > 0,
+                ) {
                     MixBlock(st, busy)
                     DuoBlock(st, busy)
                 }
@@ -146,7 +162,21 @@ fun FilesScreen(onImport: () -> Unit, onExport: () -> Unit) {
                 }
             }
             item {
-                Section("输出设置") {
+                // 平时收起，摘要写输出位置、声道、位深、响度
+                val p = Settings.params
+                val where = when {
+                    st.optBoolean("multi") -> FileSession.saveAsName[FileSession.MIX_KEY] ?: st.optString("out_name")
+                    (st.optJSONArray("files")?.length() ?: 0) > 1 -> FileSession.outTreeName ?: "默认位置"
+                    else -> st.optString("out_name")
+                }
+                val ch = listOf("自动声道", "左声道", "右声道", "混合")[p.optInt("file_channel", 0).coerceIn(0, 3)]
+                val sum = listOfNotNull(
+                    where.ifEmpty { null },
+                    ch,
+                    "${p.optInt("bits", 24)} bit",
+                    if (p.optBoolean("file_dry")) null else String.format(Locale.ROOT, "%.0f LUFS", p.optDouble("file_lufs", -16.0)),
+                ).joinToString(" · ")
+                FoldSection("输出设置", sum) {
                     OutputRow(st, busy, onSaveAs = { key, name ->
                         saveAsKey = key
                         saveAs.launch(name)
@@ -219,7 +249,6 @@ private fun FileList(st: JSONObject, busy: Boolean, multi: Boolean, onAddFiles: 
                     Text("添加文件夹")
                 }
             }
-            if (n == 0) Note("支持 wav / m4a / mp3 / flac / ogg 等常见格式")
             val voices = st.optJSONArray("voices")
             val offsets = st.optJSONArray("follow_offsets")
             val follow = Settings.params.optBoolean("mix_follow")

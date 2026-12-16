@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -67,8 +68,8 @@ import java.util.Locale
 
 /**
  * 效果面板：按参数表（和电脑版界面同样的分组、标签、范围、说明）生成。网页模式（底部抽屉）、全局模式、主播模式、文件转换页共用。
- * 从上到下：[header]（各页面自己的卡片）、效果状态和风格（右上角是恢复默认、导入 / 导出配置）、
- * 位置图（标题行右边是手动摆位）和并排的降噪 / 输出增益、效果按钮（参数表的每一组一个按钮，点开弹窗调预设和参数）、
+ * 从上到下：[header]（各页面自己的卡片）、效果状态和风格（右上角是恢复默认、导入 / 导出配置）、并排的降噪 / 输出增益、
+ * 效果按钮（第一格是声源位置：位置图和手动摆位；后面参数表的每一组一个按钮；都是点开弹窗调）、
  * [footer]（全局模式、主播模式的日志）。[status] 是标题下面那一行状态。
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -106,37 +107,26 @@ fun EffectPanel(
         }
         item { StyleCard(spec, p, status, onImport, onExport) }
         item {
-            val m = spec.optJSONObject("manual")
-            val toggleManual = { on: Boolean ->
-                val pose = if (tele.isNotEmpty() && tele[0] > 0f) floatArrayOf(tele[1], tele[2], tele[3]) else null
-                Settings.setManual(on, pose)
-            }
-            // 标签是「手动摆位：说明」：冒号前面放在标题行右边，后面和详细说明收进点一下展开的说明里
-            val label = m?.optString("label") ?: "手动摆位"
-            var tip by remember { mutableStateOf(false) }
-            Section("声源位置", actions = {
-                Row(
-                    Modifier.clip(MaterialTheme.shapes.small).clickable { tip = !tip }.padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(label.substringBefore("："), style = MaterialTheme.typography.bodyMedium)
-                    Ic(AppIcons.Info, Modifier.padding(start = 4.dp), size = 15.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(checked = manual, onCheckedChange = { toggleManual(it) }, modifier = Modifier.padding(start = 4.dp))
-            }) {
-                if (tip) TipText(listOf(label.substringAfter("：", ""), m?.optString("tip").orEmpty()).filter { it.isNotEmpty() }.joinToString("。"))
-                Box(Modifier.fillMaxWidth().padding(top = 2.dp), contentAlignment = Alignment.Center) { if (map != null) map() else PositionMap(p, tele, manual) }
-                // 降噪和输出增益并排：都是随手要调的。输出增益只管实时和试听的主音频（说明里写着），所以不放在「输出」组里
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            // 降噪和输出增益并排：都是随手要调的（同电脑版左下角）。输出增益只管实时和试听的主音频（说明里写着），所以不放在「输出」组里
+            Section {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(bottom = 2.dp)) {
                     spec.optJSONObject("denoise")?.let { SliderItem(it, p, true, Modifier.weight(1f)) }
                     outGain?.let { SliderItem(it, p, true, Modifier.weight(1f)) }
                 }
             }
         }
-        item { GroupGrid(groups, p) { openGroup = it } }
+        item {
+            GroupGrid(groups, p, position = { mod ->
+                // 声源位置也是一格：开着手动摆位时填色，第二行是此刻的位置
+                Tile("声源位置", positionSummary(p, tele, manual), on = manual, enabled = true, modifier = mod) { openGroup = POSITION }
+            }) { openGroup = it }
+        }
         footer()
         item { ProjectLinks(Modifier.padding(top = 2.dp)) }
         item { Spacer(Modifier.height(16.dp)) }
+    }
+    if (openGroup == POSITION && spec != null) {
+        PositionDialog(spec, p, tele, manual, map) { openGroup = null }
     }
     groups.firstOrNull { it.optString("id") == openGroup }?.let { g -> GroupDialog(g, p, tele) { openGroup = null } }
 }
@@ -223,27 +213,75 @@ private val SUMMARY_KEYS = mapOf("presence" to listOf("room"), "output" to listO
 
 /** 参数表的每一组一个按钮，三列：按钮上是组名和当前最要紧的一个值；能关的组开着时填色。点开是 [GroupDialog]。 */
 @Composable
-private fun GroupGrid(groups: List<JSONObject>, p: JSONObject, onOpen: (String) -> Unit) {
+private fun GroupGrid(groups: List<JSONObject>, p: JSONObject, position: @Composable (Modifier) -> Unit, onOpen: (String) -> Unit) {
     val ordered = remember(groups) {
         groups.sortedBy { g -> GROUP_ORDER.indexOf(g.optString("id")).let { if (it < 0) GROUP_ORDER.size else it } }
     }
+    // 第一格是声源位置，后面是参数表的各组
+    val tiles: List<@Composable (Modifier) -> Unit> = listOf(position) + ordered.map { g -> { m: Modifier -> GroupTile(g, p, m) { onOpen(g.optString("id")) } } }
     Section("效果参数") {
-        for (row in ordered.chunked(3)) {
+        for (row in tiles.chunked(3)) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (g in row) GroupTile(g, p, Modifier.weight(1f)) { onOpen(g.optString("id")) }
+                for (t in row) t(Modifier.weight(1f))
                 repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
 }
 
+/** 弹窗的编号里代表「声源位置」的那个（参数表的组用组名）。 */
+private const val POSITION = "#position"
+
+/** 声源位置那一格的第二行：在放时是此刻的方位和离头距离，手动摆位时是摆好的方位。 */
+private fun positionSummary(p: JSONObject, tele: FloatArray, manual: Boolean): String = when {
+    manual -> String.format(Locale.ROOT, "手动 · 方位 %.0f°", if (tele.isNotEmpty() && tele[0] > 0f) tele[1] else p.optDouble("manual_az", 270.0).toFloat())
+    tele.isNotEmpty() && tele[0] > 0f -> String.format(Locale.ROOT, "方位 %.0f° · %.1f cm", tele[1], (tele[3] - Radar.HEAD_A) * 100f)
+    else -> "看位置图"
+}
+
+/**
+ * 声源位置的弹窗：手动摆位开关（点「手动摆位 ⓘ」展开说明）和位置图（[map] 换成文件转换页的合成位置图）。
+ * 内容不长，不滚动，手动摆位时在图上拖动不会和滚动抢。
+ */
+@Composable
+private fun PositionDialog(spec: JSONObject, p: JSONObject, tele: FloatArray, manual: Boolean, map: (@Composable () -> Unit)?, onClose: () -> Unit) {
+    val m = spec.optJSONObject("manual")
+    // 标签是「手动摆位：说明」：冒号前面是开关的名字，后面和详细说明收进点一下展开的说明里
+    val label = m?.optString("label") ?: "手动摆位"
+    var tip by remember { mutableStateOf(false) }
+    val toggleManual = { on: Boolean ->
+        val pose = if (tele.isNotEmpty() && tele[0] > 0f) floatArrayOf(tele[1], tele[2], tele[3]) else null
+        Settings.setManual(on, pose)
+    }
+    SheetDialog("声源位置", onClose, scroll = false) {
+        Row(
+            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable { toggleManual(!manual) }.padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(Modifier.weight(1f).clip(MaterialTheme.shapes.small).clickable { tip = !tip }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(label.substringBefore("："), style = MaterialTheme.typography.bodyLarge)
+                Ic(AppIcons.Info, Modifier.padding(start = 4.dp), size = 15.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = manual, onCheckedChange = { toggleManual(it) })
+        }
+        if (tip) TipText(listOf(label.substringAfter("：", ""), m?.optString("tip").orEmpty()).filter { it.isNotEmpty() }.joinToString("。"))
+        Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) { if (map != null) map() else PositionMap(p, tele, manual) }
+    }
+}
+
 @Composable
 private fun GroupTile(g: JSONObject, p: JSONObject, modifier: Modifier, onClick: () -> Unit) {
-    val c = MaterialTheme.colorScheme
     val onIf = g.optJSONObject("open_if")
     // 能关的组（背景音、呼吸音、入耳、左右双人……）：开着时填色、右上角一个点
     val on = onIf != null && SpecUi.cond(onIf, p)
     val enabled = SpecUi.cond(g.optJSONObject("enable_if"), p)
+    Tile(SpecUi.str(g, "title").substringBefore("（"), groupSummary(g, p, enabled), on, enabled, modifier, onClick)
+}
+
+/** 效果按钮：第一行名字，第二行摘要；[on] 时填色、右上角一个点，不起作用时变淡。 */
+@Composable
+private fun Tile(title: String, summary: String, on: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val c = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
         modifier = modifier.alpha(if (enabled) 1f else 0.55f),
@@ -253,23 +291,10 @@ private fun GroupTile(g: JSONObject, p: JSONObject, modifier: Modifier, onClick:
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    SpecUi.str(g, "title").substringBefore("（"),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (on) Box(Modifier.padding(start = 4.dp).size(7.dp).clip(CircleShape).background(c.primary))
             }
-            Text(
-                groupSummary(g, p, enabled),
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = LocalContentColor.current.copy(alpha = 0.72f),
-            )
+            Text(summary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = LocalContentColor.current.copy(alpha = 0.72f))
         }
     }
 }
@@ -311,12 +336,18 @@ private fun itemSummary(it: JSONObject, p: JSONObject, g: JSONObject): String {
 /** 大致的显示宽度：汉字算 2，其余算 1。 */
 private fun textWidth(s: String): Int = s.sumOf { c -> if (c.code >= 0x2E80) 2 else 1 }
 
-/**
- * 一组参数的弹窗：贴在屏幕下方（拇指够得着，上面的位置图还露着一部分），背景只稍微压暗。
- * 最上面是组名（背景音这类带上比人声低多少）和关闭，下面是这一组的预设按钮和参数，太长时在弹窗里滚动。
- */
+/** 一组参数的弹窗：最上面是组名（背景音这类带上比人声低多少），下面是这一组的预设按钮和参数。 */
 @Composable
 private fun GroupDialog(g: JSONObject, p: JSONObject, tele: FloatArray, onClose: () -> Unit) {
+    SheetDialog(SpecUi.groupTitle(g, p), onClose) { GroupBody(g, p, tele) }
+}
+
+/**
+ * 效果面板的弹窗：贴在屏幕下方（拇指够得着），背景只稍微压暗，最高占屏幕的 80%；标题行右边是关闭。
+ * [scroll] 时内容太长在弹窗里滚动。
+ */
+@Composable
+private fun SheetDialog(title: String, onClose: () -> Unit, scroll: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val view = LocalView.current
         SideEffect {
@@ -334,12 +365,13 @@ private fun GroupDialog(g: JSONObject, p: JSONObject, tele: FloatArray, onClose:
         ) {
             Column {
                 Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(SpecUi.groupTitle(g, p), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     IconButton(onClick = onClose) { Ic(AppIcons.Close, size = 22.dp) }
                 }
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) {
-                    GroupBody(g, p, tele)
-                }
+                Column(
+                    (if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
+                    content = content,
+                )
             }
         }
     }
