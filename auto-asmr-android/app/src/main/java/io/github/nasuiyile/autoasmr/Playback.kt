@@ -16,11 +16,12 @@ import io.github.nasuiyile.autoasmr.global.Controller
  * 播放的总控：每秒看一次（不依赖界面，切到后台也照常跑）。
  *
  * - **前台服务**（[PlaybackService]）：App 的界面开着（[uiAlive]）、全局模式又没在用时一直开着，通知栏里随时找得到
- *   auto-asmr，可以退出（全局模式在用时它自己有一条通知，这条就不重复了）。有声音（网页在出声、雨声 / 呼吸音 / 自动掏耳在响，
- *   包括全局模式的服务进程在放的）时不管界面开没开都开着，换成播放通知（[media]，带媒体会话），可以暂停 / 继续；
- *   没声音 30 秒后换回普通通知（界面也关了就关掉）。用户从通知栏暂停的，10 分钟内都留着播放通知，方便接着放。
- *   媒体播放类型的前台服务和播放中的媒体会话让 App 在系统眼里和音乐 App 一样：后台、锁屏时不被冻结，
- *   Android 17 的后台音频限制也认它（有前台服务就不静音）。
+ *   auto-asmr，可以退出（全局模式在用时它自己有一条通知，这条就不重复了）。App 自己有声音（网页在出声、雨声 / 呼吸音 /
+ *   自动掏耳在响）时不管界面开没开都开着，换成播放通知（[media]，带媒体会话），可以暂停 / 继续；没声音 30 秒后换回普通通知
+ *   （界面也关了就关掉）。用户从通知栏暂停的，10 分钟内都留着播放通知，方便接着放。前台服务让 App 在后台、锁屏时不被冻结，
+ *   Android 17 的后台音频限制也认它（有前台服务就不静音）。全局模式的服务进程在放雨声时不开播放通知
+ *   （声音不是 App 进程放的，媒体会话写着在播放却没有声音，厂商系统可能当成作弊保活），全局模式自己的通知里写着。
+ *   开起来不到 [MIN_RUN_MS] 不关：刚 startForegroundService 就 stopService、服务还没来得及 startForeground 时，系统会直接让 App 崩掉。
  * - **暂停 / 继续**：让正在出声的标签页里所有框架的媒体和 Web Audio 暂停 / 继续（发消息给注入的脚本），雨声也一起停
  *   （服务进程在放的也停，见 [Controller.setExtrasPaused]）；界面没开过（进程是在后台被拉起的）时也能用。
  * - **截取自检**：网页在出声、却 4 秒都没有被截到的 AAudio 流，就装上备用的 inline hook，并让这个标签页静音约 6 秒
@@ -30,6 +31,7 @@ object Playback {
     private const val TAG = "AsmrPlayback"
     private const val KEEP_MS = 30_000L
     private const val KEEP_PAUSED_MS = 10 * 60_000L
+    private const val MIN_RUN_MS = 5_000L
 
     var browser: Browser? = null
     private lateinit var app: Context
@@ -62,6 +64,7 @@ object Playback {
 
     private var lastSound = 0L
     private var lastTitle = "auto-asmr"
+    private var startedAt = 0L
     private var startBlocked = false
     private var pausedAt = 0L
     private var noHookSec = 0
@@ -79,18 +82,15 @@ object Playback {
         }
     }
 
-    /** 此刻有没有声音（网页在出声、App 自己的雨声在响，或者全局模式的服务进程在放雨声）。 */
-    fun sounding(): Boolean = browser?.audibleTab != null || NativeHook.rainPlaying() || extrasFromEngine()
-
-    /** 雨声、呼吸音、自动掏耳由全局模式的服务进程在放。 */
-    private fun extrasFromEngine(): Boolean = Controller.connected && Controller.poll.rain
+    /** 此刻 App 自己有没有声音（网页在出声或者 App 自己的雨声在响；全局模式的服务进程放的不算）。 */
+    fun sounding(): Boolean = browser?.audibleTab != null || NativeHook.rainPlaying()
 
     /** 播放通知的标题：出声的网页的标题，或者在放的背景音（「呼吸音 + 掏耳声」）；暂停、刚停时用最后一次的。 */
     fun title(): String {
         val t = browser?.audibleTab
         val now = when {
             t != null -> t.title.ifEmpty { t.url }
-            NativeHook.rainPlaying() || extrasFromEngine() -> Settings.bgName
+            NativeHook.rainPlaying() -> Settings.bgName
             else -> ""
         }
         if (now.isNotEmpty()) lastTitle = now
@@ -112,7 +112,11 @@ object Playback {
         if (sounding) lastSound = now
         media = sounding || now - lastSound < KEEP_MS || (pausedByUser && now - pausedAt < KEEP_PAUSED_MS)
         val keep = media || (uiAlive && Controller.phase == Controller.Phase.IDLE)
-        if (keep && !serviceRunning && !startBlocked) startService() else if (!keep && serviceRunning) stopService()
+        if (keep && !serviceRunning && !startBlocked) {
+            startService()
+        } else if (!keep && serviceRunning && now - startedAt >= MIN_RUN_MS) {
+            stopService()
+        }
         PlaybackService.instance?.update()
         selfCheck()
     }
@@ -121,6 +125,7 @@ object Playback {
         try {
             app.startForegroundService(Intent(app, PlaybackService::class.java))
             serviceRunning = true
+            startedAt = SystemClock.elapsedRealtime()
             KeepAlive.event("播放通知（前台服务）开始")
         } catch (e: Exception) {
             // Android 12 起不能从后台启动前台服务：一般是在界面上开始的，那时已经开了，这里只是兜底。
@@ -129,6 +134,14 @@ object Playback {
             KeepAlive.event("播放通知（前台服务）开不起来：${e.javaClass.simpleName}")
             startBlocked = true
         }
+    }
+
+    /** PlaybackService 里 startForeground 被系统拒绝了：当它没开，回到界面再试。 */
+    fun serviceFailed(e: Exception) {
+        Log.w(TAG, "前台服务开不起来：$e")
+        KeepAlive.event("播放通知（前台服务）开不起来：${e.javaClass.simpleName}")
+        serviceRunning = false
+        startBlocked = true
     }
 
     /** 回到界面（MainActivity.onResume）：之前在后台没开起来的前台服务可以再试。 */

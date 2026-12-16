@@ -54,7 +54,13 @@ class PlaybackService : Service() {
                 return START_NOT_STICKY
             }
         }
-        startForeground(ID, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        try {
+            startForeground(ID, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } catch (e: Exception) {
+            // 系统不让开（在后台、厂商限制……）：不抛出去，等回到界面再试（见 Playback.onForeground）
+            Playback.serviceFailed(e)
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
 

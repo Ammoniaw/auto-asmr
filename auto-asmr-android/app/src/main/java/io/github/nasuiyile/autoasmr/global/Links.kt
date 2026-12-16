@@ -38,6 +38,24 @@ class BinderLink(private val binder: IBinder) : Link {
         }
     }
 
+    /** 把 [token] 交给服务进程（见 server/ClientWatch.kt）：这个 App 进程没了它就知道。旧版服务进程不认识时返回 false。 */
+    fun attach(token: IBinder): Boolean {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(EngineService.DESCRIPTOR)
+            data.writeStrongBinder(token)
+            if (!binder.transact(EngineService.TX_CLIENT, data, reply, 0)) return false
+            reply.readException()
+            true
+        } catch (e: Exception) {
+            false
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
     override fun close() {}
 }
 

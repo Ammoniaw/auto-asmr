@@ -50,7 +50,15 @@ class InterceptService : Service() {
             ACT_BLOCK -> Controller.setMicBlock(!Controller.mic.block)
             ACT_EXIT -> Controller.exit()
         }
-        startForeground(ID, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        try {
+            startForeground(ID, build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } catch (e: Exception) {
+            // 系统不让开（被重新拉起时 App 在后台、厂商限制……）：不抛出去（不然 App 一起来就崩，被拉起一次崩一次），
+            // 这次就不要通知了，下次在界面上连服务进程时再开
+            io.github.nasuiyile.autoasmr.KeepAlive.event("全局模式的前台服务开不起来：${e.javaClass.simpleName}")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (!Controller.connected) {
             // 被系统重新拉起（intent 为空）或刚开始连：等一会儿
             main.removeCallbacks(giveUp)

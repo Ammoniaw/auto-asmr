@@ -111,7 +111,8 @@ private fun globalHelp(): List<HelpItem> = listOf(
     HelpItem("需要什么", "需要 Shizuku 或 root。都没有的话，用「网页」页在内嵌浏览器里听网页里的声音。"),
     HelpItem(
         "Shizuku 和 root 启动的区别",
-        "Shizuku 启动的服务进程是常驻的：App 被系统清掉后声音照常处理，重新打开 App 会自动连回去。\n" +
+        "Shizuku 启动的服务进程是常驻的：App 被系统清掉后声音照常处理，重新打开 App 会自动连回去；" +
+            "把 auto-asmr 从最近任务里划掉时，它也停下退出。\n" +
             "root 启动的服务进程跟着 App 走：App 被杀时它也退出。想让它常驻，用 Shizuku（Shizuku 本身也可以用 root 启动）。",
     ),
     HelpItem("拦截其他 App 的声音", "打开时，各 App 的原声不再直接进耳机，听到的是处理后的声音。关掉（暂停）时各 App 的声音照常直接放出，服务进程还在。"),

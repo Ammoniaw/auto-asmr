@@ -51,8 +51,9 @@ import java.util.concurrent.Executors
  *   忽略电池优化（系统对话框）、荣耀 / 华为的「应用启动管理」（关掉自动管理，允许自启动、关联启动、后台活动），
  *   找不到时打开应用详情。
  * - **后台记录**：App 进程什么时候起的、上次是怎么结束的（系统记下的原因和当时的状态）、熄屏 / 亮屏、界面到后台 / 回前台、
- *   服务进程连上 / 断开（PID、已运行多久）、背景音由谁在放。写在 `files/background.log`（最近 [MAX] 条），进程被杀也留着，
- *   卡片里点「后台记录」能看到：声音停了以后打开 App 看一眼，就知道是谁停的。
+ *   服务进程连上 / 断开（PID、已运行多久）、背景音由谁在放；App 崩溃时的异常和调用栈（[crashed]）。
+ *   写在 `files/background.log`（最近 [MAX] 条），进程被杀也留着，卡片里点「后台记录」能看到：
+ *   声音停了、闪退了以后打开 App 看一眼，就知道是谁停的、崩在哪。
  */
 object KeepAlive {
     private const val TAG = "AsmrKeepAlive"
@@ -83,6 +84,12 @@ object KeepAlive {
     /** App 进程启动时调用一次。 */
     fun init(context: Context) {
         app = context.applicationContext
+        // 崩溃时先把异常和调用栈写进后台记录（同步写，进程马上就没了），再交给系统照常处理
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching { crashed(t, e) }
+            prev?.uncaughtException(t, e)
+        }
         refresh()
         io.execute {
             load()
@@ -91,6 +98,18 @@ object KeepAlive {
         }
         watchStart()
         watchScreen()
+    }
+
+    /** 崩溃：异常和最前面的调用栈（本 App 的几行优先）同步写进文件。 */
+    private fun crashed(t: Thread, e: Throwable) {
+        val root = generateSequence(e) { it.cause }.last()
+        val frames = (e.stackTrace.take(6) + root.stackTrace.filter { it.className.startsWith(app.packageName) }.take(6))
+            .distinct().joinToString("\n") { "    at $it" }
+        val cause = if (root !== e) "\n  起因：${root.javaClass.name}: ${root.message}" else ""
+        // 崩溃可能发生在任何线程：不和后台记录的线程共用日期格式（SimpleDateFormat 不是线程安全的）
+        val line = SimpleDateFormat("MM-dd HH:mm:ss", Locale.ROOT).format(Date()) + " App 崩溃（线程 ${t.name}）：${e.javaClass.name}: ${e.message}$cause\n$frames"
+        Log.e(TAG, line)
+        File(app.filesDir, FILE).appendText(line + "\n")
     }
 
     /** 记一条后台记录（任何线程）。 */

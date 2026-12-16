@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.os.Binder
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -30,6 +31,8 @@ import java.util.concurrent.TimeUnit
  *
  * - **Shizuku**（推荐）：服务进程是 Shizuku 的 UserService（server/EngineService.kt），用 daemon 模式绑定：
  *   App 进程被系统杀掉后它**继续处理声音**；App 再启动时（[init] 里收到 Shizuku 的 binder 后）用 peek 连回去，不会新开一个。
+ *   每次连上都交给它一个 binder（[clientToken]）：App 被从最近任务里划掉、或者反复闪退时，服务进程停止并退出
+ *   （见 server/ClientWatch.kt），不会没了通知还在出声。
  * - **root**：`su -c` 起 server/ServerMain.kt，经标准输入 / 输出控制；它的生命跟着这条管道，App 进程没了它也退出。
  *
  * 所有到服务进程的调用都在一个后台线程里按顺序做；状态（[phase]、[poll]……）是界面上的镜像，在主线程更新。
@@ -141,6 +144,8 @@ object Controller {
     private val exec = Executors.newSingleThreadScheduledExecutor { Thread(it, "asmr-link") }
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     @Volatile private var link: Link? = null
+    /** 交给服务进程的 binder：这个 App 进程没了，服务进程那边就收到通知（见 server/ClientWatch.kt）。 */
+    private val clientToken = Binder()
     @Volatile private var pendingShizukuStart = false
     private var lastLogSeq = 0L
     private var polling = false
@@ -329,6 +334,8 @@ object Controller {
                 restartedStale = true
                 return@execute restartStale(l)
             }
+            // 让服务进程盯着这个 App 进程：被划掉、反复闪退时它自己停下退出
+            (l as? BinderLink)?.attach(clientToken)
             main.post {
                 hello = hi
                 how = h
@@ -559,15 +566,16 @@ object Controller {
     // ---- 后台记录（见 KeepAlive）
 
     /**
-     * 连上服务进程时记一笔：PID、已经运行了多久。和上次连着的 PID 不一样（中间没有主动退出过），
-     * 说明上一个服务进程被结束了（系统、Shizuku 停了……），后台记录里写出来。
+     * 连上服务进程时记一笔：PID、已经运行了多久。和上次连着的 PID 不一样（中间没有在 App 里退出过），
+     * 说明上一个服务进程没了：App 被划掉、反复闪退时它自己退出（server/ClientWatch.kt），或者被结束了（Shizuku 停了……），
+     * 后台记录里写出来。
      */
     private fun noteEngine(hi: String) {
         val pid = Regex("""\bpid=(\d+)""").find(hi)?.groupValues?.get(1) ?: "?"
         val up = Regex("""\bup=(\d+)""").find(hi)?.groupValues?.get(1)?.toLongOrNull()
         val p = prefs()
         val last = p.getString("engine_pid", null)
-        val lost = if (last != null && last != pid) "；上次连着的 pid $last 已经不在了（被结束了）" else ""
+        val lost = if (last != null && last != pid) "；上次连着的 pid $last 已经不在了（自己退出了或被结束了）" else ""
         KeepAlive.event("连上服务进程 pid $pid" + (up?.let { "，已运行 ${duration(it)}" } ?: "") + lost)
         p.edit().putString("engine_pid", pid).commit()
     }
