@@ -320,6 +320,10 @@ pub struct Params {
     /// 环境底噪，0–100：两口气之间房间和话筒的底噪（两耳不相关）；0 = 没有（两口气之间是绝对的静音），
     /// 1–100 对应比气声低 50 … 10 dB，40 = 实录里的大小（低 34 dB）。
     pub blow_room: f32,
+    /// 轮换（秒）：0 = 不轮换；大于 0 = 平均每隔这么多秒（不定时，实际在它的一半到两倍之间），等这一口气呼完、停一下，
+    /// 随机换一种音色和一组参数（节奏按那种音色自己的来，其余的在当前设置附近取；音量、左右、环境底噪不变），
+    /// 像真人呼吸一阵换一种呼吸法。见 [`crate::dsp::rotate`]。预设不动它。
+    pub blow_rotate: f32,
 
     // ---- 自动掏耳（实时生成的掏耳朵声，见 [`crate::dsp::earpick`]；音量为 0 时关闭，人声不受影响）
     /// 自动掏耳音量，0–100：0 = 关闭；1–100 对应摩擦声比人声的目标响度低 40 … 0 dB（见 [`Params::pick_db`]）。
@@ -346,6 +350,10 @@ pub struct Params {
     pub pick_side: f32,
     /// 双耳同时，0–100：两只耳朵一起掏的机会有多大（每次换的时候定）。0 = 一次只掏一只，100 = 一直两只一起。
     pub pick_both: f32,
+    /// 轮换（秒）：0 = 不轮换；大于 0 = 平均每隔这么多秒（不定时，实际在它的一半到两倍之间），等这一轮掏完、停一下，
+    /// 随机换一件工具和一组参数（频率、停顿按那件工具自己的来，其余的在当前设置附近取；音量、左右不变），
+    /// 像真人掏一阵换一件工具。见 [`crate::dsp::rotate`]。预设不动它。
+    pub pick_rotate: f32,
 }
 
 impl Default for Params {
@@ -444,6 +452,7 @@ impl Default for Params {
             blow_side: 0.0,
             blow_mouth: 50.0,
             blow_room: 40.0,
+            blow_rotate: 0.0,
             pick_level: 0.0,
             pick_tool: PickTool::Swab,
             pick_rate: 90.0,
@@ -456,6 +465,7 @@ impl Default for Params {
             pick_move: 1.0,
             pick_side: 0.0,
             pick_both: 0.0,
+            pick_rotate: 0.0,
         }
     }
 }
@@ -726,10 +736,12 @@ impl Params {
         (self.blow_level > 0.0).then(|| -40.0 + 0.4 * self.blow_level.min(100.0))
     }
 
-    /// 呼吸音的几项是否和 `o` 相同。
+    /// 呼吸音的几项是否和 `o` 相同（开着轮换时还要随机种子相同：轮换的那几份设置是按它抽的）。
     pub fn blow_same(&self, o: &Params) -> bool {
-        (self.blow_level, self.blow_timbre, self.blow_rate, self.blow_air, self.blow_inhale, self.blow_tone, self.blow_random, self.blow_dist, self.blow_move, self.blow_side)
-            == (o.blow_level, o.blow_timbre, o.blow_rate, o.blow_air, o.blow_inhale, o.blow_tone, o.blow_random, o.blow_dist, o.blow_move, o.blow_side)
+        self.blow_rotate == o.blow_rotate
+            && (self.blow_rotate <= 0.0 || self.seed == o.seed)
+            && (self.blow_level, self.blow_timbre, self.blow_rate, self.blow_air, self.blow_inhale, self.blow_tone, self.blow_random, self.blow_dist, self.blow_move, self.blow_side)
+                == (o.blow_level, o.blow_timbre, o.blow_rate, o.blow_air, o.blow_inhale, o.blow_tone, o.blow_random, o.blow_dist, o.blow_move, o.blow_side)
             && (self.blow_mouth, self.blow_room) == (o.blow_mouth, o.blow_room)
     }
 
@@ -776,10 +788,12 @@ impl Params {
         (self.pick_level > 0.0).then(|| -40.0 + 0.4 * self.pick_level.min(100.0))
     }
 
-    /// 自动掏耳的几项是否和 `o` 相同。
+    /// 自动掏耳的几项是否和 `o` 相同（开着轮换时还要随机种子相同）。
     pub fn pick_same(&self, o: &Params) -> bool {
-        (self.pick_level, self.pick_tool, self.pick_rate, self.pick_rest, self.pick_depth, self.pick_lows, self.pick_grain, self.pick_tone, self.pick_random, self.pick_move, self.pick_side, self.pick_both)
-            == (o.pick_level, o.pick_tool, o.pick_rate, o.pick_rest, o.pick_depth, o.pick_lows, o.pick_grain, o.pick_tone, o.pick_random, o.pick_move, o.pick_side, o.pick_both)
+        self.pick_rotate == o.pick_rotate
+            && (self.pick_rotate <= 0.0 || self.seed == o.seed)
+            && (self.pick_level, self.pick_tool, self.pick_rate, self.pick_rest, self.pick_depth, self.pick_lows, self.pick_grain, self.pick_tone, self.pick_random, self.pick_move, self.pick_side, self.pick_both)
+                == (o.pick_level, o.pick_tool, o.pick_rate, o.pick_rest, o.pick_depth, o.pick_lows, o.pick_grain, o.pick_tone, o.pick_random, o.pick_move, o.pick_side, o.pick_both)
     }
 
     /// "和原声一样响"是否生效：自动响度开着，并且勾了它。
@@ -1015,6 +1029,31 @@ mod tests {
         let e = d.clone().blow_ear();
         assert_eq!(ron::from_str::<Params>(&ron::to_string(&e).unwrap()).unwrap(), e);
         assert_eq!(BlowTimbre::ALL.map(|t| t.index()), [0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn rotation_is_off_by_default_and_presets_leave_it_alone() {
+        let d = Params::default();
+        assert!(d.blow_rotate == 0.0 && d.pick_rotate == 0.0);
+        // 轮换是叠在预设之上的：点哪个预设、换哪个风格都不动它
+        let r = Params { blow_rotate: 60.0, pick_rotate: 120.0, ..d.clone() };
+        for q in [r.clone().blow_pillow(), r.clone().blow_pant(), r.clone().blow_ear(), r.clone().blow_soft(), r.clone().blow_hot(), r.clone().pick_swab(), r.clone().pick_scoop(), r.clone().pick_finger(), r.clone().pick_puff(), r.clone().bg_rain_night()] {
+            assert!(q.blow_rotate == 60.0 && q.pick_rotate == 120.0);
+        }
+        for name in Params::STYLES {
+            let q = r.clone().with_style(name).unwrap();
+            assert!(q.blow_rotate == 60.0 && q.pick_rotate == 120.0, "{name}");
+        }
+        // 改了「轮换」要重算设置；开着轮换时随机种子也算在内（那几份设置是按它抽的），关着时不算
+        let (b, k) = (d.clone().blow_pillow(), d.clone().pick_swab());
+        assert!(!b.blow_same(&Params { blow_rotate: 30.0, ..b.clone() }) && !k.pick_same(&Params { pick_rotate: 30.0, ..k.clone() }));
+        assert!(b.blow_same(&Params { seed: 9, pick_rotate: 30.0, ..b.clone() }) && k.pick_same(&Params { seed: 9, blow_rotate: 30.0, ..k.clone() }));
+        let (b, k) = (Params { blow_rotate: 30.0, ..b }, Params { pick_rotate: 30.0, ..k });
+        assert!(!b.blow_same(&Params { seed: 9, ..b.clone() }) && !k.pick_same(&Params { seed: 9, ..k.clone() }));
+        // 旧配置文件里没有这两项：读进来是不轮换；带着它们的配置存取不变
+        let p: Params = ron::from_str("(blow_level:30.0,pick_level:50.0)").unwrap();
+        assert!(p.blow_rotate == 0.0 && p.pick_rotate == 0.0);
+        assert_eq!(ron::from_str::<Params>(&ron::to_string(&r).unwrap()).unwrap(), r);
     }
 
     #[test]

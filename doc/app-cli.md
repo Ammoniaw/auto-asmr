@@ -122,7 +122,10 @@ auto-asmr breath -o 枕边呼吸.wav --duration 600
 auto-asmr breath -o 喘息.wav --blow pant --duration 120
 auto-asmr breath -o 只吹右耳.wav --blow ear --blow-side 100 --blow-inhale 0 --duration 60
 auto-asmr breath -o 鼻息.wav --blow-timbre nose --blow-rate 12 --blow-random 30 --duration 300
+auto-asmr breath -o 轮换着来.wav --blow pillow --blow-rotate 60 --duration 600
 ```
+
+`--blow-rotate <秒>` 是轮换：平均每隔这么多秒（不定时，实际在它的一半到两倍之间）随机换一种音色和一组参数，从你设的那一种开始，0 = 不轮换（默认）；`convert` 和 `breath` 都能用，完成后的说明里写着轮换了几次。规则见[界面使用说明 · 呼吸音](app-usage.md#呼吸音自动生成)。
 
 自动掏耳（自动生成的掏耳朵声，见[界面使用说明 · 自动掏耳](app-usage.md#自动掏耳)；和 `--style earclean` 不是一回事，那个处理的是已经录好的摩擦声）：`--pick swab`（棉签掏耳）、`--pick scoop`（挖耳勺）、`--pick finger`（手指揉耳，两只耳朵一起）、`--pick puff`（绒毛棒）打开预设，后面再写 `--pick-level`（音量，0–100）、`--pick-tool swab|scoop|finger|puff|brush`（工具）、`--pick-rate`（频率，下/分）、`--pick-rest`（停顿）、`--pick-depth`（深浅）、`--pick-lows`（耳内低频）、`--pick-grain`（颗粒）、`--pick-tone`（明暗）、`--pick-random`（不规则）、`--pick-move`（换耳频率，次/分）、`--pick-side`（左右，−100…100）、`--pick-both`（双耳同时，0–100）覆盖其中几项；`--pick off` 关掉。
 
@@ -142,7 +145,10 @@ auto-asmr earpick -o 挖耳勺.wav --pick scoop --duration 120
 auto-asmr earpick -o 两只耳朵一起.wav --pick swab --pick-both 100 --duration 120
 auto-asmr earpick -o 隔一阵掏几下.wav --pick swab --pick-rest 90 --pick-move 3 --duration 300
 auto-asmr earpick -o 毛刷.wav --pick-tool brush --pick-rate 70 --duration 120
+auto-asmr earpick -o 换着工具掏.wav --pick swab --pick-rotate 90 --duration 600
 ```
+
+`--pick-rotate <秒>` 是轮换：平均每隔这么多秒随机换一件工具和一组参数，用法同 `--blow-rotate`；两个可以一起开，各轮换各的。
 
 只想先看怎么对齐、不输出音频：
 

@@ -21,6 +21,7 @@ pub mod resample;
 pub mod rng;
 pub mod solo;
 pub mod room;
+pub mod rotate;
 pub mod tables;
 pub mod testsig;
 pub mod thunder;

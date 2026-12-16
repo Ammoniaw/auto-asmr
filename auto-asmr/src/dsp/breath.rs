@@ -61,6 +61,7 @@ use super::dynamics::KWeight;
 use super::filters::{Biquad, Fir, BUTTER_Q};
 use super::params::{BlowTimbre, Params};
 use super::rng::Rng;
+use super::rotate::{self, Rotor};
 use super::tables::{tables, Hrir, Tables};
 use super::{db_to_lin, C, CTRL, CTRL_DT, FS, HEAD_A, NTAP, R_MIN};
 use realfft::{num_complex::Complex32, ComplexToReal, RealFftPlanner};
@@ -516,6 +517,11 @@ pub struct BreathSetup {
     src_rms: f32,
     /// 环境底噪的幅度（增益 1 时每只耳朵）；「环境底噪」为 0 时是 0。
     room: f32,
+    /// 是哪种音色。
+    pub kind: BlowTimbre,
+    /// 轮换：平均多少秒换一次（0 = 不轮换），和备好的那几份设置（见 [`super::rotate`]；备好的那几份自己不再带）。
+    rotate_s: f32,
+    pool: Vec<Arc<BreathSetup>>,
 }
 
 /// 口水声的设置：每秒几簇、整体响多少 dB、吸气之前来一簇的概率。
@@ -543,7 +549,25 @@ fn fir_mag2(h: &[f32], f: f32) -> f32 {
 
 impl BreathSetup {
     /// 音量为 0 时 None（不生成呼吸音）。`playback`：回放补偿 FIR（呼吸音和人声过同一个）。
+    /// 开着「轮换」时把要轮换的那几份设置也一起算好。
     pub fn new(p: &Params, playback: Option<&[f32]>) -> Option<BreathSetup> {
+        let mut s = Self::one(p, playback)?;
+        s.pool = rotate::blow_pool(p).iter().filter_map(|q| Self::one(q, playback)).map(Arc::new).collect();
+        s.rotate_s = if s.pool.is_empty() { 0.0 } else { p.blow_rotate };
+        Some(s)
+    }
+
+    /// 第 `i` 份：0 = 用户自己设的这一份，1… = 轮换用的。
+    fn variant(self: &Arc<Self>, i: usize) -> &Arc<BreathSetup> {
+        if i == 0 {
+            self
+        } else {
+            self.pool.get(i - 1).unwrap_or(self)
+        }
+    }
+
+    /// 一份设置（不带轮换）。
+    fn one(p: &Params, playback: Option<&[f32]>) -> Option<BreathSetup> {
         if p.blow_level <= 0.0 {
             return None;
         }
@@ -717,6 +741,9 @@ impl BreathSetup {
             m_ex: tb.wind_env.map_or(m[1], |w| w.mean_power()),
             // 位置本身带来的响度变化已经归一掉（音量说的就是这个位置上的响度）；离远了只再轻一点点
             trim: db_to_lin(-7.0 * (cm / 2.0).max(1.0).log10()),
+            kind: p.blow_timbre,
+            rotate_s: 0.0,
+            pool: Vec::new(),
         })
     }
 }
@@ -745,10 +772,13 @@ pub fn timbre_name(t: BlowTimbre, english: bool) -> &'static str {
 pub fn describe(p: &Params, english: bool) -> String {
     let Some(db) = p.blow_db() else { return String::new() };
     let name = timbre_name(p.blow_timbre, english);
+    let rot = p.blow_rotate.max(rotate::MIN_ROTATE_S);
     if english {
-        format!("Breathing: {name}, {:.0} dB below the voice ({:.0} breaths/min, airflow {:.0}, inhale {:.0}, tone {:.0}, irregularity {:.0}, {:.1} cm from the ear, {:.1} ear changes/min, mouth sounds {:.0}, room tone {:.0})", -db, p.blow_rate, p.blow_air, p.blow_inhale, p.blow_tone, p.blow_random, p.blow_dist, p.blow_move, p.blow_mouth, p.blow_room)
+        let rotate = if p.blow_rotate > 0.0 { format!("; rotating to a random timbre and settings about every {rot:.0} s") } else { String::new() };
+        format!("Breathing: {name}, {:.0} dB below the voice ({:.0} breaths/min, airflow {:.0}, inhale {:.0}, tone {:.0}, irregularity {:.0}, {:.1} cm from the ear, {:.1} ear changes/min, mouth sounds {:.0}, room tone {:.0}{rotate})", -db, p.blow_rate, p.blow_air, p.blow_inhale, p.blow_tone, p.blow_random, p.blow_dist, p.blow_move, p.blow_mouth, p.blow_room)
     } else {
-        format!("呼吸音：{name}，比人声低 {:.0} dB（每分钟 {:.0} 次，气流 {:.0}，吸气声 {:.0}，明暗 {:.0}，不规则 {:.0}，离耳 {:.1} cm，每分钟换耳 {:.1} 次，口水声 {:.0}，环境底噪 {:.0}）", -db, p.blow_rate, p.blow_air, p.blow_inhale, p.blow_tone, p.blow_random, p.blow_dist, p.blow_move, p.blow_mouth, p.blow_room)
+        let rotate = if p.blow_rotate > 0.0 { format!("；平均每 {rot:.0} 秒随机换一种音色和一组参数") } else { String::new() };
+        format!("呼吸音：{name}，比人声低 {:.0} dB（每分钟 {:.0} 次，气流 {:.0}，吸气声 {:.0}，明暗 {:.0}，不规则 {:.0}，离耳 {:.1} cm，每分钟换耳 {:.1} 次，口水声 {:.0}，环境底噪 {:.0}{rotate}）", -db, p.blow_rate, p.blow_air, p.blow_inhale, p.blow_tone, p.blow_random, p.blow_dist, p.blow_move, p.blow_mouth, p.blow_room)
     }
 }
 
@@ -1021,7 +1051,11 @@ struct Move {
 
 /// 呼吸音发生器。[`Breath::render_add`] 把加了增益的呼吸音（两耳）加到给的缓冲上。
 pub struct Breath {
+    /// 现在用的那一份设置：不轮换时就是 `root`，轮换时是它备好的几份之一。
     s: Arc<BreathSetup>,
+    /// 用户设的那一份（带着轮换用的几份）。
+    root: Arc<BreathSetup>,
+    rot: Rotor,
     tab: &'static Tables,
     off: bool,
     pos: u64,
@@ -1176,6 +1210,8 @@ impl Breath {
             n_pauses: 0,
             n_clicks: 0,
             n_puffs: 0,
+            rot: Rotor::new(seed, s.rotate_s),
+            root: s.clone(),
             s,
         };
         b.set_playback(playback);
@@ -1183,9 +1219,40 @@ impl Breath {
     }
 
     /// 换一份设置（音频线程里调用，不分配内存）：节律、音色从下一口气起按新的来，音量慢慢跟过去。
+    /// 轮换着的时候：换了音色就回到用户自己设的那一份重新开始（马上听到选的那种），只动了滑块就留在当前这一份上。
     pub fn set_setup(&mut self, s: Arc<BreathSetup>) {
-        self.s = s;
         self.off = false;
+        if Arc::ptr_eq(&self.root, &s) {
+            return;
+        }
+        let now = self.pos as f64;
+        if s.kind == self.root.kind {
+            self.rot.keep(now, s.rotate_s, s.pool.len());
+        } else {
+            self.rot.restart(now, s.rotate_s);
+        }
+        self.s = s.variant(self.rot.idx()).clone();
+        self.root = s;
+    }
+
+    /// 现在是哪种音色（轮换时会变）。
+    pub fn timbre(&self) -> BlowTimbre {
+        self.s.kind
+    }
+
+    /// 轮换了几次。
+    pub fn n_rotations(&self) -> u64 {
+        self.rot.count
+    }
+
+    /// 轮换：换成随机的另一份设置，停一下再接着呼吸。
+    fn rotate(&mut self, now: f64) {
+        let root = self.root.clone();
+        let i = self.rot.next(now, root.pool.len(), |i| root.variant(i).kind.index());
+        self.s = root.variant(i).clone();
+        // 换一种呼吸法之前停一下（换个姿势、喘口气）
+        let pause = self.rot.pause(1.2, 3.2);
+        self.next_cycle = self.next_cycle.max(now + (pause * FS) as f64);
     }
 
     /// 回放补偿 FIR（与人声相同）。
@@ -1438,7 +1505,14 @@ impl Breath {
         let now = self.pos as f64;
         self.gain_t = self.target_gain(ref_lufs);
         if !self.off && now >= self.next_cycle - 0.6 * FS as f64 && self.voices.iter().all(|v| v.pend.is_none()) {
-            self.plan();
+            if self.rot.due(now) && !self.root.pool.is_empty() {
+                // 该轮换了：先不排下一轮，等这一口呼完再换
+                if self.voices.iter().all(|v| !v.live()) {
+                    self.rotate(now);
+                }
+            } else {
+                self.plan();
+            }
         }
         let end = now + CTRL as f64;
         let s = self.s.clone();
@@ -2232,5 +2306,128 @@ pub mod tests {
         }
         assert!(b.silent());
         assert!(l.iter().chain(&r).all(|v| v.abs() < 1e-6));
+    }
+
+    /// 开着轮换渲染 `secs` 秒（每次 0.1 秒）：返回两耳的样本、每 0.1 秒是哪种音色、发生器。
+    fn render_rotating(p: &Params, secs: f32) -> (Vec<f32>, Vec<f32>, Vec<BlowTimbre>, Breath) {
+        let mut b = Breath::new(Arc::new(BreathSetup::new(p, None).expect("呼吸音没打开")), p.seed, None);
+        b.prime_gain(-16.0);
+        let n = (secs * FS) as usize;
+        let (mut l, mut r, mut kinds) = (vec![0f32; n], vec![0f32; n], Vec::new());
+        for (cl, cr) in l.chunks_mut(4800).zip(r.chunks_mut(4800)) {
+            b.render_add(-16.0, cl, cr);
+            kinds.push(b.timbre());
+        }
+        (l, r, kinds, b)
+    }
+
+    #[test]
+    fn rotation_moves_through_the_timbres_at_irregular_times() {
+        let p = Params { blow_rotate: 20.0, ..Params::default().blow_pillow() };
+        assert!(describe(&p, false).contains("平均每 20 秒随机换一种音色和一组参数") && describe(&p, true).contains("about every 20 s"));
+        assert!(!describe(&Params { blow_rotate: 0.0, ..p.clone() }, false).contains("换一种音色"));
+        let (l, r, kinds, b) = render_rotating(&p, 420.0);
+        // 从用户自己设的那一种开始
+        assert_eq!(kinds[0], BlowTimbre::Pillow);
+        // 七分钟、平均 20 秒一换（每次还要等一口气呼完、停一下）：十几次，每一段的长短不一样
+        assert!((12..=24).contains(&b.n_rotations()), "换了 {} 次", b.n_rotations());
+        let mut runs: Vec<(BlowTimbre, usize)> = Vec::new();
+        for &k in &kinds {
+            match runs.last_mut() {
+                Some((t, n)) if *t == k => *n += 1,
+                _ => runs.push((k, 1)),
+            }
+        }
+        let secs: Vec<f32> = runs[..runs.len() - 1].iter().map(|v| v.1 as f32 * 0.1).collect();
+        let (lo, hi) = secs.iter().fold((f32::MAX, 0f32), |(a, b), &v| (a.min(v), b.max(v)));
+        assert!(lo >= 9.0 && hi <= 50.0 && hi > 1.8 * lo, "各段 {lo:.0}…{hi:.0} 秒");
+        // 七种音色大多轮到了，相邻两段不是同一种
+        let seen = BlowTimbre::ALL.iter().filter(|t| kinds.contains(t)).count();
+        assert!(seen >= 6, "只轮到 {seen} 种");
+        // 一直在呼吸，响度还在各种音色单独放的范围里
+        assert!(b.n_breaths > 60);
+        let lu = crate::dsp::testsig::lufs(&l, &r);
+        assert!((-36.0..-24.0).contains(&lu), "{lu:.1} LUFS");
+        // 不开轮换：一直是自己设的那一种
+        let (_, _, kinds, b) = render_rotating(&Params { blow_rotate: 0.0, ..p.clone() }, 60.0);
+        assert!(b.n_rotations() == 0 && kinds.iter().all(|&k| k == BlowTimbre::Pillow));
+    }
+
+    #[test]
+    fn rotation_starts_from_your_own_settings_and_is_repeatable() {
+        let p = Params { blow_rotate: 120.0, ..Params::default().blow_pillow() };
+        // 第一段就是用户自己设的那一份：开不开轮换，换之前逐样本相同
+        let (a, _, _) = render(&p, 20.0, 480);
+        let (b, _, _) = render(&Params { blow_rotate: 0.0, ..p.clone() }, 20.0, 480);
+        assert!(a == b);
+        // 结果与每次给多长无关，跟着随机种子走
+        let fast = Params { blow_rotate: 10.0, ..p.clone() };
+        let (a, ar, x) = render(&fast, 60.0, 480);
+        let (b, br, _) = render(&fast, 60.0, 7919);
+        assert!(x.n_rotations() >= 2 && a == b && ar == br);
+        let (c, _, _) = render(&Params { seed: 5, ..fast }, 60.0, 480);
+        assert!(a != c);
+    }
+
+    #[test]
+    fn rotation_pauses_before_the_change_and_follows_the_sliders() {
+        let p = Params { blow_rotate: 10.0, ..pillow() };
+        let mut b = Breath::new(Arc::new(BreathSetup::new(&p, None).unwrap()), 3, None);
+        b.prime_gain(-16.0);
+        let (mut l, mut r) = (vec![0f32; 480], vec![0f32; 480]);
+        // 换的那一刻前后都没有声音（等上一口呼完才换，换完停一下才吸下一口）
+        let (mut quiet_after, mut changed_at) = (0usize, None);
+        for i in 0..6000 {
+            let n0 = b.n_rotations();
+            l.fill(0.0);
+            r.fill(0.0);
+            b.render_add(-16.0, &mut l, &mut r);
+            let silent = l.iter().chain(&r).all(|v| v.abs() < 1e-5);
+            if b.n_rotations() != n0 {
+                assert!(silent, "第 {i} 块换的时候还有声音");
+                changed_at = Some(i);
+                quiet_after = 0;
+            } else if let Some(at) = changed_at {
+                if silent && at + quiet_after + 1 == i {
+                    quiet_after += 1;
+                } else {
+                    // 换完至少静 0.6 秒
+                    assert!(quiet_after >= 60, "换完只静了 {quiet_after} 块");
+                    changed_at = None;
+                }
+            }
+            if b.n_rotations() >= 3 && changed_at.is_none() {
+                break;
+            }
+        }
+        assert!(b.n_rotations() >= 3);
+        // 轮换到别的音色上时只动滑块：留在这一种上；换了音色：回到自己选的那一种重新开始
+        while b.timbre() == BlowTimbre::Pillow {
+            b.render_add(-16.0, &mut l, &mut r);
+        }
+        let (at, n) = (b.timbre(), b.n_rotations());
+        b.set_setup(Arc::new(BreathSetup::new(&Params { blow_air: 30.0, blow_level: 70.0, ..p.clone() }, None).unwrap()));
+        assert!(b.timbre() == at && b.n_rotations() == n);
+        let hot = Arc::new(BreathSetup::new(&Params { blow_timbre: BlowTimbre::Hot, ..p.clone() }, None).unwrap());
+        b.set_setup(hot.clone());
+        assert_eq!(b.timbre(), BlowTimbre::Hot);
+        // 同一份设置再给一次（引擎每次同步都会给）：什么都不变
+        for _ in 0..3000 {
+            b.render_add(-16.0, &mut l, &mut r);
+            if b.timbre() != BlowTimbre::Hot {
+                break;
+            }
+        }
+        let at = b.timbre();
+        assert_ne!(at, BlowTimbre::Hot);
+        b.set_setup(hot);
+        assert_eq!(b.timbre(), at);
+        // 关掉轮换：回到自己设的那一种，不再换
+        b.set_setup(Arc::new(BreathSetup::new(&Params { blow_timbre: BlowTimbre::Hot, blow_rotate: 0.0, ..p.clone() }, None).unwrap()));
+        let n = b.n_rotations();
+        for _ in 0..6000 {
+            b.render_add(-16.0, &mut l, &mut r);
+        }
+        assert!(b.timbre() == BlowTimbre::Hot && b.n_rotations() == n);
     }
 }

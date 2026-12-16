@@ -1122,6 +1122,19 @@
     },
     {
      "type": "slider",
+     "key": "blow_rotate",
+     "label": "轮换",
+     "label_en": "Rotation",
+     "tip": "隔一阵随机换一种音色和一组参数，像真人呼吸一阵换一种呼吸法：平均每隔这么多秒换一次（不定时，实际在它的一半到两倍之间），等这一口气呼完、停一下再换。节奏按那种音色自己的来，其余的在当前设置附近取；音量、左右、环境底噪不变，设成 0 的保持关着。换了音色会从你选的这一种重新开始。0 = 不轮换",
+     "tip_en": "Every so often switch to a random timbre and a random set of settings, the way a real person changes how they breathe: on average once every this many seconds (irregular, anywhere from half to twice as long), after the current breath has ended and a short pause. The rhythm follows the new timbre's own preset and the rest is drawn around your current settings; volume, left / right and room tone stay, and anything set to 0 stays off. Choosing a timbre starts over from the one you chose. 0 = no rotation",
+     "min": 0.0,
+     "max": 600.0,
+     "decimals": 0,
+     "step": 5.0,
+     "fmt": "rotate"
+    },
+    {
+     "type": "slider",
      "key": "blow_rate",
      "label": "呼吸频率",
      "label_en": "Breaths per minute",
@@ -1355,6 +1368,19 @@
      "decimals": 0,
      "step": 1.0,
      "fmt": "bg_level"
+    },
+    {
+     "type": "slider",
+     "key": "pick_rotate",
+     "label": "轮换",
+     "label_en": "Rotation",
+     "tip": "隔一阵随机换一件工具和一组参数，像真人掏一阵换一件工具：平均每隔这么多秒换一次（不定时，实际在它的一半到两倍之间），等这一轮掏完，把工具拿出来、停一下再换。频率和停顿按那件工具自己的来，其余的在当前设置附近取；音量、左右不变，设成 0 的保持关着。换了工具会从你选的这一件重新开始。0 = 不轮换",
+     "tip_en": "Every so often switch to a random tool and a random set of settings, the way a real person changes tools: on average once every this many seconds (irregular, anywhere from half to twice as long), after the current bout has ended, the tool has been taken out and a short pause. Stroke rate and pauses follow the new tool's own preset and the rest is drawn around your current settings; volume and left / right stay, and anything set to 0 stays off. Choosing a tool starts over from the one you chose. 0 = no rotation",
+     "min": 0.0,
+     "max": 600.0,
+     "decimals": 0,
+     "step": 5.0,
+     "fmt": "rotate"
     },
     {
      "type": "slider",

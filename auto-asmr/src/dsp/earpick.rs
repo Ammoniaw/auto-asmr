@@ -34,6 +34,7 @@ use super::dynamics::KWeight;
 use super::filters::{Biquad, Fir, BUTTER_Q};
 use super::params::{Params, PickTool};
 use super::rng::Rng;
+use super::rotate::{self, Rotor};
 use super::voice::CanalComb;
 use super::{db_to_lin, smoothstep, CANAL_L0, CTRL, CTRL_DT, FS};
 use std::f32::consts::PI;
@@ -491,11 +492,34 @@ pub struct PickSetup {
     both: f32,
     /// 摩擦声幅度为 1 时两路之和的 K 加权功率。
     p_unit: f32,
+    /// 是哪件工具。
+    pub kind: PickTool,
+    /// 轮换：平均多少秒换一次（0 = 不轮换），和备好的那几份设置（见 [`super::rotate`]；备好的那几份自己不再带）。
+    rotate_s: f32,
+    pool: Vec<Arc<PickSetup>>,
 }
 
 impl PickSetup {
     /// 音量为 0 时 None（不生成）。`playback`：回放补偿 FIR（和人声过同一个）。
+    /// 开着「轮换」时把要轮换的那几份设置也一起算好。
     pub fn new(p: &Params, playback: Option<&[f32]>) -> Option<PickSetup> {
+        let mut s = Self::one(p, playback)?;
+        s.pool = rotate::pick_pool(p).iter().filter_map(|q| Self::one(q, playback)).map(Arc::new).collect();
+        s.rotate_s = if s.pool.is_empty() { 0.0 } else { p.pick_rotate };
+        Some(s)
+    }
+
+    /// 第 `i` 份：0 = 用户自己设的这一份，1… = 轮换用的。
+    fn variant(self: &Arc<Self>, i: usize) -> &Arc<PickSetup> {
+        if i == 0 {
+            self
+        } else {
+            self.pool.get(i - 1).unwrap_or(self)
+        }
+    }
+
+    /// 一份设置（不带轮换）。
+    fn one(p: &Params, playback: Option<&[f32]>) -> Option<PickSetup> {
         if p.pick_level <= 0.0 {
             return None;
         }
@@ -575,6 +599,9 @@ impl PickSetup {
             side: (p.pick_side / 100.0).clamp(-1.0, 1.0),
             both: (p.pick_both / 100.0).clamp(0.0, 1.0),
             p_unit: (pk * 2.0 / FS * D_REF * D_REF * db_to_lin(-2.0 * tl.cal_db)).max(1e-30),
+            kind: p.pick_tool,
+            rotate_s: 0.0,
+            pool: Vec::new(),
         })
     }
 }
@@ -583,10 +610,13 @@ impl PickSetup {
 pub fn describe(p: &Params, english: bool) -> String {
     let Some(db) = p.pick_db() else { return String::new() };
     let name = tool_name(p.pick_tool, english);
+    let rot = p.pick_rotate.max(rotate::MIN_ROTATE_S);
     if english {
-        format!("Ear cleaning: {name}, {:.0} dB below the voice ({:.0} strokes/min, pauses {:.0}, depth {:.0}, in-ear lows {:.0}, grain {:.0}, tone {:.0}, irregularity {:.0}, {:.1} ear changes/min, both ears {:.0})", -db, p.pick_rate, p.pick_rest, p.pick_depth, p.pick_lows, p.pick_grain, p.pick_tone, p.pick_random, p.pick_move, p.pick_both)
+        let rotate = if p.pick_rotate > 0.0 { format!("; rotating to a random tool and settings about every {rot:.0} s") } else { String::new() };
+        format!("Ear cleaning: {name}, {:.0} dB below the voice ({:.0} strokes/min, pauses {:.0}, depth {:.0}, in-ear lows {:.0}, grain {:.0}, tone {:.0}, irregularity {:.0}, {:.1} ear changes/min, both ears {:.0}{rotate})", -db, p.pick_rate, p.pick_rest, p.pick_depth, p.pick_lows, p.pick_grain, p.pick_tone, p.pick_random, p.pick_move, p.pick_both)
     } else {
-        format!("自动掏耳：{name}，比人声低 {:.0} dB（每分钟 {:.0} 下，停顿 {:.0}，深浅 {:.0}，耳内低频 {:.0}，颗粒 {:.0}，明暗 {:.0}，不规则 {:.0}，每分钟换耳 {:.1} 次，双耳同时 {:.0}）", -db, p.pick_rate, p.pick_rest, p.pick_depth, p.pick_lows, p.pick_grain, p.pick_tone, p.pick_random, p.pick_move, p.pick_both)
+        let rotate = if p.pick_rotate > 0.0 { format!("；平均每 {rot:.0} 秒随机换一件工具和一组参数") } else { String::new() };
+        format!("自动掏耳：{name}，比人声低 {:.0} dB（每分钟 {:.0} 下，停顿 {:.0}，深浅 {:.0}，耳内低频 {:.0}，颗粒 {:.0}，明暗 {:.0}，不规则 {:.0}，每分钟换耳 {:.1} 次，双耳同时 {:.0}{rotate}）", -db, p.pick_rate, p.pick_rest, p.pick_depth, p.pick_lows, p.pick_grain, p.pick_tone, p.pick_random, p.pick_move, p.pick_both)
     }
 }
 
@@ -1145,7 +1175,11 @@ impl Ear {
 
 /// 自动掏耳发生器。[`EarPick::render_add`] 把加了增益的掏耳声（两耳）加到给的缓冲上。
 pub struct EarPick {
+    /// 现在用的那一份设置：不轮换时就是 `root`，轮换时是它备好的几份之一。
     s: Arc<PickSetup>,
+    /// 用户设的那一份（带着轮换用的几份）。
+    root: Arc<PickSetup>,
+    rot: Rotor,
     off: bool,
     dirty: bool,
     pos: u64,
@@ -1204,6 +1238,8 @@ impl EarPick {
             n_bouts: 0,
             n_moves: 0,
             n_clicks: 0,
+            rot: Rotor::new(seed, s.rotate_s),
+            root: s.clone(),
             s,
         };
         p.set_playback(playback);
@@ -1211,10 +1247,43 @@ impl EarPick {
     }
 
     /// 换一份设置（音频线程里调用，不分配内存）：手法、工具从下一下起按新的来，音量慢慢跟过去。
+    /// 轮换着的时候：换了工具就回到用户自己设的那一份重新开始（马上听到选的那件），只动了滑块就留在当前这一份上。
     pub fn set_setup(&mut self, s: Arc<PickSetup>) {
-        self.s = s;
         self.off = false;
         self.dirty = true;
+        if Arc::ptr_eq(&self.root, &s) {
+            return;
+        }
+        let now = self.pos as f64;
+        if s.kind == self.root.kind {
+            self.rot.keep(now, s.rotate_s, s.pool.len());
+        } else {
+            self.rot.restart(now, s.rotate_s);
+        }
+        self.s = s.variant(self.rot.idx()).clone();
+        self.root = s;
+    }
+
+    /// 现在用的是哪件工具（轮换时会变）。
+    pub fn tool(&self) -> PickTool {
+        self.s.kind
+    }
+
+    /// 轮换了几次。
+    pub fn n_rotations(&self) -> u64 {
+        self.rot.count
+    }
+
+    /// 轮换：换成随机的另一份设置。工具先整个拿出来，停一下（放下这一件、拿起另一件），再从耳道口慢慢伸进去。
+    fn rotate(&mut self, now: f64) {
+        let root = self.root.clone();
+        let i = self.rot.next(now, root.pool.len(), |i| root.variant(i).kind.index());
+        self.s = root.variant(i).clone();
+        self.dirty = true;
+        let pause = self.rot.pause(1.8, 4.0);
+        let h = &mut self.hand;
+        h.next_t = h.next_t.max(now + (pause * FS) as f64);
+        (h.d_from, h.d_to, h.d_t0, h.d_dur, h.d_step) = (0.0, 0.0, now, (h.next_t - now) as f32, 0);
     }
 
     /// 回放补偿 FIR（与人声相同）。
@@ -1264,6 +1333,12 @@ impl EarPick {
     fn control(&mut self, ref_lufs: f32) {
         let end = self.pos as f64 + CTRL as f64;
         self.gain_t = self.target_gain(ref_lufs);
+        // 该轮换了：这一轮掏完就不再排新的，等最后一下收完再换
+        let mut hold = !self.off && self.hand.left == 0 && self.rot.due(end) && !self.root.pool.is_empty();
+        if hold && self.hand.strokes.iter().all(|v| v.is_none()) {
+            self.rotate(end);
+            hold = false;
+        }
         let s = self.s.clone();
         if self.dirty {
             self.dirty = false;
@@ -1271,7 +1346,7 @@ impl EarPick {
                 e.retune(&s);
             }
         }
-        self.hand.advance(end, &s, !self.off, &mut self.n_strokes, &mut self.n_bouts, &mut self.n_moves);
+        self.hand.advance(end, &s, !self.off && !hold, &mut self.n_strokes, &mut self.n_bouts, &mut self.n_moves);
         let tl = s.tool;
         let cap = db_to_lin(ref_lufs + LF_CAP_DB);
         // 关停和调低音量时，实际增益在淡出过程里仍大于目标值。
@@ -1616,5 +1691,114 @@ pub mod tests {
         }
         assert!(k.silent());
         assert!(l.iter().chain(&r).all(|v| v.abs() < 1e-6));
+    }
+
+    /// 开着轮换渲染 `secs` 秒（每次 0.1 秒）：返回两耳的样本、每 0.1 秒用的是哪件工具、发生器。
+    fn render_rotating(p: &Params, secs: f32) -> (Vec<f32>, Vec<f32>, Vec<PickTool>, EarPick) {
+        let mut k = EarPick::new(Arc::new(PickSetup::new(p, None).expect("自动掏耳没打开")), p.seed, None);
+        k.prime_gain(-16.0);
+        let n = (secs * FS) as usize;
+        let (mut l, mut r, mut kinds) = (vec![0f32; n], vec![0f32; n], Vec::new());
+        for (cl, cr) in l.chunks_mut(4800).zip(r.chunks_mut(4800)) {
+            k.render_add(-16.0, cl, cr);
+            kinds.push(k.tool());
+        }
+        (l, r, kinds, k)
+    }
+
+    #[test]
+    fn rotation_moves_through_the_tools_at_irregular_times() {
+        let p = Params { pick_rotate: 20.0, ..swab() };
+        assert!(describe(&p, false).contains("平均每 20 秒随机换一件工具和一组参数") && describe(&p, true).contains("about every 20 s"));
+        assert!(!describe(&Params { pick_rotate: 0.0, ..p.clone() }, false).contains("换一件工具"));
+        let (l, r, kinds, k) = render_rotating(&p, 420.0);
+        assert_eq!(kinds[0], PickTool::Swab);
+        assert!((12..=24).contains(&k.n_rotations()), "换了 {} 次", k.n_rotations());
+        let mut runs: Vec<(PickTool, usize)> = Vec::new();
+        for &t in &kinds {
+            match runs.last_mut() {
+                Some((u, n)) if *u == t => *n += 1,
+                _ => runs.push((t, 1)),
+            }
+        }
+        let secs: Vec<f32> = runs[..runs.len() - 1].iter().map(|v| v.1 as f32 * 0.1).collect();
+        let (lo, hi) = secs.iter().fold((f32::MAX, 0f32), |(a, b), &v| (a.min(v), b.max(v)));
+        assert!(lo >= 9.0 && hi <= 50.0 && hi > 1.8 * lo, "各段 {lo:.0}…{hi:.0} 秒");
+        // 五件工具都轮到了
+        assert!(PickTool::ALL.iter().all(|t| kinds.contains(t)));
+        assert!(k.n_strokes > 300);
+        let lu = lufs(&l, &r);
+        assert!((-30.0..-19.0).contains(&lu), "{lu:.1} LUFS");
+        let (_, _, kinds, k) = render_rotating(&Params { pick_rotate: 0.0, ..p.clone() }, 60.0);
+        assert!(k.n_rotations() == 0 && kinds.iter().all(|&t| t == PickTool::Swab));
+    }
+
+    #[test]
+    fn rotation_starts_from_your_own_settings_and_is_repeatable() {
+        let p = Params { pick_rotate: 120.0, ..swab() };
+        let (a, _, _) = render(&p, 20.0, 480);
+        let (b, _, _) = render(&Params { pick_rotate: 0.0, ..p.clone() }, 20.0, 480);
+        assert!(a == b);
+        let fast = Params { pick_rotate: 10.0, ..p.clone() };
+        let (a, ar, x) = render(&fast, 60.0, 480);
+        let (b, br, _) = render(&fast, 60.0, 7919);
+        assert!(x.n_rotations() >= 2 && a == b && ar == br);
+        let (c, _, _) = render(&Params { seed: 5, ..fast }, 60.0, 480);
+        assert!(a != c);
+    }
+
+    #[test]
+    fn rotation_takes_the_tool_out_first_and_follows_the_sliders() {
+        // 只掏右耳、不带低频（低频的共振器有余振）：换工具的那一刻没有摩擦声，换完停一下才接着掏
+        let p = Params { pick_rotate: 10.0, pick_lows: 0.0, ..right(swab()) };
+        let mut k = EarPick::new(Arc::new(PickSetup::new(&p, None).unwrap()), 3, None);
+        k.prime_gain(-16.0);
+        let (mut l, mut r) = (vec![0f32; 480], vec![0f32; 480]);
+        let mut gaps = Vec::new();
+        let mut since: Option<usize> = None;
+        for i in 0..9000 {
+            let n0 = k.n_rotations();
+            l.fill(0.0);
+            r.fill(0.0);
+            k.render_add(-16.0, &mut l, &mut r);
+            let silent = l.iter().chain(&r).all(|v| v.abs() < 1e-5);
+            if k.n_rotations() != n0 {
+                assert!(silent, "第 {i} 块换的时候还有声音");
+                since = Some(i);
+            } else if let (Some(at), false) = (since, silent) {
+                gaps.push(i - at);
+                since = None;
+            }
+        }
+        // 放下一件、拿起另一件：1.8–4 秒，再加一轮之间本来的停顿
+        assert!(gaps.len() >= 5 && gaps.iter().all(|&g| g >= 170), "{gaps:?}");
+        // 只动滑块：留在当前这件工具上；换了工具：回到自己选的那件重新开始
+        while k.tool() == PickTool::Swab {
+            k.render_add(-16.0, &mut l, &mut r);
+        }
+        let (at, n) = (k.tool(), k.n_rotations());
+        k.set_setup(Arc::new(PickSetup::new(&Params { pick_grain: 80.0, pick_level: 40.0, ..p.clone() }, None).unwrap()));
+        assert!(k.tool() == at && k.n_rotations() == n);
+        let scoop = Arc::new(PickSetup::new(&Params { pick_tool: PickTool::Scoop, ..p.clone() }, None).unwrap());
+        k.set_setup(scoop.clone());
+        assert_eq!(k.tool(), PickTool::Scoop);
+        for _ in 0..3000 {
+            k.render_add(-16.0, &mut l, &mut r);
+            if k.tool() != PickTool::Scoop {
+                break;
+            }
+        }
+        let at = k.tool();
+        assert_ne!(at, PickTool::Scoop);
+        // 同一份设置再给一次（引擎每次同步都会给）：什么都不变
+        k.set_setup(scoop);
+        assert_eq!(k.tool(), at);
+        // 关掉轮换：回到自己设的那一件，不再换
+        k.set_setup(Arc::new(PickSetup::new(&Params { pick_tool: PickTool::Scoop, pick_rotate: 0.0, ..p.clone() }, None).unwrap()));
+        let n = k.n_rotations();
+        for _ in 0..6000 {
+            k.render_add(-16.0, &mut l, &mut r);
+        }
+        assert!(k.tool() == PickTool::Scoop && k.n_rotations() == n);
     }
 }

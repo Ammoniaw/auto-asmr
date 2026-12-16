@@ -109,6 +109,9 @@ convert 的选项（括号里是默认值）：
                           50 = 实录里常见的多少和响度（50）
   --blow-room <0–100>     环境底噪：两口气之间房间和话筒的底噪（两耳不相关），0 = 没有（两口气之间是绝对的静音），
                           1–100 对应比气声低 50 … 10 dB，40 = 实录里的大小（40）
+  --blow-rotate <秒>      轮换：平均每隔这么多秒（不定时，实际在它的一半到两倍之间）随机换一种音色和一组参数，
+                          等这一口气呼完、停一下再换；节奏按那种音色自己的来，其余的在当前设置附近取，
+                          音量、左右、环境底噪不变；0 = 不轮换（0）
  自动掏耳（实时生成的掏耳朵声，不用录音素材；人声不受影响，没有人声的地方也在。和 --style earclean 不是一回事：
  那个处理的是已经录好的摩擦声）
   --pick swab|scoop|finger|puff|off   四个预设：swab = 棉签掏耳（每分钟 90 下，进进出出，带耳道共鸣和隆隆的耳内低频，
@@ -128,6 +131,9 @@ convert 的选项（括号里是默认值）：
   --pick-move <次/分>     换耳频率：平均每分钟换几次耳朵（不定时，在两轮之间换），0 = 不换（1）
   --pick-side <−100–100>  左右：−100 只掏左耳、0 两边一样、100 只掏右耳，中间的值偏向那一边（0）
   --pick-both <0–100>     双耳同时：两只耳朵一起掏的机会（每次换的时候定），0 = 一次只掏一只，100 = 一直两只一起（0）
+  --pick-rotate <秒>      轮换：平均每隔这么多秒（不定时，实际在它的一半到两倍之间）随机换一件工具和一组参数，
+                          等这一轮掏完、把工具拿出来停一下再换；频率和停顿按那件工具自己的来，其余的在当前设置附近取，
+                          音量、左右不变；0 = 不轮换（0）
  贴耳感
   --dist <米>             贴耳时嘴到头中心的距离（0.105，离耳约 1.7 cm，ku100 为 0.11）
   --isolation <dB>        远耳额外压低（12，ku100 为 0）      --presence <dB>     近耳临场感（3，ku100 为 4）
@@ -291,6 +297,7 @@ fn parse_bg_option(p: &mut Params, name: &str, it: &mut std::iter::Peekable<std:
         "--pick-move" => p.pick_move = f(0.0, 12.0)?,
         "--pick-side" => p.pick_side = f(-100.0, 100.0)?,
         "--pick-both" => p.pick_both = f(0.0, 100.0)?,
+        "--pick-rotate" => p.pick_rotate = f(0.0, 3600.0)?,
         "--blow-level" => p.blow_level = f(0.0, 100.0)?,
         "--blow-rate" => p.blow_rate = f(3.0, 30.0)?,
         "--blow-air" => p.blow_air = f(0.0, 100.0)?,
@@ -302,6 +309,7 @@ fn parse_bg_option(p: &mut Params, name: &str, it: &mut std::iter::Peekable<std:
         "--blow-side" => p.blow_side = f(-100.0, 100.0)?,
         "--blow-mouth" => p.blow_mouth = f(0.0, 100.0)?,
         "--blow-room" => p.blow_room = f(0.0, 100.0)?,
+        "--blow-rotate" => p.blow_rotate = f(0.0, 3600.0)?,
         "--bg-level" => p.bg_level = f(0.0, 100.0)?,
         "--rain" => p.rain = f(0.0, 100.0)?,
         "--bg-pan" => p.bg_pan = f(-100.0, 100.0)?,
@@ -483,11 +491,11 @@ fn run_generator(args: &[String], pick: bool) -> Result<(), String> {
     let (lufs_out, took) = (meter.integrated(), t0.elapsed().as_secs_f64());
     if let Some(b) = &breath {
         println!("{}", crate::dsp::breath::describe(&p, false));
-        println!("完成：{}  ({secs:.1} s，{lufs_out:.1} LUFS；呼吸 {} 轮，换耳 {} 次，叹气 {} 次；生成用时 {took:.2} s)", out.display(), b.n_breaths, b.n_moves, b.n_sighs);
+        println!("完成：{}  ({secs:.1} s，{lufs_out:.1} LUFS；呼吸 {} 轮，换耳 {} 次，叹气 {} 次{}；生成用时 {took:.2} s)", out.display(), b.n_breaths, b.n_moves, b.n_sighs, if b.n_rotations() > 0 { format!("，轮换 {} 次", b.n_rotations()) } else { String::new() });
     }
     if let Some(k) = &ear {
         println!("{}", crate::dsp::earpick::describe(&p, false));
-        println!("完成：{}  ({secs:.1} s，{lufs_out:.1} LUFS；掏了 {} 轮共 {} 下，换耳 {} 次，颗粒 {} 个；生成用时 {took:.2} s)", out.display(), k.n_bouts, k.n_strokes, k.n_moves, k.n_clicks);
+        println!("完成：{}  ({secs:.1} s，{lufs_out:.1} LUFS；掏了 {} 轮共 {} 下，换耳 {} 次，颗粒 {} 个{}；生成用时 {took:.2} s)", out.display(), k.n_bouts, k.n_strokes, k.n_moves, k.n_clicks, if k.n_rotations() > 0 { format!("，轮换 {} 次", k.n_rotations()) } else { String::new() });
     }
     Ok(())
 }

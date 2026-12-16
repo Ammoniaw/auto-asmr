@@ -188,10 +188,12 @@ pub fn describe_config(text: &str) -> Result<String, ConfigError> {
         parts.push(format!("背景雨声（比人声低 {:.0} dB）", -db));
     }
     if let Some(db) = p.blow_db() {
-        parts.push(format!("呼吸音（{}，比人声低 {:.0} dB）", auto_asmr::dsp::breath::timbre_name(p.blow_timbre, false), -db));
+        let rotate = if p.blow_rotate > 0.0 { "，轮换" } else { "" };
+        parts.push(format!("呼吸音（{}{rotate}，比人声低 {:.0} dB）", auto_asmr::dsp::breath::timbre_name(p.blow_timbre, false), -db));
     }
     if let Some(db) = p.pick_db() {
-        parts.push(format!("自动掏耳（{}，比人声低 {:.0} dB）", auto_asmr::dsp::earpick::tool_name(p.pick_tool, false), -db));
+        let rotate = if p.pick_rotate > 0.0 { "，轮换" } else { "" };
+        parts.push(format!("自动掏耳（{}{rotate}，比人声低 {:.0} dB）", auto_asmr::dsp::earpick::tool_name(p.pick_tool, false), -db));
     }
     if s.duo_ms > 0.0 {
         parts.push(format!("左右双人（第 2 个声音晚 {:.0} ms）", s.duo_ms));
@@ -580,6 +582,10 @@ mod tests {
         assert!(d.contains("风格：贴耳加强") && d.contains("呼吸音（吹气，比人声低 20 dB）") && !d.contains("自动掏耳（"), "{d}");
         let d = describe_config(&config::to_text(&Saved { params: Params::default().pick_scoop(), ..Saved::default() }).unwrap()).unwrap();
         assert!(d.contains("风格：贴耳加强") && d.contains("自动掏耳（挖耳勺，比人声低 12 dB）"), "{d}");
+        // 开着轮换的配置：说明里写出来
+        let rot = Params { blow_rotate: 60.0, pick_rotate: 90.0, ..Params::default().blow_ear().pick_scoop() };
+        let d = describe_config(&config::to_text(&Saved { params: rot, ..Saved::default() }).unwrap()).unwrap();
+        assert!(d.contains("呼吸音（吹气，轮换，比人声低 20 dB）") && d.contains("自动掏耳（挖耳勺，轮换，比人声低 12 dB）"), "{d}");
         let d = describe_config(&config::to_text(&Saved { params: Params::default().style_earclean(), ..Saved::default() }).unwrap()).unwrap();
         assert!(d.contains("风格：掏耳") && d.contains("入耳"), "{d}");
         let d = describe_config(&config::to_text(&Saved { params: Params::default().style_breath(), ..Saved::default() }).unwrap()).unwrap();
