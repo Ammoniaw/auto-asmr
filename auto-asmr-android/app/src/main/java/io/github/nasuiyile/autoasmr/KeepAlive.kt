@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.lazy.LazyListScope
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -47,7 +48,7 @@ import java.util.concurrent.Executors
  * 后台运行。荣耀、华为这类手机的后台管理会在 App 放到后台或熄屏一阵后把它清掉 / 冻结（开着前台服务、正在出声也一样），
  * 系统自带白名单的音乐 App 不受影响，所以要用户自己放行。这里做两件事：
  *
- * - **设置入口**（[BackgroundCard]，背景音、呼吸音、自动掏耳开着时显示在全局页和网页的效果面板里）：
+ * - **设置入口**（[BackgroundCard]，背景音、呼吸音、自动掏耳开着时显示在全局页和网页的效果面板里，见 [backgroundCardItem]）：
  *   忽略电池优化（系统对话框）、荣耀 / 华为的「应用启动管理」（关掉自动管理，允许自启动、关联启动、后台活动），
  *   找不到时打开应用详情。
  * - **后台记录**：App 进程什么时候起的、上次是怎么结束的（系统记下的原因和当时的状态）、熄屏 / 亮屏、界面到后台 / 回前台、
@@ -302,6 +303,14 @@ object KeepAlive {
             "有的手机会在后台或熄屏一阵后停掉 App。被停掉时，在系统的应用设置里允许 auto-asmr 后台运行；$battery"
         }
     }
+}
+
+/**
+ * 效果面板里的「后台运行」卡片（背景音、呼吸音、自动掏耳开着时才有）：上次 App 在后台被系统结束时放在最上面（[top] 为真的那一处），
+ * 平时放在效果按钮下面，不挡着效果。header 和 footer 各调用一次。
+ */
+fun LazyListScope.backgroundCardItem(top: Boolean) {
+    item { if (Settings.extrasOn && (KeepAlive.lastKill != null) == top) BackgroundCard() }
 }
 
 /**

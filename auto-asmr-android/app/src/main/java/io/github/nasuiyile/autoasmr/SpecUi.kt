@@ -71,14 +71,22 @@ object SpecUi {
     /** 分组标题（背景音、呼吸音、自动掏耳的标题带上「比人声低多少 dB」）。 */
     fun groupTitle(g: JSONObject, p: JSONObject): String {
         val t = str(g, "title")
-        val key = when (g.optString("title_fmt")) {
-            "bg_title" -> "bg_level"
-            "blow_title" -> "blow_level"
-            "pick_title" -> "pick_level"
-            else -> return t
-        }
-        val lvl = p.optDouble(key, 0.0)
-        return if (lvl > 0) f("%s · 比人声低 %.0f dB", t, 40 - 0.4 * lvl.coerceAtMost(100.0)) else "$t · 关"
+        if (levelKey(g) == null) return t
+        return levelBelow(g, p)?.let { f("%s · 比人声低 %.0f dB", t, it) } ?: "$t · 关"
+    }
+
+    /** 背景音、呼吸音、自动掏耳的音量参数名；别的组为空。 */
+    private fun levelKey(g: JSONObject): String? = when (g.optString("title_fmt")) {
+        "bg_title" -> "bg_level"
+        "blow_title" -> "blow_level"
+        "pick_title" -> "pick_level"
+        else -> null
+    }
+
+    /** 背景音、呼吸音、自动掏耳比人声低多少 dB；别的组、关着时为空。 */
+    fun levelBelow(g: JSONObject, p: JSONObject): Double? {
+        val lvl = p.optDouble(levelKey(g) ?: return null, 0.0)
+        return if (lvl > 0) 40 - 0.4 * lvl.coerceAtMost(100.0) else null
     }
 
     /** 滑条位置（0–1）↔ 数值；对数滑条按比例。 */

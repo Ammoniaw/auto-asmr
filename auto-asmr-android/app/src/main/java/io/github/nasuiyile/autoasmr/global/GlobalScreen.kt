@@ -28,7 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import io.github.nasuiyile.autoasmr.BackgroundCard
+import io.github.nasuiyile.autoasmr.backgroundCardItem
 import io.github.nasuiyile.autoasmr.BuildConfig
 import io.github.nasuiyile.autoasmr.EffectPanel
 import io.github.nasuiyile.autoasmr.AppIcons
@@ -66,10 +66,14 @@ fun GlobalScreen(onImport: () -> Unit, onExport: () -> Unit) {
         header = {
             item { PageHeader("全局模式", help = globalHelp()) }
             item { ServiceCard { InterceptRow() } }
-            // 雨声、呼吸音、自动掏耳开着时：后台或熄屏后被系统停掉怎么办（荣耀、华为这类手机要放行），后台记录
-            item { if (io.github.nasuiyile.autoasmr.Settings.extrasOn) BackgroundCard() }
+            // 雨声、呼吸音、自动掏耳开着时：后台或熄屏后被系统停掉怎么办（荣耀、华为这类手机要放行），后台记录。
+            // 上次在后台被系统结束时放在这里，平时放在效果按钮下面
+            backgroundCardItem(top = true)
         },
-        footer = { item { LogCard() } },
+        footer = {
+            backgroundCardItem(top = false)
+            item { LogCard() }
+        },
     )
 }
 

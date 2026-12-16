@@ -544,7 +544,8 @@ private fun Screen(b: Browser, record: (Int) -> Unit, onImport: () -> Unit, onEx
                 onImport = onImport,
                 onExport = onExport,
                 // 雨声、呼吸音、自动掏耳开着时：后台或熄屏后被系统停掉怎么办（荣耀、华为这类手机要放行）
-                header = { item { if (Settings.extrasOn) BackgroundCard() } },
+                header = { backgroundCardItem(top = true) },
+                footer = { backgroundCardItem(top = false) },
             )
         }
     }

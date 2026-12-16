@@ -1,64 +1,75 @@
 package io.github.nasuiyile.autoasmr
 
-import androidx.compose.foundation.clickable
-import androidx.compose.animation.core.animateFloatAsState
+import android.view.Gravity
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.IconButton
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import org.json.JSONObject
 import java.util.Locale
 
 /**
- * 效果面板：按参数表（和电脑版界面同样的分组、标签、范围、说明）生成。网页模式（底部抽屉）和全局模式（整页）共用。
- * 从上到下：[header]（全局模式的服务和保活卡片）、效果状态、风格按钮、位置图和手动摆位、降噪、各组参数、
- * 导入 / 导出配置、[footer]（全局模式的日志）。[status] 是标题下面那一行状态。
+ * 效果面板：按参数表（和电脑版界面同样的分组、标签、范围、说明）生成。网页模式（底部抽屉）、全局模式、主播模式、文件转换页共用。
+ * 从上到下：[header]（各页面自己的卡片）、效果状态和风格（右上角是恢复默认、导入 / 导出配置）、
+ * 位置图（标题行右边是手动摆位）和并排的降噪 / 输出增益、效果按钮（参数表的每一组一个按钮，点开弹窗调预设和参数）、
+ * [footer]（全局模式、主播模式的日志）。[status] 是标题下面那一行状态。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -81,129 +92,256 @@ fun EffectPanel(
         val all = if (spec != null) SpecUi.items(spec.optJSONArray("groups")) else emptyList()
         if (mic) all.map { if (it.optString("id") == "duo") micDuoGroup(it) else it } else all
     }
-    // 输出增益从「输出」组里拿出来，放到降噪下面（同电脑版左下角）
+    // 输出增益从「输出」组里拿出来，和降噪并排放在位置图下面（同电脑版左下角）
     val outGain = groups.firstNotNullOfOrNull { g -> SpecUi.items(g.optJSONArray("items")).firstOrNull { it.optString("key") == OUT_GAIN } }
     val manual = p.optString("mode") == "Manual"
-    LazyColumn(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+    // 点开的那一组（弹窗）
+    var openGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    LazyColumn(modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         header()
         if (!Settings.ready || spec == null) {
             item { Text("正在加载 KU100 数据…", Modifier.padding(24.dp)) }
             footer()
             return@LazyColumn
         }
-        item {
-            // 效果状态（安卓版没有原声：网页在放、全局模式在拦截时总是加效果）
-            Card(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-            ) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    Text("ASMR 效果", style = MaterialTheme.typography.titleSmall)
-                    Text(status, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.alpha(0.8f))
-                }
-            }
-        }
-        item {
-            // 「恢复默认」放在标题行右边，几个风格排成一行
-            val styles = SpecUi.items(spec.optJSONArray("styles"))
-            val reset = styles.firstOrNull { it.optString("action") == "reset" }
-            Section("风格", actions = {
-                if (reset != null) {
-                    TextButton(onClick = { Settings.action("reset") }, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                        Text(reset.optString("label"))
-                    }
-                }
-            }) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    // 选中的风格（参数和它一致）标出来；手动调过风格管的参数后都不标
-                    val active = p.optString("active_style")
-                    for (s in styles) {
-                        val action = s.optString("action")
-                        if (action == "reset") continue
-                        val sel = action == active
-                        FilterChip(
-                            selected = sel,
-                            onClick = { Settings.action(action) },
-                            label = { Text(s.optString("label")) },
-                            leadingIcon = if (sel) ({ Ic(AppIcons.Check, size = 18.dp) }) else null,
-                        )
-                    }
-                }
-            }
-        }
+        item { StyleCard(spec, p, status, onImport, onExport) }
         item {
             val m = spec.optJSONObject("manual")
             val toggleManual = { on: Boolean ->
                 val pose = if (tele.isNotEmpty() && tele[0] > 0f) floatArrayOf(tele[1], tele[2], tele[3]) else null
                 Settings.setManual(on, pose)
             }
-            Section("声源位置") {
-                Box(Modifier.fillMaxWidth().padding(top = 2.dp), contentAlignment = Alignment.Center) { if (map != null) map() else PositionMap(p, tele, manual) }
+            // 标签是「手动摆位：说明」：冒号前面放在标题行右边，后面和详细说明收进点一下展开的说明里
+            val label = m?.optString("label") ?: "手动摆位"
+            var tip by remember { mutableStateOf(false) }
+            Section("声源位置", actions = {
                 Row(
-                    Modifier.fillMaxWidth().clickable { toggleManual(!manual) }.padding(top = 2.dp),
+                    Modifier.clip(MaterialTheme.shapes.small).clickable { tip = !tip }.padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // 标签是「手动摆位：说明」：冒号前面当标题，后面小字
-                    val label = m?.optString("label") ?: "手动摆位"
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(label.substringBefore("："), style = MaterialTheme.typography.bodyMedium)
-                        if (label.contains("：")) {
-                            Text(label.substringAfter("："), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                    Text(label.substringBefore("："), style = MaterialTheme.typography.bodyMedium)
+                    Ic(AppIcons.Info, Modifier.padding(start = 4.dp), size = 15.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = manual, onCheckedChange = { toggleManual(it) }, modifier = Modifier.padding(start = 4.dp))
+            }) {
+                if (tip) TipText(listOf(label.substringAfter("：", ""), m?.optString("tip").orEmpty()).filter { it.isNotEmpty() }.joinToString("。"))
+                Box(Modifier.fillMaxWidth().padding(top = 2.dp), contentAlignment = Alignment.Center) { if (map != null) map() else PositionMap(p, tele, manual) }
+                // 降噪和输出增益并排：都是随手要调的。输出增益只管实时和试听的主音频（说明里写着），所以不放在「输出」组里
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    spec.optJSONObject("denoise")?.let { SliderItem(it, p, true, Modifier.weight(1f)) }
+                    outGain?.let { SliderItem(it, p, true, Modifier.weight(1f)) }
+                }
+            }
+        }
+        item { GroupGrid(groups, p) { openGroup = it } }
+        footer()
+        item { ProjectLinks(Modifier.padding(top = 2.dp)) }
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+    groups.firstOrNull { it.optString("id") == openGroup }?.let { g -> GroupDialog(g, p, tele) { openGroup = null } }
+}
+
+/**
+ * 效果状态和风格放在一张卡片里：标题行右边是「恢复默认」和菜单（导入 / 导出配置），下面一行是风格按钮。
+ * 安卓版没有原声：网页在放、全局模式在拦截时总是加效果。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StyleCard(spec: JSONObject, p: JSONObject, status: String, onImport: () -> Unit, onExport: () -> Unit) {
+    val styles = SpecUi.items(spec.optJSONArray("styles"))
+    val reset = styles.firstOrNull { it.optString("action") == "reset" }
+    var menu by remember { mutableStateOf(false) }
+    Card(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(top = 4.dp)) {
+                    Text("ASMR 效果", style = MaterialTheme.typography.titleSmall)
+                    Text(status, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.alpha(0.8f))
+                }
+                if (reset != null) {
+                    TextButton(onClick = { Settings.action("reset") }, modifier = Modifier.height(36.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text(reset.optString("label"))
                     }
-                    Switch(checked = manual, onCheckedChange = { toggleManual(it) })
+                }
+                Box {
+                    IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) { Ic(AppIcons.More, size = 22.dp) }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        val sub: @Composable (String, String) -> Unit = { t, s ->
+                            Column {
+                                Text(t)
+                                Text(s, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        DropdownMenuItem(text = { sub("导入配置", "电脑版导出的 .ron 也行") }, leadingIcon = { Ic(AppIcons.Folder) }, onClick = { menu = false; onImport() })
+                        DropdownMenuItem(text = { sub("导出配置", "电脑版也能导入，独有的设置原样保留") }, leadingIcon = { Ic(AppIcons.Save) }, onClick = { menu = false; onExport() })
+                    }
+                }
+            }
+            // 选中的风格（参数和它一致）标出来；手动调过风格管的参数后都不标
+            val active = p.optString("active_style")
+            FlowRow(Modifier.padding(end = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (s in styles) {
+                    val action = s.optString("action")
+                    if (action == "reset") continue
+                    Chip(s.optString("label"), selected = action == active, onClick = { Settings.action(action) })
                 }
             }
         }
-        item {
-            // 降噪和输出增益放在一起：都是随手要调的。输出增益只管实时和试听的主音频（文件转换不用它），所以不放在「输出」组里
-            Section {
-                spec.optJSONObject("denoise")?.let { SliderItem(it, p, true) }
-                outGain?.let {
-                    SliderItem(it, p, true)
-                    Text(
-                        "只调实时和试听的主音频。背景音、自动呼吸音和自动掏耳各自调节，文件转换不受影响。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+    }
+}
+
+/**
+ * 选项按钮（风格、方式、音色……）：比 Material 的 FilterChip 窄，选中的那个实心填色，一行放得下更多。
+ * 点按区域仍是 48 dp 高。
+ */
+@Composable
+fun Chip(label: String, selected: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
+    val c = MaterialTheme.colorScheme
+    Surface(
+        selected = selected,
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(8.dp),
+        color = if (selected) c.primary else Color.Transparent,
+        contentColor = if (selected) c.onPrimary else LocalContentColor.current,
+        border = if (selected) null else BorderStroke(1.dp, c.outline.copy(alpha = 0.6f)),
+        modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+    }
+}
+
+/** 效果按钮的顺序：先是声源怎么动、贴耳的音色，再是附加的声音，最后是其它（参数表里新加的组排在最后）。 */
+private val GROUP_ORDER = listOf("motion", "sway", "updown", "closeness", "inear", "presence", "bg", "blow", "pick", "duo", "music", "voice", "output")
+
+/** 按钮上第二行写哪个参数（按顺序取第一个显示着的）；没写的组取第一个参数。 */
+private val SUMMARY_KEYS = mapOf("presence" to listOf("room"), "output" to listOf("target_lufs", "ceiling_db"))
+
+/** 参数表的每一组一个按钮，三列：按钮上是组名和当前最要紧的一个值；能关的组开着时填色。点开是 [GroupDialog]。 */
+@Composable
+private fun GroupGrid(groups: List<JSONObject>, p: JSONObject, onOpen: (String) -> Unit) {
+    val ordered = remember(groups) {
+        groups.sortedBy { g -> GROUP_ORDER.indexOf(g.optString("id")).let { if (it < 0) GROUP_ORDER.size else it } }
+    }
+    Section("效果参数") {
+        for (row in ordered.chunked(3)) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (g in row) GroupTile(g, p, Modifier.weight(1f)) { onOpen(g.optString("id")) }
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
-        item {
+    }
+}
+
+@Composable
+private fun GroupTile(g: JSONObject, p: JSONObject, modifier: Modifier, onClick: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val onIf = g.optJSONObject("open_if")
+    // 能关的组（背景音、呼吸音、入耳、左右双人……）：开着时填色、右上角一个点
+    val on = onIf != null && SpecUi.cond(onIf, p)
+    val enabled = SpecUi.cond(g.optJSONObject("enable_if"), p)
+    Surface(
+        onClick = onClick,
+        modifier = modifier.alpha(if (enabled) 1f else 0.55f),
+        shape = MaterialTheme.shapes.small,
+        color = if (on) c.primaryContainer else c.surfaceContainerHighest,
+        contentColor = if (on) c.onPrimaryContainer else c.onSurface,
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    SpecUi.str(g, "title").substringBefore("（"),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (on) Box(Modifier.padding(start = 4.dp).size(7.dp).clip(CircleShape).background(c.primary))
+            }
             Text(
-                "全部参数",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp),
+                groupSummary(g, p, enabled),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = LocalContentColor.current.copy(alpha = 0.72f),
             )
         }
-        items(groups, key = { it.optString("id") }) { g -> Group(g, p, tele) }
-        item {
-            Section("配置文件", modifier = Modifier.padding(top = 4.dp)) {
-                Text(
-                    "和电脑版通用（.ron），电脑版独有的设置会原样保留",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f)) {
-                        Ic(AppIcons.Folder, size = 18.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text("导入配置")
-                    }
-                    OutlinedButton(onClick = onExport, modifier = Modifier.weight(1f)) {
-                        Ic(AppIcons.Save, size = 18.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text("导出配置")
-                    }
+    }
+}
+
+/** 按钮上的第二行：关着写「关」，背景音这类写音色 / 工具和比人声低多少，其余写一个参数的当前值。 */
+private fun groupSummary(g: JSONObject, p: JSONObject, enabled: Boolean): String {
+    val onIf = g.optJSONObject("open_if")
+    if (onIf != null && !SpecUi.cond(onIf, p)) return "关"
+    if (!enabled) return if (g.optJSONObject("enable_if")?.optString("key") == "mode") "手动摆位时不用" else "不起作用"
+    val items = SpecUi.items(g.optJSONArray("items")).filter {
+        it.optString("type") != "note" && it.optString("key") != OUT_GAIN && SpecUi.cond(it.optJSONObject("show_if"), p)
+    }
+    SpecUi.levelBelow(g, p)?.let { db ->
+        val choice = items.firstOrNull { it.optString("type") == "choice" }?.let { itemSummary(it, p, g) }
+        return listOfNotNull(choice, String.format(Locale.ROOT, "低 %.0f dB", db)).joinToString(" · ")
+    }
+    val it = SUMMARY_KEYS[g.optString("id")]?.firstNotNullOfOrNull { k -> items.firstOrNull { it.optString("key") == k } } ?: items.firstOrNull() ?: return ""
+    return itemSummary(it, p, g)
+}
+
+private fun itemSummary(it: JSONObject, p: JSONObject, g: JSONObject): String {
+    val key = it.optString("key")
+    val label = it.optString("label").substringBefore("（")
+    return when (it.optString("type")) {
+        "choice" -> {
+            val cur = p.opt(key)?.toString()
+            SpecUi.items(it.optJSONArray("options")).firstOrNull { o -> o.opt("value")?.toString() == cur }?.optString("label") ?: cur.orEmpty()
+        }
+        "check" -> label + if (p.optBoolean(key)) " 开" else " 关"
+        "int" -> "$label ${p.optLong(key)}"
+        else -> {
+            val v = SpecUi.format(it, p.optDouble(key, it.optDouble("min")))
+            // 参数名和组名一样时（左右双人）、加上参数名按钮上放不下时（目标响度 −16 LUFS）只写值
+            if (label == SpecUi.str(g, "title").substringBefore("（") || textWidth("$label $v") > 16) v else "$label $v"
+        }
+    }
+}
+
+/** 大致的显示宽度：汉字算 2，其余算 1。 */
+private fun textWidth(s: String): Int = s.sumOf { c -> if (c.code >= 0x2E80) 2 else 1 }
+
+/**
+ * 一组参数的弹窗：贴在屏幕下方（拇指够得着，上面的位置图还露着一部分），背景只稍微压暗。
+ * 最上面是组名（背景音这类带上比人声低多少）和关闭，下面是这一组的预设按钮和参数，太长时在弹窗里滚动。
+ */
+@Composable
+private fun GroupDialog(g: JSONObject, p: JSONObject, tele: FloatArray, onClose: () -> Unit) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val view = LocalView.current
+        SideEffect {
+            (view.parent as? DialogWindowProvider)?.window?.let { w ->
+                w.setGravity(Gravity.BOTTOM)
+                w.setDimAmount(0.3f)
+            }
+        }
+        val maxH = (LocalConfiguration.current.screenHeightDp * 0.8f).dp
+        Surface(
+            Modifier.fillMaxWidth().padding(8.dp).heightIn(max = maxH),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shadowElevation = 8.dp,
+        ) {
+            Column {
+                Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(SpecUi.groupTitle(g, p), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onClose) { Ic(AppIcons.Close, size = 22.dp) }
+                }
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) {
+                    GroupBody(g, p, tele)
                 }
             }
         }
-        footer()
-        item { ProjectLinks(Modifier.padding(top = 6.dp)) }
-        item { Spacer(Modifier.height(32.dp)) }
     }
 }
 
@@ -236,27 +374,22 @@ private fun micDuoGroup(g: JSONObject): JSONObject {
 /** 输出增益的参数名：效果面板里放在降噪下面，不在「输出」组里重复。 */
 private const val OUT_GAIN = "out_gain_db"
 
-/** 项目的 GitHub 和研发人的 B 站主页（同电脑版右下角）：GitHub 用系统浏览器打开，B 站优先唤起 B 站 App（见 [AppLinks]）。 */
+/** 项目的 GitHub 和研发人的 B 站主页（同电脑版右下角），一行两个按钮：GitHub 用系统浏览器打开，B 站优先唤起 B 站 App（见 [AppLinks]）。 */
 @Composable
 fun ProjectLinks(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
-    Section("关于", modifier) {
-        LinkRow(AppIcons.Star, "给个star", "GitHub · 觉得好用就点个 Star") { AppLinks.start(ctx, AppLinks.GITHUB_URL) }
-        LinkRow(AppIcons.Play, "随意Official", "研发人 B站主页 · 装了 B 站 App 时直接在 App 里打开") { AppLinks.openBilibili(ctx) }
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        LinkButton(AppIcons.Star, "GitHub 给个star") { AppLinks.start(ctx, AppLinks.GITHUB_URL) }
+        LinkButton(AppIcons.Play, "B站 随意Official") { AppLinks.openBilibili(ctx) }
     }
 }
 
 @Composable
-private fun LinkRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, sub: String, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable(onClick = onClick).padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Ic(icon, tint = MaterialTheme.colorScheme.primary)
-        Column(Modifier.padding(start = 14.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+private fun LinkButton(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, onClick: () -> Unit) {
+    TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 10.dp)) {
+        Ic(icon, size = 16.dp)
+        Spacer(Modifier.width(4.dp))
+        Text(text)
     }
 }
 
@@ -267,48 +400,51 @@ fun statusLine(tele: FloatArray, audibleTitle: String?, rain: Boolean = false, b
     return String.format(Locale.ROOT, "正在处理%s · %s · 延迟 %.1f ms · 占用 %.1f%%%s", audibleTitle?.let { "：$it" } ?: "", rate, tele[6], tele[5], err)
 }
 
+/** 一组的内容（弹窗里）：预设按钮、各参数。这一组不起作用时（手动摆位时的忽远忽近、上下）写明原因、参数变灰。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Group(g: JSONObject, p: JSONObject, tele: FloatArray) {
-    var open by remember { mutableStateOf(g.optBoolean("open") || SpecUi.cond(g.optJSONObject("open_if"), p)) }
+private fun GroupBody(g: JSONObject, p: JSONObject, tele: FloatArray) {
     val enabled = SpecUi.cond(g.optJSONObject("enable_if"), p)
-    val turn by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
-    Card(
-        Modifier.fillMaxWidth().padding(vertical = 3.dp),
-        shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(SpecUi.groupTitle(g, p), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            Ic(AppIcons.ExpandMore, Modifier.rotate(turn), size = 24.dp, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (!enabled) {
+        Text(
+            if (g.optJSONObject("enable_if")?.optString("key") == "mode") "手动摆位打开时，这一组不起作用" else "现在这一组不起作用",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.padding(bottom = 2.dp),
+        )
+    }
+    val actions = SpecUi.items(g.optJSONArray("actions")).filter { SpecUi.cond(it.optJSONObject("show_if"), p) }
+    if (actions.isNotEmpty()) {
+        Text("预设", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (a in actions) {
+                val action = a.optString("action")
+                val pad = PaddingValues(horizontal = 14.dp)
+                // 「关」用描边按钮，和预设分开
+                if (action.endsWith("_off")) {
+                    OutlinedButton(onClick = { Settings.action(action) }, contentPadding = pad) { Text(a.optString("label")) }
+                } else {
+                    FilledTonalButton(onClick = { Settings.action(action) }, contentPadding = pad) { Text(a.optString("label")) }
+                }
+            }
         }
-        if (open) {
-            Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp).alpha(if (enabled) 1f else 0.45f)) {
-                val actions = SpecUi.items(g.optJSONArray("actions")).filter { SpecUi.cond(it.optJSONObject("show_if"), p) }
-                if (actions.isNotEmpty()) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (a in actions) FilledTonalButton(onClick = { Settings.action(a.optString("action")) }) { Text(a.optString("label")) }
-                    }
-                }
-                for (it in SpecUi.items(g.optJSONArray("items"))) {
-                    if (!SpecUi.cond(it.optJSONObject("show_if"), p) || it.optString("key") == OUT_GAIN) continue
-                    val en = enabled && SpecUi.cond(it.optJSONObject("enable_if"), p)
-                    when (it.optString("type")) {
-                        "slider" -> SliderItem(it, p, en)
-                        "check" -> CheckItem(it, p, en)
-                        "choice" -> ChoiceItem(it, p, en, tele)
-                        "int" -> IntItem(it, p, en)
-                        "note" -> Text(
-                            it.optString("text"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 4.dp),
-                        )
-                    }
-                }
+        HorizontalDivider(Modifier.padding(top = 6.dp, bottom = 2.dp))
+    }
+    Column(Modifier.alpha(if (enabled) 1f else 0.45f)) {
+        for (it in SpecUi.items(g.optJSONArray("items"))) {
+            if (!SpecUi.cond(it.optJSONObject("show_if"), p) || it.optString("key") == OUT_GAIN) continue
+            val en = enabled && SpecUi.cond(it.optJSONObject("enable_if"), p)
+            when (it.optString("type")) {
+                "slider" -> SliderItem(it, p, en)
+                "check" -> CheckItem(it, p, en)
+                "choice" -> ChoiceItem(it, p, en, tele)
+                "int" -> IntItem(it, p, en)
+                "note" -> Text(
+                    it.optString("text"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
             }
         }
     }
@@ -332,13 +468,13 @@ private fun Label(item: JSONObject, value: String?, modifier: Modifier = Modifie
 }
 
 @Composable
-fun SliderItem(item: JSONObject, p: JSONObject, enabled: Boolean) {
+fun SliderItem(item: JSONObject, p: JSONObject, enabled: Boolean, modifier: Modifier = Modifier) {
     val key = item.optString("key")
     val stored = p.optDouble(key, item.optDouble("min"))
     var drag by remember(key) { mutableStateOf<Float?>(null) }
     val pos = drag ?: SpecUi.toPos(item, stored)
     val shown = if (drag != null) SpecUi.fromPos(item, drag!!) else stored
-    Column(Modifier.padding(top = 6.dp)) {
+    Column(modifier.padding(top = 6.dp)) {
         Label(item, SpecUi.format(item, shown))
         Slider(
             value = pos,
@@ -396,16 +532,7 @@ private fun ChoiceItem(item: JSONObject, p: JSONObject, enabled: Boolean, tele: 
         } else {
             Label(item, null)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (o in opts) {
-                    val sel = o.opt("value")?.toString() == cur
-                    FilterChip(
-                        selected = sel,
-                        onClick = { choose(o) },
-                        label = { Text(o.optString("label")) },
-                        enabled = enabled,
-                        leadingIcon = if (sel) ({ Ic(AppIcons.Check, size = 18.dp) }) else null,
-                    )
-                }
+                for (o in opts) Chip(o.optString("label"), selected = o.opt("value")?.toString() == cur, onClick = { choose(o) }, enabled = enabled)
             }
         }
     }
