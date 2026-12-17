@@ -208,8 +208,9 @@ pub fn export_config() -> Result<String, String> {
 
 // ------------------------------------------------------------------ 按字段读写
 
-/// 界面上的换算量：读写都走库里 `Params` 的同名方法（和桌面版界面一样）。
-pub const VIRTUAL: [&str; 4] = ["ear_cm", "manual_cm", "moves_per_min", "denoise_slider"];
+/// 界面上的换算量：读写都走库里 `Params` 的同名方法（和桌面版界面一样）。`blow_pace` / `pick_pace` 是「轮换」的档位
+///（0 关、1 偶尔、2 适中、3 频繁；配置里存的是秒数 `blow_rotate` / `pick_rotate`）。
+pub const VIRTUAL: [&str; 6] = ["ear_cm", "manual_cm", "moves_per_min", "denoise_slider", "blow_pace", "pick_pace"];
 
 /// 配置文件里 `params` 之外、界面也按字段读写的设置（和桌面版共用）：左右双人（排布、自动平衡也是多音频合成的；
 /// `rt_duo_ms` 是主播模式的延迟，同桌面版实时页），以及文件转换页的设置（多音频合成、自动对齐、保持原声、目标响度、
@@ -264,6 +265,8 @@ pub fn params_json(p: &Params) -> Value {
         m.insert("manual_cm".into(), json!(p.manual_cm()));
         m.insert("moves_per_min".into(), json!(p.moves_per_min()));
         m.insert("denoise_slider".into(), json!(p.denoise_slider()));
+        m.insert("blow_pace".into(), json!(p.blow_pace()));
+        m.insert("pick_pace".into(), json!(p.pick_pace()));
         // 选中的风格（action 名，参数和哪个风格都对不上时为空串）：界面上把那个风格按钮标出来
         m.insert("active_style".into(), json!(p.active_style().unwrap_or("")));
     }
@@ -286,6 +289,8 @@ pub fn set_field(p: &mut Params, key: &str, v: Value) -> Result<(), String> {
         "manual_cm" => p.set_manual_cm(as_f32(&v)?),
         "moves_per_min" => p.set_moves_per_min(as_f32(&v)?),
         "denoise_slider" => p.set_denoise_slider(as_f32(&v)?),
+        "blow_pace" => p.set_blow_pace(as_f32(&v)?.clamp(0.0, 3.0) as usize),
+        "pick_pace" => p.set_pick_pace(as_f32(&v)?.clamp(0.0, 3.0) as usize),
         "mode" => p.set_mode(serde_json::from_value::<MotionMode>(v).map_err(|e| e.to_string())?),
         _ => {
             let mut obj = serde_json::to_value(&*p).map_err(|e| e.to_string())?;
@@ -467,6 +472,15 @@ mod tests {
         assert!((p.ear_cm() - 3.0).abs() < 1e-4);
         set_field(&mut p, "denoise_slider", json!(0)).unwrap();
         assert!(!p.denoise);
+        // 轮换的档位：配置里存的是秒数，别的秒数（配置文件、命令行给的）显示成最近的一档
+        set_field(&mut p, "blow_pace", json!(3)).unwrap();
+        set_field(&mut p, "pick_pace", json!(1)).unwrap();
+        assert_eq!((p.blow_rotate, p.pick_rotate), (25.0, 150.0));
+        p.pick_rotate = 45.0;
+        let j = params_json(&p);
+        assert!(j["blow_pace"] == 3 && j["pick_pace"] == 2 && j["pick_rotate"] == 45.0);
+        set_field(&mut p, "blow_pace", json!(0)).unwrap();
+        assert_eq!(p.blow_rotate, 0.0);
         // 未知参数、类型不对：报错，参数不变
         let before = p.clone();
         assert!(set_field(&mut p, "no_such", json!(1)).is_err());

@@ -213,7 +213,8 @@ pub extern "C" fn asmr_doc_text() -> i32 {
 
 /// 界面要显示的内容（JSON）：`params`（全部参数，字段名同配置文件）、`dry`、
 /// `derived`（界面上的换算值：`ear_cm` 贴耳距离、`manual_cm` 手动摆位的离头距离、`moves_per_min` 移动频率、
-/// `denoise` 降噪滑条、`bg_db` 雨声比人声低多少 dB、`blow_db` 呼吸音的气声比人声低多少 dB、`pick_db` 自动掏耳的摩擦声比人声低多少 dB，关闭时为 null；`style` 选中的风格，编号同 `style`，
+/// `denoise` 降噪滑条、`blow_pace` / `pick_pace` 呼吸音 / 自动掏耳「轮换」的档位（0 关、1 偶尔、2 适中、3 频繁；配置里存的是秒数
+/// `blow_rotate` / `pick_rotate`）、`bg_db` 雨声比人声低多少 dB、`blow_db` 呼吸音的气声比人声低多少 dB、`pick_db` 自动掏耳的摩擦声比人声低多少 dB，关闭时为 null；`style` 选中的风格，编号同 `style`，
 /// 参数和哪个风格都对不上时为 null）、
 /// `doc`（配置文件里 `params` 之外、和桌面版共用的左右双人设置：`duo_ms`、`mix_follow`、`mix_balance`）。
 /// 插件风格按钮的编号（`style` 0..4）对应的风格名（[`Params::STYLES`]）。
@@ -232,6 +233,8 @@ pub extern "C" fn asmr_doc_ui() -> i32 {
                     "manual_cm": p.manual_cm(),
                     "moves_per_min": p.moves_per_min(),
                     "denoise": p.denoise_slider(),
+                    "blow_pace": p.blow_pace(),
+                    "pick_pace": p.pick_pace(),
                     "bg_db": p.bg_db(),
                     "blow_db": p.blow_db(),
                     "pick_db": p.pick_db(),
@@ -257,7 +260,7 @@ pub extern "C" fn asmr_doc_ui() -> i32 {
 /// - `bg_preset`：`"rain_night"` = 雨夜，`"off"` = 关掉背景音
 /// - `blow_preset`：`"hot"` = 耳边哈气，`"soft"` = 轻柔呼吸，`"pillow"` = 枕边呼吸，`"pant"` = 急促喘息，`"ear"` = 耳边吹气，`"off"` = 关掉呼吸音
 /// - `pick_preset`：`"swab"` = 棉签掏耳，`"scoop"` = 挖耳勺，`"finger"` = 手指揉耳，`"puff"` = 绒毛棒，`"off"` = 关掉自动掏耳
-/// - `ear_cm`、`manual_cm`、`moves_per_min`、`denoise`：界面上的换算值（见 `asmr_doc_ui`）
+/// - `ear_cm`、`manual_cm`、`moves_per_min`、`denoise`、`blow_pace`、`pick_pace`：界面上的换算值（见 `asmr_doc_ui`）
 /// - `mode`：换左右移动的方式，「响度随位置变化」跟着换成这个方式的默认值（同桌面版）
 /// - `duo_ms`（0–300，0 = 关）、`mix_follow`（true = 一起移动）、`mix_balance`（0–100）：左右双人（同桌面版配置文件）
 ///
@@ -328,6 +331,8 @@ fn set_field(doc: &mut Saved, key: &str, v: serde_json::Value) -> Result<(), Str
         "manual_cm" => p.set_manual_cm(num()?),
         "moves_per_min" => p.set_moves_per_min(num()?),
         "denoise" => p.set_denoise_slider(num()?),
+        "blow_pace" => p.set_blow_pace(num()?.clamp(0.0, 3.0) as usize),
+        "pick_pace" => p.set_pick_pace(num()?.clamp(0.0, 3.0) as usize),
         "mode" => {
             let m: MotionMode = serde_json::from_value(v).map_err(|e| format!("mode 不对：{e}"))?;
             p.set_mode(m);
@@ -708,6 +713,15 @@ mod tests {
         let d = ui();
         assert_eq!(d["params"]["denoise"], true);
         assert_eq!(d["derived"]["denoise"], 40.0);
+        // 轮换的档位：配置里存的是秒数
+        assert_eq!(set("blow_pace", "2"), 0);
+        assert_eq!(set("pick_pace", "3"), 0);
+        let d = ui();
+        assert!(d["params"]["blow_rotate"] == 60.0 && d["params"]["pick_rotate"] == 25.0, "{}", d["params"]);
+        assert!(d["derived"]["blow_pace"] == 2 && d["derived"]["pick_pace"] == 3);
+        assert_eq!(set("blow_pace", "0"), 0);
+        assert_eq!(set("pick_pace", "0"), 0);
+        assert!(ui()["params"]["blow_rotate"] == 0.0 && ui()["derived"]["pick_pace"] == 0);
         assert_eq!(set("denoise", "0"), 0);
         assert_eq!(ui()["params"]["denoise"], false);
 

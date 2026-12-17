@@ -40,7 +40,7 @@ object NativeHook {
     /** 按钮：style_ear / style_ku100 / style_earclean / style_breath / style_music / reset / bg_rain_night / bg_off / blow_hot / blow_soft / blow_pillow / blow_pant / blow_ear / blow_off / pick_swab / pick_scoop / pick_finger / pick_puff / pick_off。返回 0 = 成功。 */
     @JvmStatic external fun action(name: String): Int
 
-    /** 改一个参数：字段名或虚拟字段（ear_cm、manual_cm、moves_per_min、denoise_slider），值是 JSON。 */
+    /** 改一个参数：字段名或虚拟字段（ear_cm、manual_cm、moves_per_min、denoise_slider、blow_pace、pick_pace），值是 JSON。 */
     @JvmStatic external fun setField(key: String, valueJson: String): Int
 
     /** 全部参数（JSON 对象，含虚拟字段）。 */

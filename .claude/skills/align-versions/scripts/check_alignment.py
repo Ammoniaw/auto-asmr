@@ -35,6 +35,9 @@ VIRTUAL_COVERS = {
     "denoise_slider": ["denoise", "denoise_db"],  # 安卓
     "denoise": ["denoise", "denoise_db"],  # 插件（schema.js 里 key 叫 denoise，derived）
     "moves_per_min": ["hold_s", "move_s"],
+    # 「轮换」在界面上是关 / 偶尔 / 适中 / 频繁几档，配置里存的是秒数（安卓、插件同名）
+    "blow_pace": ["blow_rotate"],
+    "pick_pace": ["pick_rotate"],
 }
 
 problems: list[str] = []

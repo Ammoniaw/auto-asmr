@@ -320,9 +320,10 @@ pub struct Params {
     /// 环境底噪，0–100：两口气之间房间和话筒的底噪（两耳不相关）；0 = 没有（两口气之间是绝对的静音），
     /// 1–100 对应比气声低 50 … 10 dB，40 = 实录里的大小（低 34 dB）。
     pub blow_room: f32,
-    /// 轮换（秒）：0 = 不轮换；大于 0 = 平均每隔这么多秒（不定时，实际在它的一半到两倍之间），等这一口气呼完、停一下，
-    /// 随机换一种音色和一组参数（节奏按那种音色自己的来，其余的在当前设置附近取；音量、左右、环境底噪不变），
-    /// 像真人呼吸一阵换一种呼吸法。见 [`crate::dsp::rotate`]。预设不动它。
+    /// 轮换（秒）：0 = 不轮换；大于 0 = 像真人那样隔一阵换一种呼吸法，大约每隔这么多秒换一次——什么时候换、换成什么、
+    /// 怎么换都不固定（长短不一、有偏好、会回头，有时只换手法不换音色；见 [`crate::dsp::rotate`]）。各种做法围绕当前
+    /// 设置取（节奏按那种音色自己的来；音量、左右、环境底噪不变）。界面上是「关 / 偶尔 / 适中 / 频繁」几档
+    ///（[`Params::blow_pace`]）。预设不动它。
     pub blow_rotate: f32,
 
     // ---- 自动掏耳（实时生成的掏耳朵声，见 [`crate::dsp::earpick`]；音量为 0 时关闭，人声不受影响）
@@ -350,9 +351,10 @@ pub struct Params {
     pub pick_side: f32,
     /// 双耳同时，0–100：两只耳朵一起掏的机会有多大（每次换的时候定）。0 = 一次只掏一只，100 = 一直两只一起。
     pub pick_both: f32,
-    /// 轮换（秒）：0 = 不轮换；大于 0 = 平均每隔这么多秒（不定时，实际在它的一半到两倍之间），等这一轮掏完、停一下，
-    /// 随机换一件工具和一组参数（频率、停顿按那件工具自己的来，其余的在当前设置附近取；音量、左右不变），
-    /// 像真人掏一阵换一件工具。见 [`crate::dsp::rotate`]。预设不动它。
+    /// 轮换（秒）：0 = 不轮换；大于 0 = 像真人那样隔一阵换一种掏法，大约每隔这么多秒换一次——什么时候换、换成什么、
+    /// 怎么换都不固定（长短不一、有偏好、会回头，有时只换手法不换工具；见 [`crate::dsp::rotate`]）。各种做法围绕当前
+    /// 设置取（频率、停顿按那件工具自己的来；音量、左右不变）。界面上是「关 / 偶尔 / 适中 / 频繁」几档
+    ///（[`Params::pick_pace`]）。预设不动它。
     pub pick_rotate: f32,
 }
 
@@ -736,6 +738,15 @@ impl Params {
         (self.blow_level > 0.0).then(|| -40.0 + 0.4 * self.blow_level.min(100.0))
     }
 
+    /// 呼吸音的「轮换」在界面上是第几档：0 关、1 偶尔、2 适中、3 频繁（见 [`super::rotate::PACES`]）。
+    pub fn blow_pace(&self) -> usize {
+        super::rotate::pace(self.blow_rotate)
+    }
+
+    pub fn set_blow_pace(&mut self, i: usize) {
+        self.blow_rotate = super::rotate::PACES[i.min(3)];
+    }
+
     /// 呼吸音的几项是否和 `o` 相同（开着轮换时还要随机种子相同：轮换的那几份设置是按它抽的）。
     pub fn blow_same(&self, o: &Params) -> bool {
         self.blow_rotate == o.blow_rotate
@@ -786,6 +797,15 @@ impl Params {
     /// 自动掏耳的摩擦声比人声的目标响度低多少 dB（音量 1 → −40 dB，100 → 0 dB）；音量为 0（关闭）时 None。
     pub fn pick_db(&self) -> Option<f32> {
         (self.pick_level > 0.0).then(|| -40.0 + 0.4 * self.pick_level.min(100.0))
+    }
+
+    /// 自动掏耳的「轮换」在界面上是第几档：0 关、1 偶尔、2 适中、3 频繁。
+    pub fn pick_pace(&self) -> usize {
+        super::rotate::pace(self.pick_rotate)
+    }
+
+    pub fn set_pick_pace(&mut self, i: usize) {
+        self.pick_rotate = super::rotate::PACES[i.min(3)];
     }
 
     /// 自动掏耳的几项是否和 `o` 相同（开着轮换时还要随机种子相同）。

@@ -141,6 +141,29 @@ fn dropout_help() -> &'static str {
     )
 }
 
+/// 「轮换」那一行（紧跟在音色 / 工具那一行下面）：关 / 偶尔 / 适中 / 频繁。`secs` 是配置里的秒数
+///（[`crate::dsp::rotate::PACES`]；配置文件、命令行里给的别的秒数显示成最近的一档）。
+fn rotate_row(ui: &mut egui::Ui, secs: &mut f32, tip: &str) {
+    use crate::dsp::rotate::{pace, PACES};
+    ui.horizontal_wrapped(|ui| {
+        ui.label(t("轮换", "Rotation")).on_hover_text(tip);
+        let at = pace(*secs);
+        for (i, (name, tip)) in [
+            (t("关", "Off"), t("不轮换：一直用上面选的这一种和下面的设置", "No rotation: always the one chosen above with the settings below")),
+            (t("偶尔", "Now and then"), t("大约两三分钟换一次：短的半分钟，长的十来分钟", "A change about every two to three minutes: from half a minute to ten minutes or so")),
+            (t("适中", "Moderate"), t("大约一分钟换一次：短的十几秒，长的三四分钟", "A change about every minute: from ten-odd seconds to three or four minutes")),
+            (t("频繁", "Often"), t("大约半分钟换一次：短的几秒，长的一分多钟", "A change about every half minute: from a few seconds to a minute and a half")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if ui.selectable_label(at == i, name).on_hover_text(tip).clicked() {
+                *secs = PACES[i];
+            }
+        }
+    });
+}
+
 fn t(zh: &'static str, en: &'static str) -> &'static str {
     if ENGLISH.load(Ordering::Relaxed) {
         en
@@ -3734,6 +3757,7 @@ impl App {
                     ui.selectable_value(&mut p.blow_timbre, v, crate::dsp::breath::timbre_name(v, ENGLISH.load(Ordering::Relaxed))).on_hover_text(t(tip_zh, tip_en));
                 }
             });
+            rotate_row(ui, &mut p.blow_rotate, t("像真人那样隔一阵换一种呼吸法，什么时候换、换成什么、怎么换都不固定。有时只换手法（音色不变，换一组快慢、远近、轻重），有时换一种音色；有时接连换几样，有时一样做很久；有常用的，也有难得用一次的，试了一小会儿不合适会换回去。等这一口气呼完才换：只换手法时多半接着呼吸，换音色时停一下，有快有慢。从上面选的音色和下面的设置开始，各种做法都围绕下面的设置取（节奏按那种音色自己的来）；音量、左右、环境底噪不变，设成 0 的保持关着。偶尔 / 适中 / 频繁 = 大约两三分钟 / 一分钟 / 半分钟换一次", "Changes the way of breathing every so often, the way a real person does: when, to what and how all vary. Sometimes only the manner changes (same timbre, a new set of pace, distance and strength), sometimes the timbre; sometimes several changes in a row, sometimes a long stay on one; there are favourites and rarely used ones, and after a brief try it may go back to the previous one. It waits for the current breath to end: a change of manner usually carries straight on, a change of timbre pauses first, briefly or for a while. It starts from the timbre chosen above and the settings below, and every variation is drawn around the settings below (the rhythm follows each timbre's own preset); volume, left/right and room tone stay put, and anything set to 0 stays off. Now and then / Moderate / Often = a change about every two to three minutes / every minute / every half minute"));
             ui.horizontal(|ui| {
                 let preset: Option<fn(Params) -> Params> = match p.blow_timbre {
                     BlowTimbre::Hot => Some(Params::blow_hot),
@@ -3765,7 +3789,6 @@ impl App {
             };
             egui::Grid::new("gblow").num_columns(2).min_col_width(COL).spacing([10.0, 6.0]).show(ui, |ui| {
                 slider(ui, t("音量", "Volume"), t("气声（听得见的那口气）比人声的目标响度低多少：1 = 低 40 dB，100 = 一样响；0 = 关闭。气流在它之上，按「气流」定比例；太响时自动收住", "How far below the voice's target loudness the breath noise sits: 1 = 40 dB below, 100 = as loud; 0 = off. The airflow sits on top of it in the proportion set by Airflow, and is held back when it would get too loud"), &mut p.blow_level, 0.0, &|x| if x < 0.5 { t("0 关", "0 off").to_string() } else { format!("{x:.0} · −{:.0} dB", 40.0 - 0.4 * x) });
-                row(ui, t("轮换", "Rotation"), t("隔一阵随机换一种音色和一组参数，像真人呼吸一阵换一种呼吸法：平均每隔这么多秒换一次（不定时，实际在它的一半到两倍之间），等这一口气呼完、停一下再换。节奏按那种音色自己的来，其余的在当前设置附近取；音量、左右、环境底噪不变，设成 0 的保持关着。换了音色会从你选的这一种重新开始。0 = 不轮换", "Every so often switch to a random timbre and a random set of settings, the way a real person changes how they breathe: on average once every this many seconds (irregular, anywhere from half to twice as long), after the current breath has ended and a short pause. The rhythm follows the new timbre's own preset and the rest is drawn around your current settings; volume, left / right and room tone stay, and anything set to 0 stays off. Choosing a timbre starts over from the one you chose. 0 = no rotation"), egui::Slider::new(&mut p.blow_rotate, 0.0..=600.0).step_by(5.0).fixed_decimals(0).custom_formatter(|x, _| if x < 0.5 { t("0 关", "0 off").to_string() } else { format!("{x:.0} {}", t("秒", "s")) }).custom_parser(|s| s.trim().split(|c: char| !(c.is_ascii_digit() || c == '.')).find(|w| !w.is_empty()).and_then(|w| w.parse::<f64>().ok())));
                 row(ui, t("呼吸频率", "Breaths per minute"), t("连着呼吸时一分钟几次（一吸一呼算一次）。8 = 枕边呼吸的实录，平静时的自然呼吸是 12–16，喘息 / 吹气的实录是 18–20（这两种音色时不时还会停一下）", "Breaths per minute while breathing steadily (one in + one out). 8 = the pillow recording, natural quiet breathing is 12–16, the panting / blowing recordings are 18–20 (those two timbres also pause now and then)"), egui::Slider::new(&mut p.blow_rate, 3.0..=30.0).suffix(t(" 次/分", " /min")).fixed_decimals(0));
                 slider(ui, t("气流", "Airflow"), t("呼气时气流直接吹到耳朵上的低频「呼呼」声（只在被吹的那只耳朵里）有多强：0 = 没有，75 = 和这种音色的实录一样，每格 0.4 dB。离耳朵远了很快消失", "How strong the low-frequency rush of the exhaled air hitting your ear is (only in the ear being blown on): 0 = none, 75 = like the recording behind this timbre, 0.4 dB per step. It fades quickly as the mouth moves away from the ear"), &mut p.blow_air, 0.0, &|x| if x < 0.5 { t("0 无", "0 none").to_string() } else { format!("{x:.0} · {:+.0} dB", 0.4 * (x - 75.0)) });
                 slider(ui, t("吸气声", "Inhale"), t("吸气有多响：0 = 吸气没有声音（只剩一下一下的呼气 / 吹气），50 = 和实录一样，100 = 比它响 10 dB", "How loud the inhale is: 0 = silent (only the exhales / puffs remain), 50 = like the recording, 100 = 10 dB louder"), &mut p.blow_inhale, 0.0, &|x| if x < 0.5 { t("0 无", "0 none").to_string() } else { format!("{x:.0}") });
@@ -3805,6 +3828,7 @@ impl App {
                     ui.selectable_value(&mut p.pick_tool, v, crate::dsp::earpick::tool_name(v, ENGLISH.load(Ordering::Relaxed))).on_hover_text(t(tip_zh, tip_en));
                 }
             });
+            rotate_row(ui, &mut p.pick_rotate, t("像真人那样隔一阵换一种掏法，什么时候换、换成什么、怎么换都不固定。有时只换手法（工具不变，换一组快慢、深浅、轻重），有时换一件工具；有时接连换几样，有时一样做很久；有常用的，也有难得用一次的，试了一小会儿不合适会换回去。等这一轮掏完才换：只换手法时工具留在耳朵里、多半接着掏，换工具时先拿出来、停一下（有时很快，偶尔找半天）。从上面选的工具和下面的设置开始，各种做法都围绕下面的设置取（频率和停顿按那件工具自己的来）；音量、左右不变，设成 0 的保持关着。偶尔 / 适中 / 频繁 = 大约两三分钟 / 一分钟 / 半分钟换一次", "Changes the way of cleaning every so often, the way a real person does: when, to what and how all vary. Sometimes only the manner changes (same tool, a new set of pace, depth and pressure), sometimes the tool; sometimes several changes in a row, sometimes a long stay on one; there are favourites and rarely used ones, and after a brief try it may go back to the previous one. It waits for the current bout to end: for a change of manner the tool stays in the ear and usually carries straight on, for a change of tool it is taken out first, with a pause (sometimes quick, now and then a long search). It starts from the tool chosen above and the settings below, and every variation is drawn around the settings below (stroke rate and pauses follow each tool's own preset); volume and left/right stay put, and anything set to 0 stays off. Now and then / Moderate / Often = a change about every two to three minutes / every minute / every half minute"));
             ui.horizontal(|ui| {
                 let preset: Option<fn(Params) -> Params> = match p.pick_tool {
                     PickTool::Swab => Some(Params::pick_swab),
@@ -3835,7 +3859,6 @@ impl App {
             };
             egui::Grid::new("gpick").num_columns(2).min_col_width(COL).spacing([10.0, 6.0]).show(ui, |ui| {
                 slider(ui, t("音量", "Volume"), t("摩擦声比人声的目标响度低多少：1 = 低 40 dB，100 = 一样响；0 = 关闭。耳内低频在它之上，按「耳内低频」定比例；太响时自动收住", "How far below the voice's target loudness the rubbing sits: 1 = 40 dB below, 100 = as loud; 0 = off. The in-ear lows sit on top of it in the proportion set by In-ear lows, and are held back when they would get too loud"), &mut p.pick_level, 0e+00, &|x| if x < 0.5 { t("0 关", "0 off").to_string() } else { format!("{x:.0} · −{:.0} dB", 40.0 - 0.4 * x) });
-                row(ui, t("轮换", "Rotation"), t("隔一阵随机换一件工具和一组参数，像真人掏一阵换一件工具：平均每隔这么多秒换一次（不定时，实际在它的一半到两倍之间），等这一轮掏完，把工具拿出来、停一下再换。频率和停顿按那件工具自己的来，其余的在当前设置附近取；音量、左右不变，设成 0 的保持关着。换了工具会从你选的这一件重新开始。0 = 不轮换", "Every so often switch to a random tool and a random set of settings, the way a real person changes tools: on average once every this many seconds (irregular, anywhere from half to twice as long), after the current bout has ended, the tool has been taken out and a short pause. Stroke rate and pauses follow the new tool's own preset and the rest is drawn around your current settings; volume and left / right stay, and anything set to 0 stays off. Choosing a tool starts over from the one you chose. 0 = no rotation"), egui::Slider::new(&mut p.pick_rotate, 0.0..=600.0).step_by(5.0).fixed_decimals(0).custom_formatter(|x, _| if x < 0.5 { t("0 关", "0 off").to_string() } else { format!("{x:.0} {}", t("秒", "s")) }).custom_parser(|s| s.trim().split(|c: char| !(c.is_ascii_digit() || c == '.')).find(|w| !w.is_empty()).and_then(|w| w.parse::<f64>().ok())));
                 row(ui, t("频率", "Strokes per minute"), t("一下一下掏的时候一分钟几下（一次来回算一下）。实录是每秒 1–2 下；每一下里面还带着更快的来回蹭，调快时也跟着快一点", "Strokes per minute when cleaning stroke by stroke (one back-and-forth = one stroke). The recordings run at 1–2 a second; each stroke also carries a faster rubbing inside it, which speeds up a little with this"), egui::Slider::new(&mut p.pick_rate, 2e+01..=3e+02).suffix(t(" 下/分", " /min")).fixed_decimals(0));
                 slider(ui, t("停顿", "Pauses"), t("掏一轮（几秒钟）之后停多久：0 = 几乎不停，50 ≈ 实录（半秒上下，偶尔久一点），100 = 掏几下歇四五秒", "How long it rests after each bout (a few seconds of cleaning): 0 = hardly at all, 50 ≈ the recordings (around half a second, now and then longer), 100 = a few strokes, then four or five seconds of rest"), &mut p.pick_rest, 0e+00, &|x| format!("{x:.0}"));
                 slider(ui, t("深浅", "Depth"), t("最深伸到哪：0 = 只在耳道口（共鸣约 3 kHz），90 ≈ 实录（最里面约 11 kHz），100 = 再深一点。工具慢慢地进、在里面停一会儿、再退出来，共鸣跟着滑", "How deep it goes at most: 0 = only at the canal entrance (resonance around 3 kHz), 90 ≈ the recordings (about 11 kHz at the deepest), 100 = a little deeper. The tool moves in slowly, stays a while and comes back out, and the resonance slides with it"), &mut p.pick_depth, 0e+00, &|x| format!("{x:.0}"));
