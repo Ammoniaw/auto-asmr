@@ -1046,6 +1046,13 @@
      "tip_en": "After a third KU100 recording: a soft inhale, then a short, strong puff of air on your ear, 18 times a minute (with a pause now and then), changing sides about twice a minute. Only changes the breathing settings"
     },
     {
+     "action": "blow_nose",
+     "label": "耳边鼻息",
+     "label_en": "Nose breathing",
+     "tip": "照一段贴耳的鼻息录音：每分钟 7 次，闭着嘴用鼻子呼吸——吸气短而轻，然后一口三四秒的长呼气，鼻孔里出来的气流平平稳稳地吹在耳朵上，带一点细细的鼻音；听到的主要是气流，气声比别的预设轻 10 dB。贴着一只耳朵（离耳 2 cm），平均一分钟换一次边。只改呼吸音这几项",
+     "tip_en": "After a recording of nose breathing right at the ear: 7 breaths a minute with the mouth closed — a short, soft inhale, then a long exhale of three or four seconds, the air from the nostrils blowing steadily on your ear with a thin nasal hiss; what you hear is mostly the airflow, and the hiss is 10 dB quieter than in the other presets. Right at one ear (2 cm away), changing sides about once a minute. Only changes the breathing settings"
+    },
+    {
      "action": "blow_off",
      "label": "关",
      "label_en": "Off",
@@ -1067,8 +1074,8 @@
      "style": "chips",
      "label": "音色",
      "label_en": "Timbre",
-     "tip": "一个人、一种呼吸的方式：气声的频谱、一轮里各段的长短、气流的强弱。热气 / 轻柔 / 枕边 / 喘息 / 吹气各按一段实录标定；鼻息按文献推算；低沉是把枕边的共振降到男声的位置",
-     "tip_en": "One person, one way of breathing: the spectrum of the breath noise, the timing within a breath, and how hard the air hits. Hot breath / Soft / Pillow / Panting / Blowing are each calibrated on a recording; Nose is derived from the literature; Deep is Pillow with its resonances lowered to a male voice",
+     "tip": "一个人、一种呼吸的方式：气声的频谱、一轮里各段的长短、气流的强弱。热气 / 轻柔 / 枕边 / 喘息 / 吹气 / 鼻息各按一段实录标定；低沉是把枕边的共振降到男声的位置",
+     "tip_en": "One person, one way of breathing: the spectrum of the breath noise, the timing within a breath, and how hard the air hits. Hot breath / Soft / Pillow / Panting / Blowing / Nose are each calibrated on a recording; Deep is Pillow with its resonances lowered to a male voice",
      "options": [
       {
        "value": "Hot",

@@ -105,7 +105,7 @@ auto-asmr bg -o 屋檐.wav --duration 60 --rain-land 40 --rain-drip 35
 auto-asmr bg -o 雷雨.wav --duration 60 --rain 60 --thunder 70
 ```
 
-呼吸音（自动生成的耳边呼吸 / 吹气，见[界面使用说明 · 呼吸音](app-usage.md#呼吸音自动生成)）：`--blow hot`（耳边哈气：对着耳朵"哈——"一口热气，气流又强又宽）、`--blow soft`（轻柔呼吸：纯粹的呼吸，没有吹气）、`--blow pillow`（枕边呼吸）、`--blow pant`（急促喘息）、`--blow ear`（耳边吹气）打开预设，后面再写 `--blow-level`（音量，0–100）、`--blow-timbre hot|soft|pillow|pant|blow|nose|deep`（音色）、`--blow-rate`（呼吸频率，次/分）、`--blow-air`（气流）、`--blow-inhale`（吸气声）、`--blow-tone`（明暗）、`--blow-random`（不规则）、`--blow-dist`（离耳距离，厘米）、`--blow-move`（移动频率，次/分）、`--blow-side`（左右，−100…100）、`--blow-mouth`（口水声，0–100，默认 50）、`--blow-room`（环境底噪，0–100，默认 40）覆盖；`--blow off` 或 `--blow-level 0` 关掉。可以和 `--bg` 一起用，批量、合成、左右双人时也是加一份在最后。
+呼吸音（自动生成的耳边呼吸 / 吹气，见[界面使用说明 · 呼吸音](app-usage.md#呼吸音自动生成)）：`--blow hot`（耳边哈气：对着耳朵"哈——"一口热气，气流又强又宽）、`--blow soft`（轻柔呼吸：纯粹的呼吸，没有吹气）、`--blow pillow`（枕边呼吸）、`--blow pant`（急促喘息）、`--blow ear`（耳边吹气）、`--blow nose`（耳边鼻息：闭着嘴用鼻子呼吸，一口长而平稳的气流吹在耳朵上）打开预设，后面再写 `--blow-level`（音量，0–100）、`--blow-timbre hot|soft|pillow|pant|blow|nose|deep`（音色）、`--blow-rate`（呼吸频率，次/分）、`--blow-air`（气流）、`--blow-inhale`（吸气声）、`--blow-tone`（明暗）、`--blow-random`（不规则）、`--blow-dist`（离耳距离，厘米）、`--blow-move`（移动频率，次/分）、`--blow-side`（左右，−100…100）、`--blow-mouth`（口水声，0–100，默认 50）、`--blow-room`（环境底噪，0–100，默认 40）覆盖；`--blow off` 或 `--blow-level 0` 关掉。可以和 `--bg` 一起用，批量、合成、左右双人时也是加一份在最后。
 
 ```bash
 auto-asmr convert 人声.m4a --blow pillow --duration 60
@@ -121,7 +121,7 @@ auto-asmr convert 人声.m4a --blow ear --blow-move 4 --bg rain-night -o 雨夜�
 auto-asmr breath -o 枕边呼吸.wav --duration 600
 auto-asmr breath -o 喘息.wav --blow pant --duration 120
 auto-asmr breath -o 只吹右耳.wav --blow ear --blow-side 100 --blow-inhale 0 --duration 60
-auto-asmr breath -o 鼻息.wav --blow-timbre nose --blow-rate 12 --blow-random 30 --duration 300
+auto-asmr breath -o 鼻息.wav --blow nose --blow-random 30 --duration 300
 auto-asmr breath -o 轮换着来.wav --blow pillow --blow-rotate 60 --duration 600
 ```
 

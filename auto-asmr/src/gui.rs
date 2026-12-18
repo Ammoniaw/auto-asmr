@@ -603,6 +603,7 @@ impl App {
                     "ear" => q.blow_ear(),
                     "soft" => q.blow_soft(),
                     "hot" => q.blow_hot(),
+                    "nose" => q.blow_nose(),
                     _ => q.blow_pillow(),
                 };
             }
@@ -3742,8 +3743,8 @@ impl App {
         egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(if on { "blow_on" } else { "blow_off" }).default_open(on).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(t("音色", "Timbre")).on_hover_text(t(
-                    "一个人、一种呼吸的方式：气声的频谱、一轮里各段的长短、气流的强弱。热气 / 轻柔 / 枕边 / 喘息 / 吹气各按一段实录标定；鼻息按文献推算；低沉是把枕边的共振降到男声的位置",
-                    "One person, one way of breathing: the spectrum of the breath noise, the timing within a breath, and how hard the air hits. Hot breath / Soft / Pillow / Panting / Blowing are each calibrated on a recording; Nose is derived from the literature; Deep is Pillow with its resonances lowered to a male voice",
+                    "一个人、一种呼吸的方式：气声的频谱、一轮里各段的长短、气流的强弱。热气 / 轻柔 / 枕边 / 喘息 / 吹气 / 鼻息各按一段实录标定；低沉是把枕边的共振降到男声的位置",
+                    "One person, one way of breathing: the spectrum of the breath noise, the timing within a breath, and how hard the air hits. Hot breath / Soft / Pillow / Panting / Blowing / Nose are each calibrated on a recording; Deep is Pillow with its resonances lowered to a male voice",
                 ));
                 for (v, tip_zh, tip_en) in [
                     (BlowTimbre::Hot, "对着耳朵「哈——」一口热气：吸气明亮，呼气的气流又强又宽，听得见「呼——」的那一段，不只是闷闷的低频", "A hot breath right into the ear: bright inhales, and exhales whose airflow is strong and wide enough to be heard as a whoosh, not just a low thump"),
@@ -3751,7 +3752,7 @@ impl App {
                     (BlowTimbre::Pillow, "慢而暗的枕边呼吸（女声）：吸气的共振峰在 1 kHz，2 kHz 以上很暗", "Slow, dark pillow breathing (female): inhale resonance at 1 kHz, very dark above 2 kHz"),
                     (BlowTimbre::Pant, "快而亮：吸气短而响（1.1 和 1.8 kHz），紧接着呼气，呼气几乎全是打在耳朵上的气流", "Fast and bright: short loud inhales (1.1 and 1.8 kHz), each followed at once by an exhale that is almost all airflow on the ear"),
                     (BlowTimbre::Blow, "吸气轻，然后一小口很强的气流吹在耳朵上", "A soft inhale, then a short, strong puff of air on the ear"),
-                    (BlowTimbre::Nose, "闭着嘴用鼻子呼吸：轻而细，低频少，气流弱（按文献推算，没有对应的实录）", "Breathing through the nose: light and thin, little low end, weak airflow (derived from the literature, no matching recording)"),
+                    (BlowTimbre::Nose, "闭着嘴用鼻子呼吸：吸气短而轻，呼气是一口长而平稳的气流吹在耳朵上，带一点细细的鼻音；气声比别的音色轻", "Breathing through the nose: a short, soft inhale, then a long, steady stream of air on the ear with a thin nasal hiss; the hiss is quieter than in the other timbres"),
                     (BlowTimbre::Deep, "把「枕边」的共振整体降到男声的位置", "Pillow with its resonances lowered to a male voice"),
                 ] {
                     ui.selectable_value(&mut p.blow_timbre, v, crate::dsp::breath::timbre_name(v, ENGLISH.load(Ordering::Relaxed))).on_hover_text(t(tip_zh, tip_en));
@@ -3765,11 +3766,12 @@ impl App {
                     BlowTimbre::Pillow => Some(Params::blow_pillow),
                     BlowTimbre::Pant => Some(Params::blow_pant),
                     BlowTimbre::Blow => Some(Params::blow_ear),
-                    BlowTimbre::Nose | BlowTimbre::Deep => None,
+                    BlowTimbre::Nose => Some(Params::blow_nose),
+                    BlowTimbre::Deep => None,
                 };
                 let apply = ui.add_enabled(preset.is_some(), egui::Button::new(t("套用预设", "Apply preset")))
                     .on_hover_text(t("使用当前音色的预设音量、呼吸频率和换耳设置。", "Use the selected timbre's preset volume, breathing rate and ear movement."))
-                    .on_disabled_hover_text(t("鼻息和低沉可直接调节下方参数。", "Adjust the sliders below to set up Nose or Deep breathing."));
+                    .on_disabled_hover_text(t("低沉可直接调节下方参数。", "Adjust the sliders below to set up Deep breathing."));
                 if let Some(preset) = preset.filter(|_| apply.clicked()) {
                     *p = preset(p.clone());
                 }

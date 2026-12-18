@@ -88,7 +88,7 @@ fn scale(rng: &mut Rng, lo: f32, hi: f32) -> f32 {
     rng.uniform(lo.ln(), hi.ln()).exp()
 }
 
-/// 这种音色自己的预设（节奏、换耳）。没有预设的两种：鼻息按平静时的自然呼吸（每分钟 12 次），低沉和枕边一样。
+/// 这种音色自己的预设（节奏、换耳）。低沉没有预设，和枕边一样。
 fn blow_home(t: BlowTimbre) -> Params {
     let d = Params::default();
     match t {
@@ -97,7 +97,7 @@ fn blow_home(t: BlowTimbre) -> Params {
         BlowTimbre::Blow => d.blow_ear(),
         BlowTimbre::Soft => d.blow_soft(),
         BlowTimbre::Hot => d.blow_hot(),
-        BlowTimbre::Nose => Params { blow_timbre: BlowTimbre::Nose, blow_rate: 12.0, ..d.blow_pillow() },
+        BlowTimbre::Nose => d.blow_nose(),
         BlowTimbre::Deep => Params { blow_timbre: BlowTimbre::Deep, ..d.blow_pillow() },
     }
 }

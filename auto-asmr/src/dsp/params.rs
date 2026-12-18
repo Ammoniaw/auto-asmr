@@ -52,7 +52,8 @@ pub enum BlowTimbre {
     Pant,
     /// 吹气：吸气轻，然后一小口很强的气流吹在耳朵上（按 KU100 实录标定）。
     Blow,
-    /// 鼻息：闭着嘴用鼻子呼吸，轻而细（按文献推算，没有对应的实录）。
+    /// 鼻息：闭着嘴用鼻子呼吸——吸气短而轻，呼气是一口长而平稳的气流吹在耳朵上，带一点细细的鼻音；气声比别的音色轻
+    ///（按一段贴耳的鼻息录音标定）。
     Nose,
     /// 低沉：把「枕边」的共振整体降到男声的位置。
     Deep,
@@ -733,6 +734,15 @@ impl Params {
         p
     }
 
+    /// "耳边鼻息"：照一段贴耳的鼻息录音——每分钟 7 次，闭着嘴用鼻子呼吸：吸气短而轻，然后一口三四秒的长呼气，鼻孔里
+    /// 出来的气流平平稳稳地吹在耳朵上；听到的主要是气流，气声比别的预设轻 10 dB。只改呼吸音这几项。
+    pub fn blow_nose(self) -> Self {
+        let mut p = self.blow_pillow();
+        p.blow_timbre = BlowTimbre::Nose;
+        p.blow_rate = 7.0;
+        p
+    }
+
     /// 呼吸音的气声比人声的目标响度低多少 dB（音量 1 → −40 dB，100 → 0 dB）；音量为 0（关闭）时 None。
     pub fn blow_db(&self) -> Option<f32> {
         (self.blow_level > 0.0).then(|| -40.0 + 0.4 * self.blow_level.min(100.0))
@@ -1010,7 +1020,7 @@ mod tests {
         // 默认关着
         assert!(d.blow_level == 0.0 && d.blow_db().is_none());
         let mine = Params { denoise: true, bg_level: 55.0, ear_dist: 0.12, seed: 9, ..d.clone().style_ku100() };
-        for (q, timbre, rate) in [(mine.clone().blow_pillow(), BlowTimbre::Pillow, 8.0), (mine.clone().blow_pant(), BlowTimbre::Pant, 20.0), (mine.clone().blow_ear(), BlowTimbre::Blow, 18.0), (mine.clone().blow_soft(), BlowTimbre::Soft, 9.0), (mine.clone().blow_hot(), BlowTimbre::Hot, 20.0)] {
+        for (q, timbre, rate) in [(mine.clone().blow_pillow(), BlowTimbre::Pillow, 8.0), (mine.clone().blow_pant(), BlowTimbre::Pant, 20.0), (mine.clone().blow_ear(), BlowTimbre::Blow, 18.0), (mine.clone().blow_soft(), BlowTimbre::Soft, 9.0), (mine.clone().blow_hot(), BlowTimbre::Hot, 20.0), (mine.clone().blow_nose(), BlowTimbre::Nose, 7.0)] {
             assert!(q.blow_db() == Some(-20.0) && q.blow_timbre == timbre && q.blow_rate == rate);
             assert!(!q.blow_same(&mine));
             // 别的都没动
@@ -1036,6 +1046,7 @@ mod tests {
         assert_eq!(d.clone().blow_pillow().blow_pant().blow_ear(), d.clone().blow_ear());
         assert_eq!(d.clone().blow_ear().blow_soft(), d.clone().blow_soft());
         assert_eq!(d.clone().blow_soft().blow_hot(), d.clone().blow_hot());
+        assert_eq!(d.clone().blow_hot().blow_nose(), d.clone().blow_nose());
         // 风格不管呼吸音：换风格不动它，开着呼吸音也照样认得出当前的风格
         let b = Params { blow_air: 40.0, blow_side: -50.0, ..d.clone().blow_pant() };
         for name in Params::STYLES {
@@ -1057,7 +1068,7 @@ mod tests {
         assert!(d.blow_rotate == 0.0 && d.pick_rotate == 0.0);
         // 轮换是叠在预设之上的：点哪个预设、换哪个风格都不动它
         let r = Params { blow_rotate: 60.0, pick_rotate: 120.0, ..d.clone() };
-        for q in [r.clone().blow_pillow(), r.clone().blow_pant(), r.clone().blow_ear(), r.clone().blow_soft(), r.clone().blow_hot(), r.clone().pick_swab(), r.clone().pick_scoop(), r.clone().pick_finger(), r.clone().pick_puff(), r.clone().bg_rain_night()] {
+        for q in [r.clone().blow_pillow(), r.clone().blow_pant(), r.clone().blow_ear(), r.clone().blow_soft(), r.clone().blow_hot(), r.clone().blow_nose(), r.clone().pick_swab(), r.clone().pick_scoop(), r.clone().pick_finger(), r.clone().pick_puff(), r.clone().bg_rain_night()] {
             assert!(q.blow_rotate == 60.0 && q.pick_rotate == 120.0);
         }
         for name in Params::STYLES {

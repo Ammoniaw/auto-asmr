@@ -84,17 +84,19 @@ convert 的选项（括号里是默认值）：
   --thunder <0–100>       雷声（可选）：0 = 没有；越大越近、越频繁、越响——1 ≈ 4 分钟一次、8 km 外的闷雷，
                           50 ≈ 77 秒、3.5 km，100 ≈ 25 秒、1.5 km；打开后 3–10 秒内来第一声（0）
  呼吸音（实时生成的耳边呼吸 / 吹气，不用录音素材；人声不受影响，没有人声的地方也在。界面里叫「呼吸音」）
-  --blow hot|soft|pillow|pant|ear|off   五个预设各照一段实录：hot = 耳边哈气（每分钟 20 次，吸一口，然后对着耳朵
+  --blow hot|soft|pillow|pant|ear|nose|off   六个预设各照一段实录：hot = 耳边哈气（每分钟 20 次，吸一口，然后对着耳朵
                           「哈——」一口热气，气流又强又宽）；soft = 轻柔呼吸（每分钟 9 次，纯粹的呼吸、没有吹气，
                           听到的主要是气声本身）；pillow = 枕边呼吸（每分钟 8 次，慢慢地吸、慢慢地呼，
                           呼气时气流吹在耳朵上）；pant = 急促喘息（每分钟 20 次，吸气短而响亮，紧接着一口气流很足的呼气）；
-                          ear = 耳边吹气（每分钟 18 次，轻轻吸一口，然后一小口很强的气流吹在耳朵上）。都贴着一只耳朵、
-                          不定时换边，气声比人声低 20 dB；后面写的呼吸音选项再覆盖它
+                          ear = 耳边吹气（每分钟 18 次，轻轻吸一口，然后一小口很强的气流吹在耳朵上）；
+                          nose = 耳边鼻息（每分钟 7 次，闭着嘴用鼻子呼吸：吸气短而轻，然后一口长而平稳的气流吹在耳朵上）。
+                          都贴着一只耳朵、不定时换边，气声比人声低 20 dB（鼻息再轻 10 dB）；后面写的呼吸音选项再覆盖它
   --blow-level <0–100>    音量（0 = 关）：1–100 对应气声比人声的目标响度低 40 … 0 dB（预设 50 = 低 20 dB）；气流在气声之上
   --blow-timbre hot|soft|pillow|pant|blow|nose|deep   音色（一个人、一种呼吸的方式）：hot = 热气（气流又强又宽）；
                           soft = 轻柔（气声为主、气流很轻）；
                           pillow = 枕边（慢而暗）；pant = 喘息（快而亮）；
-                          blow = 吹气（气流最猛）——这五种各按一段实录标定；nose = 鼻息（轻而细，按文献推算）；
+                          blow = 吹气（气流最猛）；nose = 鼻息（长而平稳的气流，带一点细细的鼻音，气声轻）
+                          ——这六种各按一段实录标定；
                           deep = 低沉（枕边降到男声的共振）（pillow）
   --blow-rate <次/分>     呼吸频率：连着呼吸时一分钟几次，一吸一呼算一次；8 = 枕边呼吸的实录，平静时的自然呼吸是 12–16，
                           喘息 / 吹气的实录是 18–20（这两种音色时不时还会停一下）（8）
@@ -200,7 +202,7 @@ fn parse_bg_preset(p: Params, v: Option<&str>) -> Result<Params, String> {
     }
 }
 
-/// `--blow` 的预设：pillow（枕边呼吸）、ear（耳边吹气）或 off。
+/// `--blow` 的预设：hot、soft、pillow、pant、ear、nose 或 off。
 fn parse_blow_preset(p: Params, v: Option<&str>) -> Result<Params, String> {
     match v {
         Some("pillow") | Some("枕边呼吸") | Some("breath") => Ok(p.blow_pillow()),
@@ -208,8 +210,9 @@ fn parse_blow_preset(p: Params, v: Option<&str>) -> Result<Params, String> {
         Some("soft") | Some("轻柔呼吸") => Ok(p.blow_soft()),
         Some("hot") | Some("耳边哈气") => Ok(p.blow_hot()),
         Some("ear") | Some("耳边吹气") | Some("blow") => Ok(p.blow_ear()),
+        Some("nose") | Some("耳边鼻息") => Ok(p.blow_nose()),
         Some("off") | Some("关") => Ok(Params { blow_level: 0.0, ..p }),
-        _ => Err("--blow 只能是 hot、soft、pillow、pant、ear 或 off".into()),
+        _ => Err("--blow 只能是 hot、soft、pillow、pant、ear、nose 或 off".into()),
     }
 }
 
