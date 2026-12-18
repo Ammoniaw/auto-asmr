@@ -16,7 +16,7 @@ Windows x64 桌面版在「主播模式」和「收听」提供两个独立的�
 1. 在「主播模式」展开「麦克风处理」，选择「直接处理默认麦克风（Windows APO）」。选好输入声道和效果后点「开始」。首次安装或更新时确认管理员授权。想使用程序的输入、输出设备选择，切回「应用内处理 · 耳机 / 虚拟声卡」。
 2. 「直接处理默认麦克风」启动后，主播页会为已绑定的麦克风打开一条监控流。位置图、3D 视图和电平表可直接显示 APO 的实时数据。程序只使用位置和电平，丢弃监控流的音频样本。点「停止」、切离主播页或最小化时会关闭这条流。在 OBS 中选界面显示的同一支麦克风。点「刷新状态」可以查看 Windows 的共享录音测试流和声道数。如果提示更新麦克风 APO，点「开始」更新，再重新打开录音。
 3. 使用同一设备时，可以用普通权限点击「开始」「停止」。拖动声源或调整参数会同步到已打开的录音流。取消勾选「手动摆位」会恢复原来的移动方式。「监听原声」会把麦克风原声送给录音应用，电平表仍显示实时电平，位置图显示灰色预览点。停止或退出程序后恢复直通。想单独试听背景音时，先停止麦克风处理，再点「试听背景音」。音频设备区可设置本地试听的输出设备和缓冲。
-4. 点「卸载」移除麦克风的系统效果，然后重启 Windows。若音频服务仍占用 DLL，重启后再点一次「卸载」。换默认麦克风前可先卸载，换好后再安装到新设备。
+4. 点「卸载 APO」并确认管理员授权。若 Windows 仍占用麦克风 DLL，程序会重启 Windows 音频服务并重试，播放和录音可能短暂中断。看到「麦克风 APO 已卸载」即可。若仍提示无法删除文件，请重启 Windows 后再点「卸载 APO」。收听端的安装会保留。换默认麦克风前可先卸载，换好后再安装到新设备。
 
 「入梦麦克风」（VB-CABLE A 1.0.3.5）已用 44.1 kHz 双声道共享流实测。普通和通信录音测试流均报告 auto-asmr。合成输入的手动摆位测试中，摆向左耳时左声道高约 66 dB，摆向右耳时右声道高约 66 dB。在同一条录音流里从手动切到环绕后，实时位置越过了左右两侧，左右电平差随之变化。实测还覆盖左右双人、输入声道选择、原声旁路和静音输入时分别生成雨声、呼吸音、自动掏耳。连续切换设置的录音测试出现了驱动不连续标记，随后在常用设置下持续录音 12 秒，未收到此类标记。
 
@@ -44,9 +44,12 @@ PHL 345M2R 经 NVIDIA 显示音频输出的 48 kHz 双声道共享流已实测�
 
 ### 查询状态
 
-在发布包目录中，用 Windows PowerShell 可以查询端点注册状态。`Probe` 会初始化共享模式测试流，查询 Windows 报告的效果和实际声道数。录音端点还会检查通信类别的测试流。监控区读到 APO 实时电平后会显示实际的录音处理状态。
+在发布包目录中，用 Windows PowerShell 可以查询端点注册状态。卸载后界面只用 `Status` 读取注册状态，麦克风的 `Registered` 为 `False` 表示已解除绑定。
+
+点「刷新状态」会运行 `Probe`，初始化共享模式测试流，查询 Windows 报告的效果和实际声道数。录音端点还会检查通信类别的测试流。监控区读到 APO 实时电平后会显示实际的录音处理状态。若看到 `Initialize shared audio client` 报错，说明测试流初始化失败，卸载结果请看注册状态。
 
 ```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\apo\Manage-Apo.ps1 -Action Status -Target Capture
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\apo\Manage-Apo.ps1 -Action Probe -Target Capture
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\apo\Manage-Apo.ps1 -Action Status -Target Render
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\apo\Manage-Apo.ps1 -Action Probe -Target Render

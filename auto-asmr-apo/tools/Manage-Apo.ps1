@@ -775,7 +775,18 @@ function Remove-Binding([switch] $KeepBinary) {
 }
 
 function Complete-Removal {
-    if (Test-Path -LiteralPath $installedDll -PathType Leaf) { [IO.File]::Delete($installedDll) }
+    if (Test-Path -LiteralPath $installedDll -PathType Leaf) {
+        try { [IO.File]::Delete($installedDll) }
+        catch [IO.IOException], [UnauthorizedAccessException] {
+            # audiodg can still have the DLL mapped after its endpoint registration is gone.
+            # Only retry file deletion; a registry failure must not restart Windows Audio.
+            Restart-AudioService
+            try { [IO.File]::Delete($installedDll) }
+            catch [IO.IOException], [UnauthorizedAccessException] {
+                Stop-Action 10 "Could not remove $installedDll. Restart Windows and retry removal. $($_.Exception.Message)"
+            }
+        }
+    }
     $registry.DeleteSubKeyTree($bindingPath, $false)
 }
 
@@ -1044,13 +1055,7 @@ function Stop-Playback {
         $runtime = Get-RuntimeEffect $boundId
         if ($runtime.Effect -eq $true -or $runtime.Error) { Restart-AudioService }
     }
-    try { Complete-Removal }
-    catch {
-        $baseError = $_.Exception.GetBaseException()
-        if ($baseError -isnot [IO.IOException] -and $baseError -isnot [UnauthorizedAccessException]) { throw }
-        Restart-AudioService
-        Complete-Removal
-    }
+    Complete-Removal
 }
 
 function Start-Playback($Endpoint) {
@@ -1161,14 +1166,7 @@ try {
                 (Get-FileHash -LiteralPath $DllPath).Hash -ne (Get-FileHash -LiteralPath $installedDll).Hash) {
                 [void] (Get-SourceDll)
                 if ($upgradeCaptureSlot) { [void] (Get-LegacyCaptureSlot $boundEndpoint -Migrating) }
-                Remove-Binding -KeepBinary
-                try { Complete-Removal }
-                catch {
-                    $baseError = $_.Exception.GetBaseException()
-                    if ($baseError -isnot [IO.IOException] -and $baseError -isnot [UnauthorizedAccessException]) { throw }
-                    Restart-AudioService
-                    Complete-Removal
-                }
+                Remove-Binding
                 Install-Binding $boundEndpoint
                 Refresh-InstalledCapture $boundEndpoint
                 break

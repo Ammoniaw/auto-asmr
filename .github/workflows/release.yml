@@ -70,6 +70,11 @@ jobs:
         working-directory: auto-asmr-apo
         run: cargo +1.95.0 test --release --locked --target x86_64-pc-windows-msvc
 
+      - name: Test Windows APO removal
+        if: env.RUN_TESTS == 'true'
+        working-directory: auto-asmr-apo
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ApoRemoval.ps1
+
       - name: Verify EXE starts
         run: |
           $exe = (Resolve-Path 'target/x86_64-pc-windows-msvc/release/auto-asmr.exe').Path

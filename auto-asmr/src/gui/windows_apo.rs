@@ -261,7 +261,7 @@ fn parse_status_bool(field: &str) -> Option<bool> {
 struct Report {
     statuses: Result<[Result<Status, String>; 2], String>,
     change: Option<(Target, Action, Result<(), String>)>,
-    probed: Option<Target>,
+    refreshed: Option<Target>,
 }
 
 struct CaptureMonitor {
@@ -521,7 +521,7 @@ impl Controls {
 
     pub(super) fn refresh_render_on_open(&mut self) {
         if let Some(report) = &mut self.report {
-            report.probed = None;
+            report.refreshed = None;
         }
     }
 
@@ -903,7 +903,7 @@ impl Controls {
         self.capture_change_pending = false;
     }
 
-    fn start(&mut self, ctx: &egui::Context, change: Option<Change>, probe: Option<Target>) {
+    fn start(&mut self, ctx: &egui::Context, change: Option<Change>, refresh: Option<Target>) {
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
         let capture_change = change
@@ -930,13 +930,15 @@ impl Controls {
                     .and_then(|files| apply_change(files, &change));
                 (change.target, change.action, outcome)
             });
+            // 卸载后只查注册状态。保留本次刷新结果，避免下一帧又打开录音流，覆盖卸载提示。
+            let probe = refresh.filter(|_| !matches!(change, Some((_, Action::Remove, _))));
             let statuses = files.map(|files| {
                 Target::ALL.map(|target| read_status(&files, target, probe == Some(target)))
             });
             let _ = tx.send(Report {
                 statuses,
                 change,
-                probed: probe,
+                refreshed: refresh,
             });
             ctx.request_repaint();
         });
@@ -951,7 +953,7 @@ impl Controls {
     }
 
     pub(super) fn ui_capture_device(&mut self, ui: &mut egui::Ui) {
-        self.ensure_probe(ui.ctx(), Target::Capture);
+        self.ensure_refreshed(ui.ctx(), Target::Capture);
         let status = self.capture_status();
         let busy = self.capture_busy();
         let mut refresh = false;
@@ -1050,7 +1052,7 @@ impl Controls {
                         Action::Install => t("录音端点配置已写入，加载结果见下方监控。", "Capture endpoint configured. See the monitor for the Windows verification result."),
                         Action::Update => t("麦克风 APO 已启用，加载结果见下方监控。", "Microphone APO enabled. See the monitor for the Windows verification result."),
                         Action::Repair => t("Windows 录音效果已重新加载。", "Windows capture effect reloaded."),
-                        Action::Remove => t("端点配置已移除。请重启 Windows 让卸载生效。", "Endpoint settings removed. Restart Windows to complete removal."),
+                        Action::Remove => t("麦克风 APO 已卸载。", "Microphone APO removed."),
                         Action::Stop | Action::StopOwnedCapture => t("已停止处理麦克风", "Microphone processing stopped"),
                         Action::Start => unreachable!("capture either installs or updates"),
                     }),
@@ -1075,20 +1077,20 @@ impl Controls {
         }
     }
 
-    fn ensure_probe(&mut self, ctx: &egui::Context, target: Target) {
+    fn ensure_refreshed(&mut self, ctx: &egui::Context, target: Target) {
         if self.job.is_none()
             && self.error.is_none()
             && self
                 .report
                 .as_ref()
-                .is_none_or(|report| report.probed != Some(target))
+                .is_none_or(|report| report.refreshed != Some(target))
         {
             self.start(ctx, None, Some(target));
         }
     }
 
     pub(super) fn ui_listen(&mut self, ui: &mut egui::Ui, saved: &Saved) {
-        self.ensure_probe(ui.ctx(), Target::Render);
+        self.ensure_refreshed(ui.ctx(), Target::Render);
         let status = self.report.as_ref().map(|report| {
             report
                 .statuses
@@ -1501,6 +1503,10 @@ fn apply_change(files: &ApoFiles, change: &Change) -> Result<(), String> {
         Some(9) => t(
             "无法验证当前 auto-asmr 进程。请重新打开程序后重试。",
             "Could not verify the auto-asmr process. Reopen the app and try again.",
+        ),
+        Some(10) => t(
+            "端点配置已移除，但 Windows 仍无法删除 APO 文件。请重启 Windows 后再次卸载。",
+            "Endpoint settings removed, but Windows could not delete the APO file. Restart Windows and retry removal.",
         ),
         Some(1223) => t("已取消管理员授权", "Administrator approval was canceled"),
         _ => t(
