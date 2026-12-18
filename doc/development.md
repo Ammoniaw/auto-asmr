@@ -88,6 +88,19 @@ python3 icon/make_icons.py
 
 脚本里的 SVG 转安卓矢量图只认这个图标用到的元素（`path`、`rect`、`circle`、`ellipse`、`g`）和填充、描边属性；给 SVG 加别的元素时要同时扩展脚本。
 
+## 文档截图
+
+根目录 README 教程里的截图在 `doc/images/`，由界面的截图自检模式生成（在临时目录里运行，因为它会在当前目录写 `auto-asmr.ron`；每次先删掉这个文件，否则会沿用上次的窗口大小）：
+
+```bash
+AUTO_ASMR_SHOT_SIZE=1680,960 auto-asmr --screenshot rt.png
+AUTO_ASMR_SHOT_SIZE=1680,960 AUTO_ASMR_SHOT_LISTEN=1 auto-asmr --screenshot listen.png
+AUTO_ASMR_SHOT_SIZE=1680,960 AUTO_ASMR_SHOT_FILES=任意音频 auto-asmr --screenshot file.png --file-tab
+AUTO_ASMR_SHOT_SIZE=1680,960 AUTO_ASMR_SHOT_BLOW=soft AUTO_ASMR_SHOT_BG=40 auto-asmr --screenshot extras.png
+```
+
+`AUTO_ASMR_SHOT_SIZE` 设窗口大小（默认 1680×840，文件转换页的「试听」按钮要 960 高才露出来）。红框和编号是之后用 Pillow 画上去的；界面布局变了要重新截图、重画框。
+
 ## 代码结构
 
 本包分成库和程序两部分：库（`src/lib.rs`）是信号处理 `dsp`、设置文件格式 `config`、和音频设备无关的实时核心 `live`（试听、实时模式的处理泵）和 `spsc`，打开 `files` feature 时还有文件转换 `offline`（解码、两遍处理、写 WAV）和 `batch`（批量）。安卓版（`auto-asmr-android/rust`，打开 `external-data`：数据文件不编进库，运行时由 `dsp::data::provide` 提供；和 `files`：文件转换页）和浏览器插件（`auto-asmr-chromium/wasm`，见[浏览器插件](chromium.md)）也依赖它；程序（`src/main.rs`）是桌面版的界面和命令行，音频设备（cpal）、界面这些依赖在默认开启的 `desktop` feature 里（它也打开 `files`）。只编译库（不带桌面依赖）：

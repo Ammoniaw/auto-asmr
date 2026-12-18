@@ -415,9 +415,14 @@ fn window_icon() -> std::sync::Arc<egui::IconData> {
 /// `screenshot`：(PNG 路径, 是否切到文件页, 演示文件)——自检用：打开界面、可选地试听演示文件几秒、截图后退出。
 pub fn run(screenshot: Option<(PathBuf, bool, Option<PathBuf>)>) -> Result<(), String> {
     let config_path = std::env::current_dir().map_err(|e| format!("无法获取当前运行目录：{e}"))?.join(CONFIG_FILE);
+    // 截图自检时 AUTO_ASMR_SHOT_SIZE="宽,高" 改窗口大小（给文档截图用）
+    let size = screenshot.as_ref().and(std::env::var("AUTO_ASMR_SHOT_SIZE").ok()).and_then(|v| {
+        let f: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        (f.len() == 2).then(|| [f[0], f[1]])
+    }).unwrap_or([1680.0, 840.0]);
     let opts = eframe::NativeOptions {
         persistence_path: Some(config_path),
-        viewport: egui::ViewportBuilder::default().with_inner_size([1680.0, 840.0]).with_min_inner_size([1200.0, 640.0]).with_title("auto-asmr · KU100 双耳 ASMR").with_icon(window_icon()),
+        viewport: egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([1200.0, 640.0]).with_title("auto-asmr · KU100 双耳 ASMR").with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native("auto-asmr", opts, Box::new(move |cc| Ok(Box::new(App::new(cc, screenshot))))).map_err(|e| e.to_string())
