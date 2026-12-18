@@ -93,13 +93,12 @@ python3 icon/make_icons.py
 根目录 README 教程里的截图在 `doc/images/`，由界面的截图自检模式生成（在临时目录里运行，因为它会在当前目录写 `auto-asmr.ron`；每次先删掉这个文件，否则会沿用上次的窗口大小）：
 
 ```bash
-AUTO_ASMR_SHOT_SIZE=1680,960 auto-asmr --screenshot rt.png
 AUTO_ASMR_SHOT_SIZE=1680,960 AUTO_ASMR_SHOT_LISTEN=1 auto-asmr --screenshot listen.png
 AUTO_ASMR_SHOT_SIZE=1680,960 AUTO_ASMR_SHOT_FILES=任意音频 auto-asmr --screenshot file.png --file-tab
 AUTO_ASMR_SHOT_SIZE=1680,960 AUTO_ASMR_SHOT_BLOW=soft AUTO_ASMR_SHOT_BG=40 auto-asmr --screenshot extras.png
 ```
 
-`AUTO_ASMR_SHOT_SIZE` 设窗口大小（默认 1680×840，文件转换页的「试听」按钮要 960 高才露出来）。红框和编号是之后用 Pillow 画上去的；界面布局变了要重新截图、重画框。
+主播模式的两张图 `rt-app.png`、`rt-apo.png` 是在 Windows 上手动截的（「麦克风处理」只有 Windows 版有）。`AUTO_ASMR_SHOT_SIZE` 设窗口大小（默认 1680×840，文件转换页的「试听」按钮要 960 高才露出来）。红框和编号是之后用 Pillow 画上去的；界面布局变了要重新截图、重画框。
 
 ## 代码结构
 
