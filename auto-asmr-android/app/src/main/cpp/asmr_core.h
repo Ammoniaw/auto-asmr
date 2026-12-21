@@ -27,6 +27,8 @@ int asmr_action(const char *name);
 // 改一个参数（字段名或虚拟字段，值是 JSON）；读全部参数（JSON）
 int asmr_set_field(const char *key, const char *value_json);
 int asmr_get_params_json(char *buf, size_t cap);
+// 网页模式的效果开关：非 0 = 关掉效果（原声，只乘输出增益、过峰值限制器）。安卓自己的状态，不存进配置
+void asmr_set_web_dry(int dry);
 // 配置文件（和桌面版同一格式）：导入整份换掉；导出返回长度，出错 -1
 int asmr_load_config(const char *text);
 // 只检查不导入：0 = 是 auto-asmr 的配置（buf = 概要），1 = 不是，2 = 读不懂（buf = 原因）

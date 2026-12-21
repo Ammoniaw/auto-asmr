@@ -847,6 +847,15 @@ JNIEXPORT void JNICALL JNI_FN(setMode)(JNIEnv *env, jclass cls, jint mode) {
     LOGI("模式 → %s", MODE_NAME[mode]);
 }
 
+// 网页模式的效果开关（底栏、通知栏）：hook 一直交给处理器，原声时 Rust 那边不进引擎，只乘输出增益、过峰值限制器
+// （所以原声时音量滑条照样起作用）；调试用的模式（setMode）回到 ASMR
+JNIEXPORT void JNICALL JNI_FN(setDry)(JNIEnv *env, jclass cls, jboolean dry) {
+    (void)env;
+    (void)cls;
+    asmr_set_web_dry(dry ? 1 : 0);
+    atomic_store(&g_mode, MODE_ASMR);
+}
+
 JNIEXPORT jint JNICALL JNI_FN(setStyle)(JNIEnv *env, jclass cls, jint style) {
     (void)env;
     (void)cls;

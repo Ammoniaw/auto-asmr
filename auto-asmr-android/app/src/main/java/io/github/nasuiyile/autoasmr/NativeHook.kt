@@ -31,8 +31,11 @@ object NativeHook {
     /** 加载 KU100 数据、生成默认配置（较慢，放后台线程）。返回 0 = 成功。 */
     @JvmStatic external fun initEngine(): Int
 
-    /** 调试用：0 = 直通，1 = ASMR，2 = 左右互换，3 = 静音。 */
+    /** 调试用：0 = 直通，1 = ASMR，2 = 左右互换，3 = 静音。界面上的开关用 [setDry]。 */
     @JvmStatic external fun setMode(mode: Int)
+
+    /** 网页模式的效果开关：false = 加效果，true = 原声（只乘输出增益、过峰值限制器）。不存进配置。 */
+    @JvmStatic external fun setDry(dry: Boolean)
 
     /** 风格按钮：0 = 贴耳加强，1 = KU100 实录，2 = 掏耳，3 = 呼吸音，4 = 听歌。 */
     @JvmStatic external fun setStyle(style: Int): Int

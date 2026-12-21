@@ -86,6 +86,8 @@ fun EffectPanel(
     map: (@Composable () -> Unit)? = null,
     /** 主播页：「左右双人」用实时页的那一份延迟（`rt_duo_ms`，同电脑版实时页），说明换成麦克风的。 */
     mic: Boolean = false,
+    /** 网页模式：标题旁边放效果开关（[Settings.webDry]）。别的页面有自己的开关（拦截、主播），文件转换页的试听总是带效果。 */
+    showDry: Boolean = false,
 ) {
     val spec = Settings.spec
     val p = Settings.params
@@ -105,7 +107,7 @@ fun EffectPanel(
             footer()
             return@LazyColumn
         }
-        item { StyleCard(spec, p, status, onImport, onExport) }
+        item { StyleCard(spec, p, status, onImport, onExport, showDry) }
         item {
             // 降噪和输出增益并排：都是随手要调的（同电脑版左下角）。输出增益只管实时和试听的主音频（说明里写着），所以不放在「输出」组里
             Section {
@@ -133,23 +135,28 @@ fun EffectPanel(
 
 /**
  * 效果状态和风格放在一张卡片里：标题行右边是「恢复默认」和菜单（导入 / 导出配置），下面一行是风格按钮。
- * 安卓版没有原声：网页在放、全局模式在拦截时总是加效果。
+ * 网页模式（[showDry]）在标题左边放效果开关（[Settings.webDry]），关掉时卡片变灰；全局模式、主播模式拦截着就加效果。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StyleCard(spec: JSONObject, p: JSONObject, status: String, onImport: () -> Unit, onExport: () -> Unit) {
+private fun StyleCard(spec: JSONObject, p: JSONObject, status: String, onImport: () -> Unit, onExport: () -> Unit, showDry: Boolean) {
+    // 网页模式关掉了效果：卡片换成不显眼的颜色，一眼看出没在加效果
+    val off = showDry && Settings.webDry
     val styles = SpecUi.items(spec.optJSONArray("styles"))
     val reset = styles.firstOrNull { it.optString("action") == "reset" }
     var menu by remember { mutableStateOf(false) }
     Card(
         Modifier.fillMaxWidth().padding(vertical = 4.dp),
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        colors = CardDefaults.cardColors(containerColor = if (off) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.primaryContainer),
     ) {
         Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (showDry) {
+                    Switch(checked = !off, onCheckedChange = { Settings.setDry(!it) }, enabled = Settings.ready, modifier = Modifier.padding(end = 10.dp))
+                }
                 Column(Modifier.weight(1f).padding(top = 4.dp)) {
-                    Text("ASMR 效果", style = MaterialTheme.typography.titleSmall)
+                    Text(if (off) "原声（不加效果）" else "ASMR 效果", style = MaterialTheme.typography.titleSmall)
                     Text(status, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.alpha(0.8f))
                 }
                 if (reset != null) {

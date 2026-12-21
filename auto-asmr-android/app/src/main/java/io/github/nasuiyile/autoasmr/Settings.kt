@@ -22,7 +22,9 @@ import java.util.concurrent.TimeUnit
  * - 每次改动后 1 秒自动保存到 `files/auto-asmr.ron`，格式和电脑版的配置文件相同，可以直接拷过去用。
  * - 全局模式（[Controller]）连着服务进程时，每次改动后把整份配置（和保存的文件一样，含左右双人）推给它；
  *   服务进程里的引擎用它处理其他 App 的声音。
- * - 安卓版没有原声：配置里电脑版的「监听原声」（`dry`）原样留着、导出时写回去，但安卓上不起作用，总是加效果。
+ * - 网页模式的效果开关（[webDry]，底栏和通知栏）是安卓自己的状态，存在 SharedPreferences（`ui` 的 `web_dry`），不进配置文件：
+ *   配置里电脑版的「监听原声」（`dry`）原样留着、导出时写回去，但安卓上不读它，免得导入电脑的配置后手机没了效果。
+ *   开关只管 App 里网页的声音（和 App 自己放的雨声、呼吸音、自动掏耳）；全局模式、主播模式各有自己的开关。
  * - 手动摆位的开关逻辑照搬电脑版：打开时记下原来的移动方式和「响度随位置变化」，播放中打开时声源停在此刻的位置；
  *   关掉时恢复。
  */
@@ -40,6 +42,12 @@ object Settings {
 
     var ready by mutableStateOf(false)
         private set
+
+    /** 网页模式的效果开关关着（原声：网页的声音不加效果，App 自己放的雨声这些也停）。见文件开头的说明。 */
+    var webDry by mutableStateOf(false)
+        private set
+    @Volatile private var dryNow = false
+    private var prefs: android.content.SharedPreferences? = null
 
     /** 最近一条要告诉用户的消息（导入导出的结果等）。 */
     var message by mutableStateOf<String?>(null)
@@ -84,6 +92,11 @@ object Settings {
         val pi = context.assets.open("pinna.bin").use { it.readBytes() }
         NativeHook.provideData(ku, pi)
         NativeHook.initEngine()
+        val pr = context.getSharedPreferences("ui", 0)
+        prefs = pr
+        dryNow = pr.getBoolean("web_dry", false)
+        NativeHook.setDry(dryNow)
+        main.post { webDry = dryNow }
         val f = File(context.filesDir, FILE)
         saveFile = f
         if (f.isFile) {
@@ -113,6 +126,16 @@ object Settings {
             autoMode = old.optString("mode", "Sweep")
             autoLevelFollow = old.optDouble("level_follow", 0.2)
         }
+    }
+
+    /** 网页模式的效果开关（底栏、通知栏、效果面板）：[off] = true 关掉效果听原声。 */
+    fun setDry(off: Boolean) {
+        dryNow = off
+        if (Looper.myLooper() == Looper.getMainLooper()) webDry = off else main.post { webDry = off }
+        prefs?.edit()?.putBoolean("web_dry", off)?.apply()
+        worker.execute { NativeHook.setDry(off) }
+        resyncRain()
+        main.post { PlaybackService.instance?.update() }
     }
 
     /** 改一个参数（值是 JSON 字面量：数字、true / false、"字符串"、对象）。 */
@@ -186,7 +209,7 @@ object Settings {
     }
 
     /**
-     * 雨声、呼吸音和自动掏耳单独一条输出流：其中有音量 > 0 的时打开。
+     * 雨声、呼吸音和自动掏耳单独一条输出流：其中有音量 > 0、网页模式的效果开关又开着（不是原声）时打开。
      * 连着全局模式的服务进程时（拦截没拦截都算）由服务进程放，这里关掉，免得响两份：App 进程放在后台会被冻结、清掉，
      * Android 17 起还会被静音（后台音频限制），服务进程不受这些影响。主播模式在返听时服务进程也不单独放（雨声在返听里）。
      * 从通知栏退出后也关掉。这个进程里还没打开过界面时（Shizuku 送连接、系统重新拉起服务，进程在后台起的）不放，
@@ -199,7 +222,7 @@ object Settings {
         val any = on.isNotEmpty()
         if (any != extrasOn) main.post { extrasOn = any }
         // 只在没有服务进程时自己放：正在连（STARTING）也不放，App 进程刚起来、还不知道有没有可以连回的服务进程时也不放
-        val want = any && !Playback.pausedByUser && Controller.phase == Controller.Phase.IDLE && Controller.settled &&
+        val want = any && !dryNow && !Playback.pausedByUser && Controller.phase == Controller.Phase.IDLE && Controller.settled &&
             !Playback.exited && Playback.uiStarted
         if (want != rainSent) {
             if (rainSent != null || want) KeepAlive.event(if (want) "App 自己开始放$name" else "App 自己放的背景音停了")

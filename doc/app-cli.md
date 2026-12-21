@@ -150,6 +150,55 @@ auto-asmr earpick -o 换着工具掏.wav --pick swab --pick-rotate 90 --duration
 
 `--pick-rotate <秒>` 是轮换：大约每隔这么多秒换一种掏法（有时只换手法，有时换一件工具），用法同 `--blow-rotate`；两个可以一起开，各换各的。
 
+## 场景：雨声、呼吸音、掏耳叠成一段（`scene`）
+
+`scene` 不要人声，把背景音、呼吸音和自动掏耳叠成一个双耳 WAV，并且可以按时间分段换着来。
+
+- 背景音选项（`--bg`、`--rain`、`--bg-*`、`--rain-*`、`--thunder`）写在哪里都对整段起作用。不写 `--bg` 就没有背景音。
+- `--at <秒>` 开始新的一段。后面写的呼吸音选项（`--blow*`）或掏耳选项（`--pick*`）从这一秒起生效。这一段没写的那一种接着上一段，不重新开始；`--blow off`、`--pick off` 在这里关掉。第一个 `--at` 之前写的从 0 秒开始。
+- 新一段沿用上一段的设置，只改写出来的几项。比如 `--at 120 --blow-level 30` 只把呼吸音调轻，音色不变。写预设（`--blow pant`）会把呼吸音这一组换成预设的值，`--blow-rotate` 等预设不管的项仍然沿用。
+- 换的时候旧的淡出、新的淡入，用时 `--xfade` 秒（默认 3，0–30）。整段开头 1 秒淡入，结尾 2 秒淡出。
+- 响度和 `breath`、`earpick` 一样，`--lufs` 是"人声的目标响度"（默认 −16），各声音按自己的音量比它低多少 dB。
+- 其余选项：`--duration`（默认 60）、`-o`（默认 `scene.wav`）、`--bits`、`--seed`、`--headphone diffuse|native`。每一段用不同的随机数，同一种设置出现两次也不会重复同一套呼吸或手法。
+
+```bash
+auto-asmr scene --duration 60 --bg rain-night --blow pillow --pick swab -o 雨夜呼吸掏耳.wav
+auto-asmr scene --duration 300 --bg rain-night --blow pillow \
+  --at 60 --pick swab --pick-side 100 \
+  --at 180 --blow pant --blow-level 40 --pick scoop \
+  --at 240 --pick off -o 分段.wav
+```
+
+完成后按段打印每一段的设置和统计：呼吸几轮、换耳几次、掏了几下，以及雨声里的落地声和雷声次数，可以用来核对生成的内容。
+
+`--file 场景.json` 从文件读同样的内容。最外层写整段的选项，`segments` 是分段，每段必须有 `at`。键名就是选项名，可以不带 `--`；`true` / `false` 当成 `on` / `off`。同一层里预设（`bg`、`blow`、`pick`）先生效，其余的再覆盖。命令行上写在 `--file` 之外的选项接在文件内容后面，比如 `-o`、`--duration` 可以覆盖文件里的值。
+
+```json
+{
+  "duration": 240, "bg": "rain-night", "rain": 55, "seed": 3,
+  "segments": [
+    {"at": 0,   "blow": "pillow", "blow-rotate": 60},
+    {"at": 60,  "pick": "swab", "pick-level": 55},
+    {"at": 150, "blow": "pant", "blow-level": 40, "pick": "scoop"},
+    {"at": 210, "pick": "off"}
+  ]
+}
+```
+
+```bash
+auto-asmr scene --file 场景.json -o 场景.wav
+```
+
+## 测量（`measure`）
+
+`auto-asmr measure <WAV> [--window 秒]` 量一个 WAV：时长、整段响度、峰值、左右耳电平，再按段（默认每 10 秒）列出每段的左右耳电平、左右差和峰值，可以用来核对生成的内容。说明见[让 AI 调用 · 测量](mcp.md#测量measure)。
+
+## 让 AI 调用（`mcp`）
+
+`auto-asmr mcp` 作为 MCP 服务运行，让 AI 客户端调用 `scene`、`convert` 和 `measure`。接法和工具见[让 AI 调用（MCP 服务）](mcp.md)。
+
+`scene` 目前只有桌面版命令行。桌面版界面、安卓版、浏览器插件和 Python 版都没有这个功能。合成逻辑在库里（`src/scene.rs`），以后界面或安卓版要加可以直接用。
+
 只想先看怎么对齐、不输出音频：
 
 ```bash

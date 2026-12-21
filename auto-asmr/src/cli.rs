@@ -1,5 +1,5 @@
 //! 命令行：不带参数启动图形界面；`convert` 转换文件；`align` 看几段音频怎么对齐；`bg` 只生成背景音（雨声）；
-//! `breath` 只生成呼吸音；`earpick` 只生成自动掏耳的声音；`devices` 列出音频设备；`bench` 测处理速度。
+//! `breath` 只生成呼吸音；`earpick` 只生成自动掏耳的声音；`scene` 把这三种叠成一段（分段换）；`devices` 列出音频设备；`bench` 测处理速度。
 
 use crate::dsp::engine::{Engine, EngineConfig, PostMode};
 use crate::dsp::mix::{self, Voice, MAX_VOICES, PRESETS};
@@ -24,6 +24,11 @@ pub const HELP: &str = "auto-asmr —— KU100 双耳 ASMR 空间化（纯 CPU�
                                      一样响，--lufs 是人声的目标响度（默认 −16）；默认枕边呼吸预设
   auto-asmr earpick -o <文件> [--duration 秒] [--lufs L] [自动掏耳选项]   只生成自动掏耳的声音：和转换时加在人声旁边的
                                      一样响，--lufs 是人声的目标响度（默认 −16）；默认棉签预设
+  auto-asmr scene -o <文件> [--duration 秒] [--lufs L] [--xfade 秒] [背景音 / 呼吸音 / 自动掏耳选项] [--at 秒 …]
+                                     不要人声，把雨声、呼吸音、掏耳叠成一段：--at 开始新的一段，后面的呼吸音 / 掏耳选项
+                                     从这里生效（没写的那一种接着上一段），背景音贯穿全程；--file 场景.json 从文件读
+  auto-asmr measure <WAV> [--window 秒]   量一个 WAV：时长、响度、峰值、左右耳电平，按段列出（默认每 10 秒）
+  auto-asmr mcp                      作为 MCP 服务运行（stdio），让 AI 调用生成、转换和测量，见 doc/mcp.md
   auto-asmr devices                  列出本机的音频输入 / 输出设备
   auto-asmr bench                    测试处理速度
 
@@ -505,6 +510,276 @@ fn run_generator(args: &[String], pick: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// `scene`：不要人声，把背景音、呼吸音、自动掏耳叠成一段（见 `crate::scene`）。`--at <秒>` 开始新的一段：后面写的呼吸音 /
+/// 掏耳选项从这里生效，没写的那一种接着上一段；背景音选项写在哪里都对整段起作用。`--file 场景.json` 从文件读同样的内容。
+fn run_scene(args: &[String]) -> Result<(), String> {
+    use crate::scene::{Scene, Segment};
+    let mut all = Vec::new();
+    let mut rest = Vec::new();
+    let mut ai = args.iter();
+    while let Some(a) = ai.next() {
+        if a == "--file" {
+            let path = ai.next().ok_or("--file 后面缺少场景文件")?;
+            let text = std::fs::read_to_string(path).map_err(|e| format!("读不了 {path}：{e}"))?;
+            all.extend(scene_file_args(&text)?);
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    all.extend(rest);
+    let base = Params::default();
+    let (mut bg, mut blow, mut pick) = (base.clone(), base.clone(), base.clone());
+    let (mut out, mut secs, mut lufs, mut bits, mut xfade) = (PathBuf::from("scene.wav"), 60.0f32, -16.0f32, 24u16, 3.0f32);
+    let (mut seed, mut playback) = (None, None);
+    let mut segs = vec![Segment { at: 0.0, blow: None, pick: None }];
+    let (mut tb, mut tp) = (false, false);
+    let close = |segs: &mut Vec<Segment>, tb: &mut bool, tp: &mut bool, blow: &Params, pick: &Params| {
+        let s = segs.last_mut().unwrap();
+        if std::mem::take(tb) {
+            s.blow = Some(blow.clone());
+        }
+        if std::mem::take(tp) {
+            s.pick = Some(pick.clone());
+        }
+    };
+    let mut it = all.iter().peekable();
+    while let Some(a) = it.next() {
+        let name = a.as_str();
+        match name {
+            "--at" => {
+                close(&mut segs, &mut tb, &mut tp, &blow, &pick);
+                let at = parse_f(it.next(), name)?;
+                if at < segs.last().unwrap().at {
+                    return Err(format!("--at 要从前往后写：{at} 秒写在了 {} 秒后面", segs.last().unwrap().at));
+                }
+                segs.push(Segment { at, blow: None, pick: None });
+                continue;
+            }
+            "--bg" => {
+                bg = parse_bg_preset(bg, it.next().map(|s| s.as_str()))?;
+                continue;
+            }
+            "--blow" => {
+                blow = parse_blow_preset(blow, it.next().map(|s| s.as_str()))?;
+                tb = true;
+                continue;
+            }
+            "--pick" => {
+                pick = parse_pick_preset(pick, it.next().map(|s| s.as_str()))?;
+                tp = true;
+                continue;
+            }
+            _ => {}
+        }
+        let target = if name.starts_with("--blow") {
+            tb = true;
+            &mut blow
+        } else if name.starts_with("--pick") {
+            tp = true;
+            &mut pick
+        } else {
+            &mut bg
+        };
+        if parse_bg_option(target, name, &mut it)? {
+            continue;
+        }
+        match name {
+            "-o" | "--output" => out = PathBuf::from(it.next().ok_or("-o 后面缺少文件名")?),
+            "--duration" => secs = parse_f(it.next(), name)?.max(1.0),
+            "--lufs" => lufs = parse_f(it.next(), name)?,
+            "--xfade" => xfade = parse_f(it.next(), name)?.clamp(0.0, 30.0),
+            "--bits" => bits = if parse_f(it.next(), name)? as u16 == 16 { 16 } else { 24 },
+            "--seed" => seed = Some(parse_f(it.next(), name)? as u64),
+            "--headphone" => {
+                playback = Some(match it.next().map(|s| s.to_lowercase()).as_deref() {
+                    Some("native" | "none" | "ku100") => Playback::Native,
+                    Some("diffuse" | "df") => Playback::Diffuse,
+                    _ => return Err("scene 的 --headphone 只能是 diffuse 或 native".into()),
+                })
+            }
+            _ => return Err(format!("scene 不认识的选项 {name}")),
+        }
+    }
+    close(&mut segs, &mut tb, &mut tp, &blow, &pick);
+    let fix = |p: &mut Params| {
+        if let Some(s) = seed {
+            p.seed = s;
+        }
+        if let Some(pb) = &playback {
+            p.playback = pb.clone();
+        }
+    };
+    fix(&mut bg);
+    for s in segs.iter_mut() {
+        if let Some(p) = s.blow.as_mut() {
+            fix(p);
+        }
+        if let Some(p) = s.pick.as_mut() {
+            fix(p);
+        }
+    }
+    let scene = Scene::new(secs, lufs, xfade, Some(bg.clone()), &segs)?;
+    let t0 = std::time::Instant::now();
+    let rep = scene.write_wav(&out, bits)?;
+    let mmss = |t: f32| format!("{}:{:02}", (t / 60.0) as u32, (t % 60.0) as u32);
+    if scene.bg.is_some() {
+        println!("{}", crate::dsp::rain::describe(&bg, false));
+        println!("  全程：落地声 {} 个，屋檐滴水 {} 滴，雷 {} 次", rep.land, rep.drips, rep.thunder);
+    }
+    for (sp, r) in scene.blow.iter().zip(&rep.blow) {
+        println!("[{}–{}] {}", mmss(sp.start), mmss(sp.end), crate::dsp::breath::describe(&sp.params, false));
+        println!("  呼吸 {} 轮，换耳 {} 次，叹气 {} 次", r.2, r.3, r.4);
+    }
+    for (sp, r) in scene.pick.iter().zip(&rep.pick) {
+        println!("[{}–{}] {}", mmss(sp.start), mmss(sp.end), crate::dsp::earpick::describe(&sp.params, false));
+        println!("  掏了 {} 轮共 {} 下，换耳 {} 次", r.2, r.3, r.4);
+    }
+    println!("完成：{}  ({secs:.1} s，{:.1} LUFS；生成用时 {:.2} s)", out.display(), rep.lufs, t0.elapsed().as_secs_f64());
+    Ok(())
+}
+
+/// 场景文件（JSON）展开成命令行选项。最外层的键是整段的选项（`duration`、`output`、`bg`、`rain` …，写不写 `--` 都行），
+/// `segments` 是分段的数组，每段必须有 `at`。同一层里预设（`bg` / `blow` / `pick`）先生效，再用其余的覆盖。
+fn scene_file_args(text: &str) -> Result<Vec<String>, String> {
+    use ron::Value;
+    // JSON（不含 null）正好也是 RON 的写法，用已有的 ron 读，不另加依赖
+    let v: Value = ron::from_str(text).map_err(|e| format!("场景文件不是合法的 JSON：{e}"))?;
+    fn key(k: &Value) -> Result<String, String> {
+        match k {
+            Value::String(s) => Ok(s.trim_start_matches('-').to_string()),
+            _ => Err("场景文件里的键要是字符串".into()),
+        }
+    }
+    fn scalar(k: &str, v: &Value) -> Result<String, String> {
+        match v {
+            Value::String(s) => Ok(s.clone()),
+            Value::Number(n) => Ok(match n {
+                ron::value::Number::F64(f) => f.get().to_string(),
+                ron::value::Number::F32(f) => f.get().to_string(),
+                other => format!("{}", other.into_f64()),
+            }),
+            Value::Bool(b) => Ok(if *b { "on" } else { "off" }.into()),
+            _ => Err(format!("场景文件里 {k} 的值要是数字、字符串或 true / false")),
+        }
+    }
+    fn object(m: &ron::Map, out: &mut Vec<String>, top: bool) -> Result<(), String> {
+        let mut items: Vec<(String, &Value)> = Vec::new();
+        for (k, v) in m.iter() {
+            items.push((key(k)?, v));
+        }
+        // 预设先生效
+        items.sort_by_key(|(k, _)| !matches!(k.as_str(), "at" | "bg" | "blow" | "pick"));
+        items.sort_by_key(|(k, _)| k != "at");
+        for (k, v) in items {
+            if k == "segments" {
+                if !top {
+                    return Err("segments 只能写在最外层".into());
+                }
+                continue;
+            }
+            out.push(format!("--{k}"));
+            out.push(scalar(&k, v)?);
+        }
+        Ok(())
+    }
+    let Value::Map(m) = &v else { return Err("场景文件最外层要是一个对象 { … }".into()) };
+    let mut out = Vec::new();
+    object(m, &mut out, true)?;
+    if let Some(segs) = m.get(&Value::String("segments".into())) {
+        let Value::Seq(list) = segs else { return Err("segments 要是数组 [ … ]".into()) };
+        for s in list {
+            let Value::Map(sm) = s else { return Err("segments 里每一段要是一个对象 { \"at\": 秒, … }".into()) };
+            if sm.get(&Value::String("at".into())).is_none() {
+                return Err("segments 里每一段都要写 at（从第几秒开始）".into());
+            }
+            object(sm, &mut out, false)?;
+        }
+    }
+    Ok(out)
+}
+
+/// `measure`：量一个 WAV（本程序的输出都是 WAV）：时长、整段响度、峰值、左右耳各自的电平，再按 `--window` 秒一段列出
+/// 每段的左右电平和峰值。给不能"听"的使用者（脚本、AI）核对生成的内容：哪一段有声音、在哪只耳朵、有多响。
+fn run_measure(args: &[String]) -> Result<(), String> {
+    let mut path = None;
+    let mut window = 10.0f32;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--window" => window = parse_f(it.next(), "--window")?.clamp(0.1, 3600.0),
+            s if s.starts_with('-') => return Err(format!("measure 不认识的选项 {s}")),
+            s => path = Some(PathBuf::from(s)),
+        }
+    }
+    let path = path.ok_or("measure 缺少要量的 WAV 文件")?;
+    print!("{}", measure_text(&path, window)?);
+    Ok(())
+}
+
+/// `measure` 的结果文字。
+pub fn measure_text(path: &std::path::Path, window: f32) -> Result<String, String> {
+    use crate::dsp::dynamics::LoudnessMeter;
+    let mut r = hound::WavReader::open(path).map_err(|e| format!("读不了 {}（只支持 WAV）：{e}", path.display()))?;
+    let spec = r.spec();
+    let ch = spec.channels.max(1) as usize;
+    let sr = spec.sample_rate as usize;
+    let x: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => r.samples::<f32>().collect::<Result<_, _>>().map_err(|e| e.to_string())?,
+        hound::SampleFormat::Int => {
+            let full = (1i64 << (spec.bits_per_sample - 1)) as f32;
+            r.samples::<i32>().map(|v| v.map(|v| v as f32 / full)).collect::<Result<_, _>>().map_err(|e| e.to_string())?
+        }
+    };
+    let n = x.len() / ch;
+    if n == 0 {
+        return Err(format!("{} 是空的", path.display()));
+    }
+    let lr = |i: usize| (x[i * ch], x[i * ch + if ch > 1 { 1 } else { 0 }]);
+    let db = |e: f64, k: usize| if e <= 0.0 { f32::NEG_INFINITY } else { (10.0 * (e / k.max(1) as f64).log10()) as f32 };
+    let fmt = |v: f32| if v.is_finite() { format!("{v:.1}") } else { "静音".into() };
+    let (mut el, mut er, mut pk) = (0f64, 0f64, 0f32);
+    let mut meter = LoudnessMeter::new();
+    for i in 0..n {
+        let (a, b) = lr(i);
+        el += (a * a) as f64;
+        er += (b * b) as f64;
+        pk = pk.max(a.abs()).max(b.abs());
+        if sr == FS_USIZE {
+            meter.push(a, b);
+        }
+    }
+    let mut out = format!(
+        "文件：{}\n时长 {:.1} s，{} Hz，{} 声道\n整段响度：{}\n峰值：{} dBFS\n左耳 {} dB，右耳 {} dB（左 − 右 {:+.1} dB）\n",
+        path.display(),
+        n as f32 / sr as f32,
+        sr,
+        ch,
+        if sr == FS_USIZE { format!("{:.1} LUFS", meter.integrated()) } else { "—（只量 48 kHz 的文件）".into() },
+        fmt(20.0 * pk.log10()),
+        fmt(db(el, n)),
+        fmt(db(er, n)),
+        db(el, n) - db(er, n)
+    );
+    let w = ((window * sr as f32) as usize).max(1);
+    out += &format!("每 {window} 秒：时间段  左耳 dB  右耳 dB  左−右  峰值 dBFS\n");
+    let mut s = 0;
+    while s < n {
+        let e = (s + w).min(n);
+        let (mut a2, mut b2, mut p) = (0f64, 0f64, 0f32);
+        for i in s..e {
+            let (a, b) = lr(i);
+            a2 += (a * a) as f64;
+            b2 += (b * b) as f64;
+            p = p.max(a.abs()).max(b.abs());
+        }
+        let (l, r) = (db(a2, e - s), db(b2, e - s));
+        let diff = if l.is_finite() && r.is_finite() { format!("{:+.1}", l - r) } else { "—".into() };
+        out += &format!("  {:.1}–{:.1} s  {}  {}  {}  {}\n", s as f32 / sr as f32, e as f32 / sr as f32, fmt(l), fmt(r), diff, fmt(20.0 * p.log10()));
+        s = e;
+    }
+    Ok(out)
+}
+
 fn parse_f(v: Option<&String>, name: &str) -> Result<f32, String> {
     v.ok_or(format!("{name} 后面缺少数值"))?.parse::<f32>().map_err(|_| format!("{name} 的值不是数字"))
 }
@@ -555,6 +830,21 @@ pub fn run(args: Vec<String>) -> i32 {
             }
         },
         "bg" => match run_bg(&args[1..]) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("错误：{e}");
+                2
+            }
+        },
+        "measure" => match run_measure(&args[1..]) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("错误：{e}");
+                2
+            }
+        },
+        "mcp" => crate::mcp::serve(),
+        "scene" => match run_scene(&args[1..]) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("错误：{e}");
@@ -1489,5 +1779,25 @@ fn bench() {
         }
         let secs = x.len() as f64 / FS_USIZE as f64;
         println!("  听歌（立体声：左右声道各一个声源）：单核占用约 {:.1}%；每块平均 {:.0} µs，最慢 {:.0} µs", 100.0 * total / secs, 1e6 * total / (x.len() / 128) as f64, 1e6 * worst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 场景文件展开成命令行选项：同一层里预设先生效，每段以 --at 开头，true / false 写成 on / off。
+    #[test]
+    fn scene_file_expands_presets_first_and_segments_in_order() {
+        let text = r#"{ "rain": 60, "--bg": "rain-night", "duration": 90,
+            "segments": [ { "blow-level": 40, "at": 0, "blow": "pant" }, { "at": 30, "pick": "swab", "pick-side": -100 } ] }"#;
+        let a = scene_file_args(text).unwrap();
+        let pos = |s: &str| a.iter().position(|x| x == s).unwrap();
+        assert!(pos("--bg") < pos("--rain"));
+        assert!(pos("--at") < pos("--blow") && pos("--blow") < pos("--blow-level"));
+        assert_eq!(a.iter().filter(|x| *x == "--at").count(), 2);
+        assert_eq!(a[pos("--pick-side") + 1], "-100");
+        assert!(scene_file_args(r#"{ "segments": [ { "blow": "pant" } ] }"#).is_err(), "段里没有 at");
+        assert!(scene_file_args("[1, 2]").is_err());
     }
 }

@@ -102,7 +102,7 @@ object Playback {
     /** 播放通知的第二行。 */
     fun subtitle(): String = when {
         pausedByUser -> "已暂停"
-        browser?.audibleTab != null -> "ASMR 效果"
+        browser?.audibleTab != null -> if (Settings.webDry) "原声（效果已关闭）" else "ASMR 效果"
         else -> "auto-asmr"
     }
 

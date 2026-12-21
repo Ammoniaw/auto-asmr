@@ -3,10 +3,11 @@
 
 mod cli;
 mod gui;
+mod mcp;
 mod realtime;
 
 // 信号处理、设置文件格式、实时处理核心、文件转换在库里（src/lib.rs），这里引进来，其余模块照旧用 `crate::dsp::…` 等
-use auto_asmr::{batch, config, dsp, live, offline, spsc};
+use auto_asmr::{batch, config, dsp, live, offline, scene, spsc};
 
 /// Windows 图形程序默认没有控制台：从命令行带参数启动时，接到父进程的控制台上才能看到输出。
 #[cfg(windows)]
@@ -42,6 +43,9 @@ fn main() {
         }
         return;
     }
-    attach_console();
+    // MCP 服务的标准输入输出是给客户端的管道，不接到父进程的控制台上
+    if args[0] != "mcp" {
+        attach_console();
+    }
     std::process::exit(cli::run(args));
 }
