@@ -639,7 +639,8 @@ impl Files {
         });
         self.sync_balance();
         if let Some((data, lufs, len)) = ready {
-            let start = ((self.preview_s.max(0.0) * FS as f64) as usize).min(len);
+            let (start, s0) = Self::preview_start_at(self.preview_s, self.start_s, len);
+            self.preview_s = s0;
             let (voices, setup) = self.mix_setup(&lufs);
             match Preview::mix(setup.clone(), data, start) {
                 Ok(rt) => {
@@ -820,6 +821,22 @@ impl Files {
         self.job = Some(job);
     }
 
+    /// 试听从哪个样本开始：一般是当前的试听位置；位置已经在末尾（播完了、或拖到了最后）时回到「从第几秒」重新播，
+    /// 「从第几秒」也超出了就从头。返回（起点样本, 改过的试听位置秒数）。同桌面版 `App::preview_start_at`。
+    fn preview_start_at(preview_s: f64, start_s: f32, len: usize) -> (usize, f64) {
+        let at = (preview_s.max(0.0) * FS as f64) as usize;
+        if at < len {
+            return (at, preview_s);
+        }
+        let s = start_s.max(0.0) as f64;
+        let at = (s * FS as f64) as usize;
+        if at < len {
+            (at, s)
+        } else {
+            (0, 0.0)
+        }
+    }
+
     fn start_preview(&mut self) {
         if self.mixing() {
             self.start_mix_preview();
@@ -833,7 +850,8 @@ impl Files {
         let ch = self.ch_key();
         if let Some((p, c, audio)) = &self.decoded {
             if *p == input && *c == ch {
-                let start = ((self.preview_s.max(0.0) * FS as f64) as usize).min(audio.len());
+                let (start, s0) = Self::preview_start_at(self.preview_s, self.start_s, audio.len());
+                self.preview_s = s0;
                 // 左右声道都解码了（听歌、立体声的音频）：左右声道各当一个声源
                 let started = match &self.decoded_r {
                     Some(right) => Preview::stereo(self.cfg.clone(), audio.clone(), right.clone(), start, self.s.file_dry),
@@ -1159,7 +1177,7 @@ impl Files {
                 }
             };
         }
-        let mut stop = false;
+        let (mut stop, mut rewind) = (false, false);
         if let Some(rt) = &self.rt {
             self.tele = rt.shared.telemetry();
             if self.rt_mix {
@@ -1178,6 +1196,7 @@ impl Files {
             if self.rt_preview && rt.shared.preview_finished() {
                 self.status = "试听结束".to_string();
                 stop = true;
+                rewind = true;
             }
         } else {
             self.tele.act = 0.0;
@@ -1187,6 +1206,10 @@ impl Files {
         }
         if stop {
             self.stop();
+        }
+        // 播完了：试听位置回到「从第几秒」，再点「试听」从那里重新播（不然停在末尾，一开始就结束）
+        if rewind && !self.preview_dragging {
+            self.preview_s = self.start_s.max(0.0) as f64;
         }
     }
 
@@ -1507,6 +1530,16 @@ pub fn handle(cmd: &str) -> String {
 mod tests {
     use super::*;
     use auto_asmr::dsp::testsig::test_voice;
+
+    /// 试听播完后（位置停在末尾）再点试听：回到「从第几秒」重新播，「从第几秒」也超出了就从头；没到末尾时照原位置接着播。
+    #[test]
+    fn preview_restarts_after_reaching_the_end() {
+        let len = 10 * FS as usize;
+        assert_eq!(Files::preview_start_at(4.5, 2.0, len), ((4.5 * FS as f64) as usize, 4.5));
+        assert_eq!(Files::preview_start_at(10.0, 2.0, len), (2 * FS as usize, 2.0), "停在末尾");
+        assert_eq!(Files::preview_start_at(11.0, 0.0, len), (0, 0.0), "播完多放的 1 秒尾音之后");
+        assert_eq!(Files::preview_start_at(12.0, 30.0, len), (0, 0.0), "从第几秒超出了总长");
+    }
 
     fn write_wav(path: &Path, x: &[f32]) {
         let spec = hound::WavSpec { channels: 1, sample_rate: 48_000, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
