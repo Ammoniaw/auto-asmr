@@ -70,10 +70,13 @@ jobs:
         working-directory: auto-asmr-apo
         run: cargo +1.95.0 test --release --locked --target x86_64-pc-windows-msvc
 
-      - name: Test Windows APO removal
+      - name: Test Windows APO playback and removal
         if: env.RUN_TESTS == 'true'
         working-directory: auto-asmr-apo
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ApoRemoval.ps1
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ApoPlayback.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-ApoRemoval.ps1
 
       - name: Verify EXE starts
         run: |

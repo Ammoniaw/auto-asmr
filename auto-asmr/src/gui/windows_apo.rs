@@ -232,17 +232,37 @@ impl Status {
             && !(self.controller_active == Some(true) && self.runtime_effect == Some(false))
     }
 
+    fn can_start_render(&self) -> bool {
+        !self.endpoint_id.is_empty()
+            && matches!(
+                self.state.as_str(),
+                "Ready" | "NotInstalled" | "DefaultChanged" | "Incomplete"
+            )
+    }
+
     fn capture_needs_update(&self) -> bool {
         self.capture_slot_needs_update || self.installed_dll_matches == Some(false)
     }
 
     fn conflict_label(&self) -> &str {
         match self.conflict_reason.as_str() {
-            "LegacyEffects" | "MixedMfx" | "ScalarMfx" | "UnsupportedWmMfx" | "ExistingEfx" => t(
+            "UnsupportedWmMfx" => t(
+                "此设备的音效链不兼容。使用蓝牙耳机时，请在 Windows 中选择立体声输出，再刷新状态。",
+                "Incompatible effect chain. For Bluetooth headphones, select the stereo output in Windows and refresh.",
+            ),
+            "ExistingEfx" => t(
+                "驱动已占用端点音效槽，也没有可用的模式音效槽。",
+                "The driver uses the endpoint effect slot and no compatible mode effect slot is available.",
+            ),
+            "ExistingRegistration" => t(
+                "检测到已有的 auto-asmr 注册或文件，无法安全覆盖。",
+                "Existing auto-asmr registration or files cannot be safely overwritten.",
+            ),
+            "LegacyEffects" | "MixedMfx" | "ScalarMfx" => t(
                 "此设备已有驱动音效，当前安装器无法把 3D 效果加入同一条音效链。",
                 "The installer cannot add the 3D effect to this device's existing driver effect chain.",
             ),
-            "MalformedMfx" | "MissingMfxModes" | "UnsupportedMfxModes" | "UnsupportedEfxModes" => t(
+            "MalformedMfx" | "MalformedEfx" | "MissingMfxModes" | "UnsupportedMfxModes" | "UnsupportedEfxModes" => t(
                 "此设备的 Windows 音效配置不支持安装 3D 效果。",
                 "This device's Windows audio effect configuration does not support installing the 3D effect.",
             ),
@@ -1112,6 +1132,7 @@ impl Controls {
         });
         let busy = self.job.is_some();
         let mut clicked = false;
+        let mut refresh = false;
         ui.group(|ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -1126,12 +1147,18 @@ impl Controls {
                     if active && !update { status.controller_writable } else { status.can_start_render_locally() }
                 });
                 clicked = ui
-                    .add_enabled(!busy, egui::Button::new(label).min_size(egui::vec2(96.0, 30.0)))
+                    .add_enabled(
+                        !busy && (active || ready.is_some_and(Status::can_start_render)),
+                        egui::Button::new(label).min_size(egui::vec2(96.0, 30.0)),
+                    )
                     .on_hover_text(if local {
                         t("使用当前设备上已安装的效果。", "Use the effect installed on this device.")
                     } else {
                         t("安装或更新需要管理员授权，Windows 音频服务可能短暂重启。", "Installing or updating requires administrator approval and may briefly restart Windows Audio.")
                     })
+                    .clicked();
+                refresh = ui
+                    .add_enabled(!busy, egui::Button::new(t("刷新状态", "Refresh status")))
                     .clicked();
                 if busy { ui.spinner(); }
                 if let Some(status) = ready.filter(|status| !status.name.is_empty()) {
@@ -1148,10 +1175,28 @@ impl Controls {
                         ui.label(t("播放 APO 需要更新。", "The playback APO needs an update."));
                     } else if active {
                         ui.label(t("正在处理 Windows 播放", "Processing Windows playback"));
+                        if !status.bound_id.is_empty() && !status.bound_id.eq_ignore_ascii_case(&status.endpoint_id) {
+                            ui.weak(t(
+                                "仍在处理原播放设备。要切换设备，请先停止收听，再刷新状态。",
+                                "Still processing the previous output. Stop listening and refresh to switch devices.",
+                            ));
+                        }
                     } else if status.state == "Ready" && status.controller_active != Some(false) {
                         ui.weak(t(
                             "Windows 尚未确认播放效果。点「启动」重新检查音频链路。",
                             "Windows has not confirmed the playback effect. Press Start to recheck the audio graph.",
+                        ));
+                    } else if status.state == "Conflict" && !status.conflict_reason.is_empty() {
+                        ui.label(format!("{} ({})", status.conflict_label(), status.conflict_reason));
+                    } else if status.state == "EnhancementsDisabled" {
+                        ui.label(t(
+                            "请在 Windows 中打开此设备的音频增强，再刷新状态。",
+                            "Enable audio enhancements for this device in Windows and refresh.",
+                        ));
+                    } else if status.state == "Incomplete" {
+                        ui.weak(t(
+                            "播放 APO 安装不完整，点「启动」重新安装。",
+                            "Playback APO installation is incomplete. Press Start to reinstall.",
                         ));
                     } else {
                         ui.weak(status.label());
@@ -1183,7 +1228,9 @@ impl Controls {
                 }
             }
         });
-        if clicked {
+        if refresh {
+            self.start(ui.ctx(), None, Some(Target::Render));
+        } else if clicked {
             let change = if active && !update {
                 Ok(Change {
                     action: Action::Stop,
@@ -1481,8 +1528,8 @@ fn apply_change(files: &ApoFiles, change: &Change) -> Result<(), String> {
             "No supported default device is available",
         ),
         Some(4) => t(
-            "默认设备已切换，或有驱动效果冲突。请刷新状态。",
-            "The default changed or driver effects conflict. Refresh the status.",
+            "APO 配置冲突，操作未完成。请查看最新设备状态。",
+            "APO configuration conflict. Check the updated device status.",
         ),
         Some(5) => t(
             "请先在 Windows 中打开此设备的音频增强",
@@ -1508,6 +1555,22 @@ fn apply_change(files: &ApoFiles, change: &Change) -> Result<(), String> {
             "端点配置已移除，但 Windows 仍无法删除 APO 文件。请重启 Windows 后再次卸载。",
             "Endpoint settings removed, but Windows could not delete the APO file. Restart Windows and retry removal.",
         ),
+        Some(11) => t(
+            "默认设备已切换。请确认当前设备后重试。",
+            "The default device changed. Check the current device and try again.",
+        ),
+        Some(12) => t(
+            "另一项操作正在配置 Windows 音效，请稍后重试。",
+            "Another operation is configuring Windows audio effects. Try again shortly.",
+        ),
+        Some(13) => t(
+            "安装期间驱动音效配置发生变化，请确认设备状态后重试。",
+            "The driver effect configuration changed during installation. Check the device status and try again.",
+        ),
+        Some(14) => t(
+            "APO 安装目录包含重解析点，无法安全安装。请检查安装目录。",
+            "The APO installation directory contains a reparse point. Check the installation path.",
+        ),
         Some(1223) => t("已取消管理员授权", "Administrator approval was canceled"),
         _ => t(
             "操作失败。可在管理员 PowerShell 中运行管理脚本查看具体原因。",
@@ -1519,5 +1582,37 @@ fn apply_change(files: &ApoFiles, change: &Change) -> Result<(), String> {
         Err(format!("{message} ({})", result.status))
     } else {
         Err(format!("{message}\n{}", detail.trim()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_start_requires_a_supported_default_endpoint() {
+        let mut fields = [""; 18];
+        fields[1] = "endpoint";
+        for state in ["NotInstalled", "Ready", "DefaultChanged", "Incomplete"] {
+            fields[0] = state;
+            let status = Status::parse(fields.join("\0").into_bytes()).unwrap();
+            assert!(status.can_start_render(), "{state}");
+        }
+        for state in [
+            "NoEndpoint",
+            "UnsupportedEndpoint",
+            "EnhancementsDisabled",
+            "Conflict",
+            "Unknown",
+        ] {
+            fields[0] = state;
+            let status = Status::parse(fields.join("\0").into_bytes()).unwrap();
+            assert!(!status.can_start_render(), "{state}");
+        }
+        fields[0] = "Incomplete";
+        fields[1] = "";
+        assert!(!Status::parse(fields.join("\0").into_bytes())
+            .unwrap()
+            .can_start_render());
     }
 }

@@ -403,7 +403,9 @@ function Get-LegacyCaptureSlot($Endpoint, [switch] $Migrating) {
 }
 
 function Test-InboxWmChain($Endpoint, $Fx, $ModeEffect = $inboxWmMfx) {
-    if (-not ($Endpoint.InboxHdAudio -or $Endpoint.NvidiaDisplayAudio)) { return $false }
+    # Combined endpoints can expose the same WM pair under a vendor-specific driver name.
+    if (-not ($Endpoint.InboxHdAudio -or $Endpoint.NvidiaDisplayAudio -or
+        ($Endpoint.Combined -and $Endpoint.DriverNode))) { return $false }
     $names = $Fx.GetValueNames()
     $modes = $Fx.GetValue($mfxModes)
     return $names -contains $scalarSfx -and $names -contains $scalarMfx -and
@@ -421,6 +423,17 @@ function Test-ScalarEfxMigration($Endpoint, [string] $Slot) {
     finally { $fx.Dispose() }
 }
 
+function Test-EffectList($Effects) {
+    if ($Effects -isnot [string[]]) { return $false }
+    $guid = [guid]::Empty
+    foreach ($effect in $Effects) {
+        if (-not [guid]::TryParseExact($effect, 'B', [ref] $guid) -or $guid -eq [guid]::Empty) {
+            return $false
+        }
+    }
+    return $true
+}
+
 function Get-PlaybackSlot($Endpoint) {
     $key = $registry.OpenSubKey($Endpoint.FxPath)
     if ($null -eq $key) { Stop-Action 6 'The playback endpoint has no FxProperties.' }
@@ -431,6 +444,11 @@ function Get-PlaybackSlot($Endpoint) {
         }
         if ($names -contains "$effectPrefix,1" -or $names -contains "$effectPrefix,2") {
             Stop-Action 4 'The endpoint uses legacy LFX or GFX effects (LegacyEffects).' 'LegacyEffects'
+        }
+        foreach ($property in $scalarMfx, $scalarEfx, $compositeMfx, $compositeEfx) {
+            if ($key.GetValue($property) -contains $clsid) {
+                Stop-Action 4 'This endpoint already references the auto-asmr APO.' 'ExistingRegistration'
+            }
         }
         # Keep the driver's own stream and mode effects in the active graph.
         $inboxWmChain = Test-InboxWmChain $Endpoint $key
@@ -446,14 +464,46 @@ function Get-PlaybackSlot($Endpoint) {
                 AddModes = $false
             }
         }
-        if ($names -contains $scalarEfx -or $names -contains $compositeEfx) {
-            Stop-Action 4 'The endpoint already uses an endpoint effect (ExistingEfx).' 'ExistingEfx'
-        }
         $hasModes = $names -contains $efxModes
         $modes = $key.GetValue($efxModes)
         $defaultMode = $defaultModes[0]
         if ($hasModes -and ($modes -isnot [string[]] -or $modes.Count -ne 1 -or $modes[0] -ne $defaultMode)) {
             Stop-Action 4 'The endpoint uses an unsupported EFX processing mode (UnsupportedEfxModes).' 'UnsupportedEfxModes'
+        }
+        $hasScalar = $names -contains $scalarEfx
+        $hasList = $names -contains $compositeEfx
+        if ($hasScalar -or $hasList) {
+            # Do not turn a discovery-only EFX into a streaming effect by adding modes.
+            $effects = $key.GetValue($compositeEfx)
+            if ($hasScalar -and -not $hasList -and $key.GetValueKind($scalarEfx) -eq 'String') {
+                $effects = [string[]] @($key.GetValue($scalarEfx))
+            }
+            if (($hasScalar -and $hasList) -or -not (Test-EffectList $effects)) {
+                Stop-Action 4 'The endpoint has conflicting or malformed EFX properties.' 'MalformedEfx'
+            }
+            if ($hasList -and $hasModes) {
+                return [pscustomobject] @{
+                    Name = 'CompositeEfx'
+                    Modes = $modes
+                    Effects = $effects
+                    AddModes = $false
+                }
+            }
+            # Leave the driver's EFX untouched. Use only an available or composable MFX.
+            $slot = Get-EffectSlot $Endpoint
+            if ($names -contains $scalarMfx -or $slot.Conflict -or
+                -not (Test-EffectList $slot.Effects) -or
+                ($slot.HasModes -and ($slot.Modes -notcontains $defaultMode -or
+                    @($slot.Modes | Where-Object { $_ -notin $defaultModes }).Count -gt 0))) {
+                Stop-Action 4 'No compatible mode effect slot is available alongside the existing EFX.' 'ExistingEfx'
+            }
+            return [pscustomobject] @{
+                Name = 'CompositeMfx'
+                Modes = $slot.Modes
+                Effects = $slot.Effects
+                HadComposite = $slot.HasEffects
+                AddModes = -not $slot.HasModes
+            }
         }
         return [pscustomobject] @{
             Name = 'ScalarEfx'
@@ -605,12 +655,14 @@ function Get-Status($Endpoint) {
         (Get-RegistryValue $bound.FxPath $scalarMfx) -eq $clsid
     } elseif ($playbackSlot -eq 'ScalarEfx') {
         (Get-RegistryValue $bound.FxPath $scalarEfx) -eq $clsid
+    } elseif ($playbackSlot -eq 'CompositeEfx') {
+        (Get-RegistryValue $bound.FxPath $compositeEfx) -contains $clsid
     } else { -not $boundSlot.Conflict -and $boundSlot.Effects -contains $clsid }
+    $switchingPlayback = $Target -eq 'Render' -and $bound -and $Endpoint -and $bound.Id -ne $Endpoint.Id
     $conflictReason = if ($Target -eq 'Capture' -and $currentSlot.Conflict) { $currentSlot.ConflictReason }
-    elseif ($currentSlot.Effects -contains $clsid -or
-        ($Target -eq 'Render' -and $Endpoint -and ((Get-RegistryValue $Endpoint.FxPath $scalarMfx) -eq $clsid -or
-            (Get-RegistryValue $Endpoint.FxPath $scalarEfx) -eq $clsid)) -or (Test-RegistryKey $comPath) -or
-        (Test-RegistryKey $registrationPath) -or (Test-Path -LiteralPath $installedDll)) { 'ExistingRegistration' }
+    elseif (-not $switchingPlayback -and ($currentSlot.Effects -contains $clsid -or
+        (Test-RegistryKey $comPath) -or (Test-RegistryKey $registrationPath) -or
+        (Test-Path -LiteralPath $installedDll))) { 'ExistingRegistration' }
     elseif ($Endpoint.LegacyCableCapture -and $Endpoint.Active -and $currentSlot.Exists -and -not $currentSlot.Disabled) {
         try { [void] (Get-LegacyCaptureSlot $Endpoint) }
         catch {
@@ -636,15 +688,20 @@ function Get-Status($Endpoint) {
         $effectBound -and
         $path -eq $installedDll -and (Test-Path -LiteralPath $installedDll -PathType Leaf) -and
         (Test-RegistryKey $registrationPath) -and [bool](Get-RegistryValue $settingsPath $configName)
-    $state = if ($bound -and $Endpoint -and $bound.Id -ne $Endpoint.Id) { 'DefaultChanged' }
-    elseif ($registered -and $boundSlot.Disabled) { 'EnhancementsDisabled' }
+    # A previous binding must not hide a conflict on the new default device.
+    $state = if (-not $registered -or $switchingPlayback) {
+        if (-not $Endpoint -or -not $Endpoint.Active) { 'NoEndpoint' }
+        elseif ($Endpoint.BlockedVirtual -or -not $currentSlot.Exists) { 'UnsupportedEndpoint' }
+        elseif ($currentSlot.Disabled) { 'EnhancementsDisabled' }
+        elseif ($conflictReason) { 'Conflict' }
+        elseif ($switchingPlayback) { 'DefaultChanged' }
+        else { 'NotInstalled' }
+    }
+    elseif ($Target -eq 'Render' -and -not $Endpoint) { 'NoEndpoint' }
+    elseif ($bound -and $Endpoint -and $bound.Id -ne $Endpoint.Id) { 'DefaultChanged' }
+    elseif ($boundSlot.Disabled) { 'EnhancementsDisabled' }
     elseif ($enabled) { 'Ready' }
-    elseif ($registered) { 'Incomplete' }
-    elseif (-not $Endpoint -or -not $Endpoint.Active) { 'NoEndpoint' }
-    elseif ($Endpoint.BlockedVirtual -or -not $currentSlot.Exists) { 'UnsupportedEndpoint' }
-    elseif ($currentSlot.Disabled) { 'EnhancementsDisabled' }
-    elseif ($conflictReason) { 'Conflict' }
-    else { 'NotInstalled' }
+    else { 'Incomplete' }
 
     return [pscustomobject]@{
         Target = $Target
@@ -673,7 +730,7 @@ function Get-Status($Endpoint) {
     }
 }
 
-function Remove-Binding([switch] $KeepBinary) {
+function Remove-Binding([switch] $KeepBinary, [switch] $EndpointUntouched) {
     $binding = $registry.OpenSubKey($bindingPath)
     if ($null -eq $binding) { return }
     try {
@@ -694,8 +751,10 @@ function Remove-Binding([switch] $KeepBinary) {
         $registry.DeleteSubKeyTree($bindingPath, $false)
         return
     }
-    $bound = Get-Endpoint $boundId 'Installed'
-    $fx = Open-EffectSlot $bound.FxPath
+    $fx = if (-not $EndpointUntouched) {
+        $bound = Get-Endpoint $boundId 'Installed'
+        Open-EffectSlot $bound.FxPath
+    }
     if ($fx) {
         try {
             $names = $fx.GetValueNames()
@@ -724,7 +783,14 @@ function Remove-Binding([switch] $KeepBinary) {
                     -not $fx.GetValue($compositeEfx)) {
                     $fx.DeleteValue($efxModes, $false)
                 }
-            } elseif (-not $playbackSlot -and $names -contains $compositeMfx -and
+            } elseif ($playbackSlot -eq 'CompositeEfx') {
+                $effects = $fx.GetValue($compositeEfx)
+                if ($effects -is [string[]] -and $effects -contains $clsid) {
+                    # Preserve driver changes made since installation, including an empty list.
+                    $remaining = [string[]] @($effects | Where-Object { $_ -ne $clsid })
+                    $fx.SetValue($compositeEfx, $remaining, 'MultiString')
+                }
+            } elseif ((-not $playbackSlot -or $playbackSlot -eq 'CompositeMfx') -and $names -contains $compositeMfx -and
                 $fx.GetValueKind($compositeMfx) -eq 'MultiString') {
                 $effects = [string[]] $fx.GetValue($compositeMfx)
                 if ($effects -contains $clsid) {
@@ -818,7 +884,7 @@ function Install-Binding($Endpoint, [switch] $Playback) {
     foreach ($folder in @((Split-Path -Parent $installFolder), $installFolder)) {
         if ((Test-Path -LiteralPath $folder) -and
             ((Get-Item -LiteralPath $folder).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            Stop-Action 4 "The installation directory contains a reparse point at $folder."
+            Stop-Action 14 "The installation directory contains a reparse point at $folder."
         }
     }
     $slot = Get-EffectSlot $Endpoint
@@ -828,9 +894,7 @@ function Install-Binding($Endpoint, [switch] $Playback) {
     if (-not $Playback -and $slot.Conflict) {
         Stop-Action 4 "The endpoint effects configuration conflicts with installation ($($slot.ConflictReason))."
     }
-    if ($slot.Effects -contains $clsid -or ($Playback -and
-        ((Get-RegistryValue $Endpoint.FxPath $scalarMfx) -eq $clsid -or
-         (Get-RegistryValue $Endpoint.FxPath $scalarEfx) -eq $clsid))) {
+    if ($slot.Effects -contains $clsid) {
         Stop-Action 4 'This endpoint already references the auto-asmr APO (ExistingRegistration).'
     }
     if (-not $slot.Exists) { Stop-Action 6 'This endpoint lacks an existing FxProperties key.' }
@@ -838,13 +902,20 @@ function Install-Binding($Endpoint, [switch] $Playback) {
     $fx = Open-EffectSlot $Endpoint.FxPath
     if ($null -eq $fx) { Stop-Action 6 'Unable to open the endpoint FxProperties.' }
     $ownsBinding = $false
+    $endpointUntouched = $true
     try {
         $binding = $registry.CreateSubKey($bindingPath)
         try {
             $ownsBinding = $true
             $binding.SetValue('EndpointId', $Endpoint.Id, 'String')
-            $binding.SetValue('AddedModes', [int] (-not $native -and -not $legacyCapture -and -not $slot.HasModes), 'DWord')
-            $binding.SetValue('HadComposite', [int] $slot.HasEffects, 'DWord')
+            $addedModes = -not $native -and -not $legacyCapture -and -not $slot.HasModes
+            $hadComposite = $slot.HasEffects
+            if ($native.Name -eq 'CompositeMfx') {
+                $addedModes = $native.AddModes
+                $hadComposite = $native.HadComposite
+            }
+            $binding.SetValue('AddedModes', [int] $addedModes, 'DWord')
+            $binding.SetValue('HadComposite', [int] $hadComposite, 'DWord')
             $original = if ($native) { $native.Original } else { $slot.MigratedScalar }
             if ($original) {
                 $originalModes = if ($native) { $native.Modes } else { $slot.Modes }
@@ -854,7 +925,7 @@ function Install-Binding($Endpoint, [switch] $Playback) {
             }
             if ($native) {
                 $binding.SetValue('PlaybackSlot', $native.Name, 'String')
-                $binding.SetValue('AddedEfxModes', [int] $native.AddModes, 'DWord')
+                $binding.SetValue('AddedEfxModes', [int] ($native.Name -eq 'ScalarEfx' -and $native.AddModes), 'DWord')
             }
             if ($legacyCapture) {
                 $binding.SetValue('CaptureSlot', 'LegacyLfx', 'String')
@@ -873,12 +944,21 @@ function Install-Binding($Endpoint, [switch] $Playback) {
         $freshEndpoint = Get-Endpoint $Endpoint.Id $Endpoint.Role
         $fresh = Get-EffectSlot $freshEndpoint
         if ($native) {
+            # Removing a previous binding may have restarted Windows Audio since the initial check.
+            if ($ExpectedEndpointId -and $ExpectedEndpointId -ne (Get-DefaultEndpoint).Id) {
+                Stop-Action 11 'The default audio endpoint changed during installation.'
+            }
+            if (-not $freshEndpoint.Active -or $freshEndpoint.BlockedVirtual) {
+                Stop-Action 3 'The selected playback endpoint is no longer available.'
+            }
             $freshNative = Get-PlaybackSlot $freshEndpoint
             if ($freshNative.Name -ne $native.Name -or $freshNative.Original -cne $native.Original -or
                 $freshNative.AddModes -ne $native.AddModes -or
+                $freshNative.HadComposite -ne $native.HadComposite -or
+                ($freshNative.Effects -join '|') -cne ($native.Effects -join '|') -or
                 ($freshNative.Modes -join '|') -cne ($native.Modes -join '|') -or
                 $freshEndpoint.DriverNode -cne $Endpoint.DriverNode) {
-                Stop-Action 4 'The playback effect slot changed during installation.'
+                Stop-Action 13 'The playback effect slot changed during installation.'
             }
         } elseif ($legacyCapture) {
             $freshLegacy = Get-LegacyCaptureSlot $freshEndpoint
@@ -892,11 +972,17 @@ function Install-Binding($Endpoint, [switch] $Playback) {
             ($fresh.Effects -join '|') -cne ($slot.Effects -join '|')) {
             Stop-Action 4 'The endpoint effects configuration changed during installation.'
         }
+        $endpointUntouched = $false
         if ($native.Name -eq 'ScalarMfx') {
             $fx.SetValue($scalarMfx, $clsid, 'String')
         } elseif ($native.Name -eq 'ScalarEfx') {
             if ($native.AddModes) { $fx.SetValue($efxModes, $native.Modes, 'MultiString') }
             $fx.SetValue($scalarEfx, $clsid, 'String')
+        } elseif ($native.Name -eq 'CompositeEfx') {
+            $fx.SetValue($compositeEfx, [string[]] ($native.Effects + $clsid), 'MultiString')
+        } elseif ($native.Name -eq 'CompositeMfx') {
+            if ($native.AddModes) { $fx.SetValue($mfxModes, [string[]] $defaultModes, 'MultiString') }
+            $fx.SetValue($compositeMfx, [string[]] ($native.Effects + $clsid), 'MultiString')
         } elseif ($legacyCapture) {
             if ($legacyCapture.AddAssociation) { $fx.SetValue($effectAssociation, $anyNode, 'String') }
             $fx.SetValue($legacyLfx, $clsid, 'String')
@@ -911,7 +997,7 @@ function Install-Binding($Endpoint, [switch] $Playback) {
         $fx.Flush()
     } catch {
         if ($ownsBinding) {
-            try { Remove-Binding }
+            try { Remove-Binding -EndpointUntouched:$endpointUntouched }
             catch { Write-Warning "Installation rollback is pending. Run Remove to retry. $($_.Exception.Message)" }
         }
         throw
@@ -1070,6 +1156,7 @@ function Start-Playback($Endpoint) {
     $sid = if ($ControllerSid) { [Security.Principal.SecurityIdentifier]::new($ControllerSid).Value }
     else { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
     if ($installedSlot -and -not $needsSlotMigration -and $boundId -eq $Endpoint.Id -and
+        (Get-Status $Endpoint).State -eq 'Ready' -and
         (Get-RegistryValue $registrationPath 'Flags') -eq 14 -and
         $sid -eq (Get-RegistryValue $bindingPath 'ControllerSid') -and
         (Test-RegistryKey $livePath) -and
@@ -1078,7 +1165,16 @@ function Start-Playback($Endpoint) {
         Set-Config $config
         Set-Live $config
     } else {
-        if (Test-RegistryKey $bindingPath) { Stop-Playback }
+        if (Test-RegistryKey $bindingPath) {
+            # Reject an incompatible destination before touching the working device.
+            if ($boundId -ne $Endpoint.Id) {
+                [void] (Get-PlaybackSlot $Endpoint)
+                $destination = Open-EffectSlot $Endpoint.FxPath
+                if (-not $destination) { Stop-Action 6 'Unable to open the destination FxProperties.' }
+                $destination.Dispose()
+            }
+            Stop-Playback
+        }
         Install-Binding $Endpoint -Playback
     }
     try {
@@ -1125,7 +1221,7 @@ try {
         $mutex = [Threading.Mutex]::new($false, 'Global\auto-asmr-apo')
         try { $locked = $mutex.WaitOne(0) }
         catch [Threading.AbandonedMutexException] { $locked = $true }
-        if (-not $locked) { Stop-Action 4 'Another operation is configuring Windows audio effects.' }
+        if (-not $locked) { Stop-Action 12 'Another operation is configuring Windows audio effects.' }
     }
 
     if ($Action -in @('Start', 'Stop') -and $Target -ne 'Render') {
@@ -1141,7 +1237,7 @@ try {
     $endpoint = if ($EndpointId) { Get-Endpoint $EndpointId 'Specified' } else { $default }
     if ($Action -in @('Install', 'Update', 'Start', 'Repair') -and $ExpectedEndpointId -and
         ($ExpectedEndpointId -ne $default.Id -or $ExpectedEndpointId -ne $endpoint.Id)) {
-        Stop-Action 4 'The default audio endpoint changed. Read status and retry.'
+        Stop-Action 11 'The default audio endpoint changed. Read status and retry.'
     }
     switch ($Action) {
         'Start' { Start-Playback $endpoint }

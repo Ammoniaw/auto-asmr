@@ -34,7 +34,21 @@ Windows 内置高清音频驱动的物理麦克风已验证这一恢复流程。
 4. 开着背景音、呼吸音或自动掏耳时，系统没有声音也照样一直播放：没有应用在播放时，Windows 会停掉这台设备的播放链路、不再调用 APO，所以收听期间程序在收听的播放设备上开一条静音的共享模式流，让链路一直运转，APO 收到静音缓冲后照样加上生成的效果。三项都关掉、点「停止」或退出程序时关掉这条流。这条流开着时，Windows 可能因为有音频在播放而不自动睡眠。
 5. 「停止」和退出程序都会让音频跳过 auto-asmr。安装注册保留在设备上，下次使用同一设备可直接用普通权限启动。安装、更新或切换绑定设备时，Windows 音频服务可能短暂重启。
 
-如果按钮仍显示「启动」，可按界面提示检查默认设备和 Windows「音频增强」设置，然后重试。如果某个播放器仍是原声，检查它是否在向同一台设备播放，以及是否用了 WASAPI 独占模式。
+#### 收听无法启动
+
+旧版的 `exit code: 4` 可能表示默认设备变了，也可能是驱动音效冲突。新版在「收听」页点「刷新状态」即可检查当前默认输出。已知不兼容时会显示原因并禁用「启动」，无需反复确认管理员授权。
+
+| 提示 | 处理方法 |
+|---|---|
+| 默认设备已切换（退出码 11） | 若还在处理原设备，先点「停止」。刷新后确认设备名，再点「启动」。新设备检查出冲突时保留原设备的绑定。 |
+| 已关闭音频增强 | 在 Windows 声音设置中打开对应输出设备的「音频增强」，再刷新状态。 |
+| `UnsupportedWmMfx` | 蓝牙耳机优先选择立体声输出，避开免提通话输出，再刷新状态。 |
+| `ExistingEfx`、`LegacyEffects`、`MalformedEfx`、`UnsupportedEfxModes` | 现有驱动配置不支持安全接入。可换输出设备，或使用[兼容收听（虚拟声卡）](app-usage.md#windows-兼容收听虚拟声卡)。 |
+| 另一项操作正在配置 Windows 音效（退出码 12） | 等当前安装、更新或卸载结束，再刷新状态并重试。 |
+| 安装期间驱动音效配置发生变化（退出码 13） | 等设备连接稳定后刷新，确认播放设备再启动。 |
+| 安装目录包含重解析点（退出码 14） | 检查系统 `Program Files` 下的 `auto-asmr` 和 `APO` 目录是否为链接。安装器不会向重定向的目录写入 DLL。 |
+
+如果某个播放器仍是原声，检查它是否在向同一台设备播放，以及是否用了 WASAPI 独占模式。
 
 HUAWEI FreeBuds SE 3（Stereo）已实测通过。在同一条持续打开的 48 kHz 播放流里送入居中测试音，运行中将手动声源从 270° 改到 90°。声源在左时左声道高 21.93 dB，改到右侧后右声道高 22.77 dB。手动切回环绕后，2.2 秒内的累计角度变化为 651.3°。立体声宽度设为 85° 时，14 次采样都读到了两个独立声源的位置。
 
@@ -76,6 +90,8 @@ APO    原麦克风 → Windows 录音图里的 Rust 引擎 → OBS
 系统 APO 是由 Windows 音频引擎加载的原生 COM DLL。Windows 的组件化安装将 APO 注册为目标音频设备的组件。扩展 INF 可以匹配指定的硬件 ID 或兼容 ID，因此可为选定型号做安装包。切换默认麦克风只是切换应用要打开的端点，新端点也得具备对应的 APO 注册和兼容格式。Windows 11 的 Audio Effects Pack 查询接口只供厂商查询自己的效果包状态。 [Microsoft APO 的组件化安装](https://learn.microsoft.com/windows-hardware/drivers/audio/implementing-audio-processing-objects#componentized-apo-installation) [扩展 INF](https://learn.microsoft.com/windows-hardware/drivers/install/using-an-extension-inf-file) [AudioEffectsPackConfiguration](https://learn.microsoft.com/uwp/api/windows.media.audio.audioeffectspackconfiguration)
 
 实验版通过设备现有的 `FxProperties` 挂接系统效果。普通录音端点使用复合模式效果（MFX）。VB-CABLE A 的 1.0.3.5 版驱动使用旧式录音前置效果（LFX）。该版本已绑到旧 MFX 槽时，点「开始」会迁移配置并重载 Windows 音频服务。普通播放端点使用可用的端点效果（EFX）槽。部分合并式蓝牙端点，以及使用 Windows 内置 WM 音效链的高清音频扬声器和 NVIDIA HDMI / DisplayPort 端点使用原有的单一 MFX 槽。auto-asmr 继续调用原有的 WM 模式效果，并保留驱动的流效果。APO 在后台检查启用它的桌面进程是否仍存活，停止或退出后恢复直通。卸载时恢复端点注册。 [Microsoft WM 音频效果](https://learn.microsoft.com/windows-hardware/drivers/audio/windows-11-apis-for-audio-processing-objects#reuse-of-the-wm-sfx-and-mfx-apos-in-windows-11-version-22h2) [复合模式效果属性](https://learn.microsoft.com/windows-hardware/drivers/audio/pkey-compositefx-modeeffectclsid)
+
+播放设备已有端点效果时，管理脚本可将 auto-asmr 追加到支持默认模式的[复合端点效果列表](https://learn.microsoft.com/windows-hardware/drivers/audio/pkey-compositefx-endpointeffectclsid)。对于单一端点效果或只用于发现效果的列表，脚本保留原配置，尝试使用空闲或可追加的复合模式效果槽。卸载时保留驱动音效及其顺序。合并式设备若有驱动节点且使用完整的 Windows WM 流效果和默认模式效果组合，也可以沿用原有的 WM 处理方式。新增配置已通过模拟测试，实际是否加载以共享播放流检测为准。
 
 VB-CABLE 和 VB-CABLE A 的录音端点按驱动硬件 ID 识别，改过显示名称也能进入 APO 安装流程。端点仍须通过音频增强和效果配置检查，安装后可重开共享模式录音验证 Windows 是否加载了效果。
 
