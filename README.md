@@ -40,18 +40,27 @@
 
 | | 方式一：应用内处理 · 耳机 / 虚拟声卡 | 方式二：直接处理默认麦克风（Windows APO） |
 |---|---|---|
-| 适合 | 自己戴耳机听，或者经虚拟声卡送给直播软件 | 直播、语音软件直接用麦克风，不想装虚拟声卡 |
+| 适合 | 自己戴耳机听，或通过虚拟麦克风、桌面音频直播 | 直播、语音软件直接用麦克风，不想装虚拟声卡 |
 | 声音怎么走 | 程序打开麦克风，处理后送到你选的输出设备 | 效果装进 Windows 的麦克风里，OBS 等软件录到的就是处理后的声音 |
-| 需要 | 直播时要装虚拟声卡（如 VB-Cable） | 只有 Windows；第一次要管理员授权 |
+| 需要 | 用虚拟麦克风时要装虚拟声卡（如 VB-CABLE） | 只有 Windows；第一次要管理员授权 |
 | 系统 | Windows / macOS / Linux | Windows |
 
 #### 方式一：应用内处理
+
+<picture>
+  <source media="(max-width: 640px)" srcset="doc/images/rt-app-flow-mobile.png">
+  <img src="doc/images/rt-app-flow.png" alt="麦克风原声经 auto-asmr 处理后，直播软件可通过虚拟声卡采集麦克风，或从默认播放设备采集桌面音频">
+</picture>
+
+只想把处理后的人声送进直播软件，就选**虚拟麦克风**。采集**桌面音频**时，同一设备上播放的其他声音也会传给观众。
 
 ![主播模式 · 应用内处理](doc/images/rt-app.png)
 
 1. 点「**主播模式**」页签。
 2. 在「**麦克风处理**」里选「**应用内处理 · 耳机 / 虚拟声卡**」（Windows 才有这一行，macOS / Linux 跳过）。
-3. 在「**音频设备**」里选输入（麦克风）和输出。自己戴耳机听就选耳机；直播时输出选虚拟声卡（如 VB-Cable 的 `CABLE Input`），再在直播软件里把虚拟声卡（`CABLE Output`）当麦克风。插拔设备后点「重载设备列表」。
+3. 在「**音频设备**」里选麦克风和输出设备。插拔设备后点「重载设备列表」。自己听就选耳机，直播时按采集方式选一路。
+   - **虚拟麦克风**：以 VB-CABLE 为例，auto-asmr 输出选 `CABLE Input`，直播软件的麦克风选 `CABLE Output`。
+   - **桌面音频**：auto-asmr 输出选默认播放设备，直播软件采集同一设备的桌面音频。
 4. 选一个**风格**，同上。
 5. 点「**开始**」，对着麦克风说话就是耳边效果。
 6. 「**输出效果 / 监听原声**」可以随时切换，对比处理前后。
@@ -61,6 +70,11 @@
 声音有爆音时，把「缓冲」调大一些。如果「开始」是灰的，下面提示「所选输入可能已经通过 Windows APO 处理」，说明这支麦克风装着方式二的效果，再处理一遍会叠两层：切到方式二点「卸载 APO」，或者换一个输入设备。
 
 #### 方式二：直接处理默认麦克风（Windows APO）
+
+<picture>
+  <source media="(max-width: 640px)" srcset="doc/images/rt-apo-flow-mobile.png">
+  <img src="doc/images/rt-apo-flow.png" alt="主播模式下，Windows 录音 APO 处理默认麦克风的声音，直播软件选择同一支麦克风即可">
+</picture>
 
 解压时保留 `auto-asmr.exe` 旁边的 `apo` 文件夹，这种方式要用到它。
 
@@ -77,9 +91,16 @@
 
 ### 让电脑正在播放的声音变成 ASMR（收听，Windows / macOS）
 
+<picture>
+  <source media="(max-width: 640px)" srcset="doc/images/listen-apo-flow-mobile.png">
+  <img src="doc/images/listen-apo-flow.png" alt="Windows 收听模式下，浏览器或播放器的声音经过播放 APO 处理，再送到设为默认输出的立体声耳机">
+</picture>
+
+Windows 默认使用「系统音效（Windows APO）」，处理各应用送到默认输出设备的声音。
+
 ![收听页](doc/images/listen.png)
 
-1. 点「**收听**」页签。
+1. 把耳机设为系统默认输出，点「**收听**」页签。
 2. 点「**启动**」，然后照常用播放器、浏览器放声音，就会变成耳边效果。点「停止」恢复原声。
 3. 选一个**风格**，同上；听歌选「听歌」。
 
